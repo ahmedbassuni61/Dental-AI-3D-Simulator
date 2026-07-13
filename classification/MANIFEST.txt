@@ -1,0 +1,7 @@
+DINOv3 downstream evaluation bundle
+
+Includes unified evaluation entrypoint, MMPreTrain DINOv3 classification configs/models, DINOv3 backbone/LoRA code, relevant classification metrics/loss/dataset/head code, label-conversion scripts, and mmdet/mmseg test wrappers.
+
+Excludes datasets, checkpoints, work_dirs, logs, and generated predictions.
+
+Entry point: tools/dinov3_downstream_eval.py
