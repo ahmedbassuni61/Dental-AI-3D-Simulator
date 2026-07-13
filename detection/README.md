@@ -1,22 +1,20 @@
-# DINOv3 Downstream Evaluation Bundle
+﻿# DINOv3 Dental Detection
 
-This bundle packages the code related to the DINOv3 downstream detection and instance-segmentation experiments in this repository.
+This repository contains the downstream dental detection and instance segmentation bundle built on DINOv3 and MMDetection.
 
 Included content:
 
 - `projects/ViTDet/dinov3/`
-  - All downstream experiment configs under the DINOv3 task folder.
+  - Detection and instance segmentation experiment configs across multiple dental datasets.
   - The unified evaluation entrypoint `evaluate_downstream.py`.
 - `mmdet/models/backbones/`
-  - DINOv3, DINOv2, LoRA, BiomedCLIP, MoCoV3, and related custom backbone implementations used by the configs in `projects/ViTDet/dinov3/`.
+  - Custom DINOv3, DINOv2, LoRA, BiomedCLIP, ConvNeXt, and related backbone implementations used by the configs.
 - `configs/_base_/`
-  - Base model, runtime, schedule, and dataset configs referenced by the downstream configs.
+  - Base model, dataset, runtime, and schedule configs referenced by the project configs.
 - `tools/`
-  - `test.py`
-  - `analysis_tools/get_flops.py`
-  - `print_trainable_total.py`
+  - Evaluation, FLOPs analysis, and trainable-parameter inspection helpers.
 
-Suggested entrypoint:
+Suggested entrypoints:
 
 ```bash
 python projects/ViTDet/dinov3/evaluate_downstream.py list
@@ -24,7 +22,12 @@ python projects/ViTDet/dinov3/evaluate_downstream.py caxries/dinov_vitb_caxries_
 python projects/ViTDet/dinov3/evaluate_downstream.py caxries/dinov_vitb_caxries_finetune.py --action test --checkpoint /path/to/epoch_12.pth
 ```
 
+Dependencies:
+
+- Use the shared environment record in `../dinov3_environment_requirements.txt`.
+- Running the configs requires a compatible MMDetection / OpenMMLab environment.
+
 Notes:
 
-- This bundle contains code only, not checkpoints or datasets.
-- Running the evaluation scripts still requires the corresponding OpenMMLab runtime environment.
+- This bundle contains code only, not datasets or checkpoints.
+- `MANIFEST.txt` records the packaged files included in this bundle.

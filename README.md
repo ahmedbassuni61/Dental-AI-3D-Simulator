@@ -1,14 +1,41 @@
-﻿# DINO Dental Downstream Projects
+﻿# DinoDental
 
-This directory has been split into three GitHub-ready downstream projects:
+DinoDental is a DINOv3-based dental imaging benchmark for unified downstream evaluation across classification, detection, instance segmentation, and semantic segmentation.
 
-- `detection/`: DINOv3 dental detection and instance segmentation configs and custom MMDetection backbones.
-- `classification/`: DINOv3 dental classification configs, custom MMPreTrain modules, and label conversion scripts.
-- `seg/`: DINOv3 dental semantic segmentation configs and custom MMSegmentation modules.
+This repository accompanies the paper `DinoDental: Benchmarking DINOv3 as a Unified Vision Encoder for Dental Image Analysis`. The paper source used for this project is available in `Optimal-Design-layout1.tex`.
 
-## Environment and Dependencies
+## Overview
 
-The shared environment description is recorded in `dinov3_environment_requirements.txt` at the root of this directory.
+Dental image analysis often suffers from limited expert annotation, domain shift across acquisition settings, and substantial variation between panoramic radiographs and intraoral photographs. DinoDental is designed as an empirical benchmark to study whether DINOv3 can act as a strong off-the-shelf visual encoder for dental AI under these conditions.
+
+The benchmark covers:
+
+- panoramic radiographs and intraoral photographs
+- image classification, object detection, instance segmentation, and semantic segmentation
+- multiple DINOv3 model scales and input resolutions
+- frozen training, full fine-tuning, and LoRA adaptation under matched downstream protocols
+
+## Repository Structure
+
+```text
+DinoDental/
+|-- README.md
+|-- dinov3_environment_requirements.txt
+|-- Optimal-Design-layout1.tex
+|-- detection/
+|-- classification/
+`-- seg/
+```
+
+Subprojects:
+
+- `detection/`: MMDetection-based dental detection and instance segmentation experiments
+- `classification/`: MMPreTrain-based dental classification experiments
+- `seg/`: MMSegmentation-based dental semantic segmentation experiments
+
+## Installation
+
+The complete environment record used for this project is provided in `dinov3_environment_requirements.txt`.
 
 Recommended base environment:
 
@@ -26,7 +53,7 @@ Required OpenMMLab packages:
 - `mmdet==3.3.0`
 - `mmpretrain==1.2.0`
 
-Other commonly used packages in this project:
+Other commonly used packages:
 
 - `numpy==2.2.6`
 - `scipy==1.13.1`
@@ -46,10 +73,35 @@ Other commonly used packages in this project:
 - `PyYAML==6.0.3`
 - `tqdm==4.65.2`
 
-Before running any of the three projects, install the packages above and then check `dinov3_environment_requirements.txt` for the complete environment record.
+Typical setup flow:
+
+```bash
+conda create -n dinodental python=3.11
+conda activate dinodental
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+pip install mmcv==2.1.0 mmengine==0.10.7
+pip install mmdet==3.3.0 mmpretrain==1.2.0 mmsegmentation==1.2.2
+pip install numpy scipy matplotlib opencv-python prettytable pycocotools timm open_clip_torch einops omegaconf torchmetrics submitit termcolor packaging Pillow PyYAML tqdm
+```
+
+Use `dinov3_environment_requirements.txt` as the reference when reproducing the original environment.
+
+## Tasks
+
+### Detection and Instance Segmentation
+
+The `detection/` subproject contains MMDetection configs, custom DINOv3 backbones, and evaluation scripts for dental localization tasks on panoramic and intraoral data.
+
+### Classification
+
+The `classification/` subproject contains MMPreTrain configs, custom heads and losses, and helper scripts for single-label and multi-label dental classification.
+
+### Semantic Segmentation
+
+The `seg/` subproject contains MMSegmentation configs, custom datasets, and DINOv3 backbone extensions for dense dental prediction tasks.
 
 ## Notes
 
-- These bundles contain code only.
+- This repository contains code and configuration files only.
 - Datasets, checkpoints, logs, and generated outputs are not included.
-- Each subdirectory can be published as an independent repository.
+- The benchmark is intended for research and reproducible downstream evaluation rather than as a new learning algorithm.
