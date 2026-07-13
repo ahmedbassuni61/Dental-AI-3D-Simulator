@@ -2,7 +2,7 @@
 
 DinoDental is a DINOv3-based dental imaging benchmark for unified downstream evaluation across classification, detection, instance segmentation, and semantic segmentation.
 
-This repository accompanies the paper `DinoDental: Benchmarking DINOv3 as a Unified Vision Encoder for Dental Image Analysis`. The paper source used for this project is available in `Optimal-Design-layout1.tex`.
+This repository accompanies the paper `DinoDental: Benchmarking DINOv3 as a Unified Vision Encoder for Dental Image Analysis` and organizes the released codebase around the benchmark described in the manuscript.
 
 ## Overview
 
@@ -105,3 +105,4 @@ The `seg/` subproject contains MMSegmentation configs, custom datasets, and DINO
 - This repository contains code and configuration files only.
 - Datasets, checkpoints, logs, and generated outputs are not included.
 - The benchmark is intended for research and reproducible downstream evaluation rather than as a new learning algorithm.
+
