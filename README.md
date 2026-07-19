@@ -21,7 +21,6 @@ The benchmark covers:
 DinoDental/
 |-- README.md
 |-- dinov3_environment_requirements.txt
-|-- Optimal-Design-layout1.tex
 |-- detection/
 |-- classification/
 `-- seg/
