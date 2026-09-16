@@ -21,6 +21,7 @@ The benchmark covers:
 DinoDental/
 |-- README.md
 |-- dinov3_environment_requirements.txt
+|-- tools/
 |-- detection/
 |-- classification/
 `-- seg/
@@ -31,6 +32,178 @@ Subprojects:
 - `detection/`: MMDetection-based dental detection and instance segmentation experiments
 - `classification/`: MMPreTrain-based dental classification experiments
 - `seg/`: MMSegmentation-based dental semantic segmentation experiments
+
+## Reproduction Guide
+
+### Benchmark Datasets
+
+The benchmark uses public dental imaging datasets. Download each dataset from its official source and arrange local paths according to the corresponding OpenMMLab config.
+
+| Dataset | Modality | Main use in DinoDental | Source |
+| --- | --- | --- | --- |
+| OralXrays-9 | Panoramic radiographs | Detection, instance segmentation, multi-label classification | [GitHub](https://github.com/Binz-Chan/CVPR2025_OralXrays-9) |
+| DENTEX | Panoramic radiographs | Detection, instance segmentation | [Grand Challenge](https://dentex.grand-challenge.org/data/) |
+| ADCD | Panoramic radiographs | Detection, instance segmentation, multi-label classification | [Diagnostics article](https://www.mdpi.com/2075-4418/14/20/2336) |
+| CariesXrays | Panoramic radiographs | Detection, instance segmentation | [GitHub](https://github.com/Binz-Chan/AAAI2024_CariesXrays) |
+| AlphaDent | Intraoral photographs | Detection, instance segmentation, multi-label classification | [arXiv](https://arxiv.org/abs/2507.22512) |
+| DentalAI | Intraoral photographs | Detection, instance segmentation, multi-label classification | [Dataset Ninja](https://datasetninja.com/dentalai) |
+| Multi-center Panoramic Dataset | Panoramic radiographs | Semantic segmentation, classification | [GitHub](https://github.com/qinxin99/qinxini) |
+| DC1000 | Panoramic radiographs | Semantic segmentation | [GitHub](https://github.com/Zzz512/MLUA) |
+| MTMD | Panoramic radiographs | Single-label classification | [Mendeley Data](https://data.mendeley.com/datasets/xn5bz6fdm6) |
+
+### Random Seeds
+
+The five random seeds used for repeated-run stability experiments are:
+
+```text
+0, 1, 2, 3, 4
+```
+
+When launching OpenMMLab experiments, pass the seed through the runner or set the corresponding MMEngine randomness field in the config:
+
+```python
+randomness = dict(seed=0, deterministic=False)
+```
+
+Repeat the run with seeds `0`, `1`, `2`, `3`, and `4`, then report mean and standard deviation across the five runs.
+
+### Data Splits
+
+For datasets with official public partitions, use the official train/validation/test lists and the evaluation protocol described in paper. For constructed 80%/20% splits, the canonical reconstruction rule is:
+
+1. Build a UTF-8 manifest containing one relative sample id per line.
+2. Normalize path separators to `/`.
+3. Sort sample ids lexicographically.
+4. Shuffle sorted indices with `python random.Random(seed).shuffle(indices)`.
+5. Take the first `train_count` indices as train and the next `val_count` indices as validation.
+
+The helper script writes both sample ids and sorted-list indices, so the split can be reconstructed exactly from the same manifest:
+
+```bash
+python tools/reconstruct_splits.py \
+  --manifest manifests/dentex_labeled_train.txt \
+  --dataset dentex \
+  --seed 0 \
+  --output-dir splits/dentex
+```
+
+For all five seeds:
+
+```bash
+for seed in 0 1 2 3 4; do
+  python tools/reconstruct_splits.py \
+    --manifest manifests/dentex_labeled_train.txt \
+    --dataset dentex \
+    --seed ${seed} \
+    --output-dir splits/dentex
+done
+```
+
+Built-in constructed split counts:
+
+| Dataset | Train | Val | Notes |
+| --- | ---: | ---: | --- |
+| DENTEX labeled training subset | 564 | 141 | Constructed from the 705 publicly labeled training images |
+| MTMD | 1,053 | 264 | Constructed 80%/20% split |
+| Multi-center Impacted | 1,600 | 400 | Constructed from the released training split |
+| Multi-center Periodontitis | 1,600 | 400 | Constructed from the released training split |
+
+For other constructed splits, pass explicit counts:
+
+```bash
+python tools/reconstruct_splits.py \
+  --manifest manifests/example.txt \
+  --train-count 9822 \
+  --val-count 2627 \
+  --seed 0 \
+  --output-dir splits/example
+```
+
+### Table to Config
+
+The manuscript tables in `Optimal-Design-layout1.tex` are reproduced from the following config families.
+
+#### Main Benchmark Tables
+
+- Panoramic Detection and Instance Segmentation Results  
+  Configs: `detection/projects/ViTDet/dinov3/{dentex,oralxrays,caxries,14classes}/`
+
+- Intraoral Detection and Instance Segmentation Results  
+  Configs: `detection/projects/ViTDet/dinov3/{kouneidentalai,NineClassesKou}/`
+
+- Panoramic Semantic Segmentation Results  
+  Configs: `seg/projects/dinov3/{Impacted,Periodontitis,dc1000}/`, `seg/projects/dinov3/*_backbones/`
+
+- Panoramic Classification Results  
+  Configs: `classification/projects/dinov3_classification/configs/{dinov3_oxrays,dinov3_fourteen_classes,Muticenter3Classes,duibixuexi_single}/`
+
+- Intraoral Multi-label Classification Results  
+  Configs: `classification/projects/dinov3_classification/configs/{dentalai,alphadent,duibixuexidentai,duibixuexialphadent}/`
+
+#### Scale and Resolution Tables
+
+- Panoramic Detection Scale and Resolution Ablation  
+  Configs: `detection/projects/ViTDet/dinov3/{dentex,oralxrays,caxries,14classes}/`
+
+- Intraoral Detection Scale and Resolution Ablation  
+  Configs: `detection/projects/ViTDet/dinov3/{kouneidentalai,NineClassesKou}/`
+
+- Semantic Segmentation Scale and Resolution Ablation  
+  Configs: `seg/projects/dinov3/{Impacted,Periodontitis}/`
+
+- Classification Scale and Resolution Ablation  
+  Configs: `classification/projects/dinov3_classification/configs/`
+
+#### Adaptation Strategy Tables
+
+- Panoramic Detection Adaptation Strategy Results  
+  Configs: `detection/projects/ViTDet/dinov3/{dentex,oralxrays,caxries,14classes}/`
+
+- Intraoral Detection Adaptation Strategy Results  
+  Configs: `detection/projects/ViTDet/dinov3/{kouneidentalai,NineClassesKou}/`
+
+- Semantic Segmentation Adaptation Strategy Results  
+  Configs: `seg/projects/dinov3/{Impacted,Periodontitis,dc1000}/`
+
+- Panoramic Classification Adaptation Strategy Results  
+  Configs: `classification/projects/dinov3_classification/configs/`
+
+- Intraoral Multi-label Classification Adaptation Strategy Results  
+  Configs: `classification/projects/dinov3_classification/configs/{dentalai,alphadent}/`
+
+#### Stability and LoRA Rank Tables
+
+- Detection and Instance Segmentation Stability Results  
+  Configs: same detection configs as above, repeated with seeds `0, 1, 2, 3, 4`
+
+- Panoramic Detection LoRA Rank Ablation  
+  Configs: `detection/projects/ViTDet/dinov3/*/*rank4.py`, `*rank16.py`, and default LoRA `r=8` configs
+
+- Intraoral Detection LoRA Rank Ablation  
+  Configs: `detection/projects/ViTDet/dinov3/{kouneidentalai,NineClassesKou}/` rank configs
+
+- Semantic Segmentation LoRA Rank Ablation  
+  Configs: `seg/projects/dinov3/` LoRA configs
+
+- Panoramic Classification LoRA Rank Ablation  
+  Configs: `classification/projects/dinov3_classification/configs/{dinov3_oxrays,dinov3_fourteen_classes,dinov3s}/`
+
+- Intraoral Classification LoRA Rank Ablation  
+  Configs: `classification/projects/dinov3_classification/configs/{dentalai,alphadent}/`
+
+## Tasks
+
+### Detection and Instance Segmentation
+
+The `detection/` subproject contains MMDetection configs, custom DINOv3 backbones, and evaluation scripts for dental localization tasks on panoramic and intraoral data.
+
+### Classification
+
+The `classification/` subproject contains MMPreTrain configs, custom heads and losses, and helper scripts for single-label and multi-label dental classification.
+
+### Semantic Segmentation
+
+The `seg/` subproject contains MMSegmentation configs, custom datasets, and DINOv3 backbone extensions for dense dental prediction tasks.
 
 ## Installation
 
@@ -85,23 +258,8 @@ pip install numpy scipy matplotlib opencv-python prettytable pycocotools timm op
 
 Use `dinov3_environment_requirements.txt` as the reference when reproducing the original environment.
 
-## Tasks
-
-### Detection and Instance Segmentation
-
-The `detection/` subproject contains MMDetection configs, custom DINOv3 backbones, and evaluation scripts for dental localization tasks on panoramic and intraoral data.
-
-### Classification
-
-The `classification/` subproject contains MMPreTrain configs, custom heads and losses, and helper scripts for single-label and multi-label dental classification.
-
-### Semantic Segmentation
-
-The `seg/` subproject contains MMSegmentation configs, custom datasets, and DINOv3 backbone extensions for dense dental prediction tasks.
-
 ## Notes
 
 - This repository contains code and configuration files only.
 - Datasets, checkpoints, logs, and generated outputs are not included.
 - The benchmark is intended for research and reproducible downstream evaluation rather than as a new learning algorithm.
-
