@@ -51,22 +51,6 @@ The benchmark uses public dental imaging datasets. Download each dataset from it
 | DC1000 | Panoramic radiographs | Semantic segmentation | [GitHub](https://github.com/Zzz512/MLUA) |
 | MTMD | Panoramic radiographs | Single-label classification | [Mendeley Data](https://data.mendeley.com/datasets/xn5bz6fdm6) |
 
-### Random Seeds
-
-The five random seeds used for repeated-run stability experiments are:
-
-```text
-0, 1, 2, 3, 4
-```
-
-When launching OpenMMLab experiments, pass the seed through the runner or set the corresponding MMEngine randomness field in the config:
-
-```python
-randomness = dict(seed=0, deterministic=False)
-```
-
-Repeat the run with seeds `0`, `1`, `2`, `3`, and `4`, then report mean and standard deviation across the five runs.
-
 ### Data Splits
 
 For datasets with official public partitions, use the official train/validation/test lists and the evaluation protocol described in paper. For constructed 80%/20% splits, the canonical reconstruction rule is:
@@ -85,18 +69,6 @@ python tools/reconstruct_splits.py \
   --dataset dentex \
   --seed 0 \
   --output-dir splits/dentex
-```
-
-For all five seeds:
-
-```bash
-for seed in 0 1 2 3 4; do
-  python tools/reconstruct_splits.py \
-    --manifest manifests/dentex_labeled_train.txt \
-    --dataset dentex \
-    --seed ${seed} \
-    --output-dir splits/dentex
-done
 ```
 
 Built-in constructed split counts:
@@ -120,8 +92,6 @@ python tools/reconstruct_splits.py \
 ```
 
 ### Table to Config
-
-The manuscript tables in `Optimal-Design-layout1.tex` are reproduced from the following config families.
 
 #### Main Benchmark Tables
 
@@ -190,6 +160,22 @@ The manuscript tables in `Optimal-Design-layout1.tex` are reproduced from the fo
 
 - Intraoral Classification LoRA Rank Ablation  
   Configs: `classification/projects/dinov3_classification/configs/{dentalai,alphadent}/`
+
+### Repeated Downstream Runs
+
+The five random seeds used for repeated-run stability experiments are:
+
+```text
+0, 1, 2, 3, 4
+```
+
+When launching the downstream OpenMMLab experiments for the stability analysis, pass the seed through the runner or set the corresponding MMEngine randomness field in the config:
+
+```python
+randomness = dict(seed=0, deterministic=False)
+```
+
+Repeat the selected downstream configurations with seeds `0`, `1`, `2`, `3`, and `4`, then report mean and standard deviation across the five runs.
 
 ## Tasks
 
