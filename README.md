@@ -1,6 +1,6 @@
 ﻿# DinoDental
 
-DinoDental is a DINOv3-based dental imaging benchmark for unified downstream evaluation across classification, detection, instance segmentation, and semantic segmentation.
+DinoDental is a unified benchmark for evaluating DINOv3 across classification, detection, instance segmentation, and semantic segmentation in dental imaging.
 
 This repository accompanies the paper `DinoDental: Benchmarking DINOv3 as a Unified Vision Encoder for Dental Image Analysis` and organizes the released codebase around the benchmark described in the manuscript.
 
