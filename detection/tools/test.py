@@ -1,6 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import argparse
 import os
+os.environ['MPLBACKEND'] = 'Agg'
+
+import argparse
 import os.path as osp
 import warnings
 from copy import deepcopy

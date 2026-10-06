@@ -1,6 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import argparse
 import os
+os.environ['MPLBACKEND'] = 'Agg'
+
+import argparse
 import os.path as osp
 
 from mmengine.config import Config, DictAction

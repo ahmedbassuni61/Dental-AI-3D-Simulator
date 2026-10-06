@@ -60,6 +60,7 @@ def main():
         'DINOV3_PATH': str(dinov3_repo),
         'DATA_ROOT_COCO': str(data_coco),
         'DATA_ROOT_CLS': str(data_cls),
+        'MPLBACKEND': 'Agg',
     }
 
     print("=" * 80)
