@@ -55,9 +55,7 @@ def download_file(url, target_path):
         return False
 
 
-def patch_hubconf(hubconf_file: Path):
-    if not hubconf_file.exists():
-        return
+def patch_dinov3_repo(repo_dir: Path):
     clean_code = (
         "# Clean DINOv3 hubconf for DinoDental\n"
         "from dinov3.hub.backbones import (\n"
@@ -75,20 +73,35 @@ def patch_hubconf(hubconf_file: Path):
         ")\n\n"
         "dependencies = ['torch', 'numpy']\n"
     )
-    try:
-        content = hubconf_file.read_text(encoding='utf-8')
-        if '# Clean DINOv3 hubconf for DinoDental' not in content:
-            hubconf_file.write_text(clean_code, encoding='utf-8')
-            print(f"[Compatibility] Cleaned {hubconf_file} for downstream ViT backbone loading.")
-    except Exception as e:
-        print(f"[Warning] Could not clean {hubconf_file}: {e}")
+    hubconf_file = repo_dir / 'hubconf.py'
+    if hubconf_file.exists():
+        try:
+            content = hubconf_file.read_text(encoding='utf-8')
+            if '# Clean DINOv3 hubconf for DinoDental' not in content:
+                hubconf_file.write_text(clean_code, encoding='utf-8')
+                print(f"[Compatibility] Cleaned {hubconf_file} for downstream ViT backbone loading.")
+        except Exception as e:
+            print(f"[Warning] Could not clean {hubconf_file}: {e}")
 
+    for block_f in [repo_dir / 'dinov3' / 'layers' / 'block.py', repo_dir / 'layers' / 'block.py']:
+        if block_f.exists():
+            try:
+                btext = block_f.read_text(encoding='utf-8')
+                if 'torch._dynamo.config.accumulated_cache_size_limit = 1024' in btext and 'try:' not in btext:
+                    btext = btext.replace(
+                        'torch._dynamo.config.accumulated_cache_size_limit = 1024',
+                        'try:\n    torch._dynamo.config.accumulated_cache_size_limit = 1024\nexcept Exception:\n    pass'
+                    )
+                    block_f.write_text(btext, encoding='utf-8')
+                    print(f"[Compatibility] Patched {block_f} for PyTorch < 2.4.")
+            except Exception as e:
+                print(f"[Warning] Could not patch {block_f}: {e}")
 
 
 def setup_dinov3_repo(repo_dir: Path):
     if (repo_dir / 'hubconf.py').exists():
         print(f"DINOv3 repository already exists at {repo_dir}")
-        patch_hubconf(repo_dir / 'hubconf.py')
+        patch_dinov3_repo(repo_dir)
         return
 
     print(f"Cloning official facebookresearch/dinov3 into {repo_dir}...")
@@ -97,7 +110,8 @@ def setup_dinov3_repo(repo_dir: Path):
         'git', 'clone', 'https://github.com/facebookresearch/dinov3.git', str(repo_dir)
     ], check=True)
     print("Cloning complete!")
-    patch_hubconf(repo_dir / 'hubconf.py')
+    patch_dinov3_repo(repo_dir)
+
 
 
 

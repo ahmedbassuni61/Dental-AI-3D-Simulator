@@ -91,7 +91,8 @@ def patch_dinov3_hubconf():
     for d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
         if not d:
             continue
-        hubconf = Path(d) / 'hubconf.py'
+        base = Path(d)
+        hubconf = base / 'hubconf.py'
         if hubconf.exists():
             try:
                 content = hubconf.read_text(encoding='utf-8')
@@ -100,6 +101,20 @@ def patch_dinov3_hubconf():
                     print(f"[Success] Cleaned DINOv3 hubconf at {hubconf}")
             except Exception as e:
                 print(f"[Warning] Could not clean {hubconf}: {e}")
+        for block_f in [base / 'dinov3' / 'layers' / 'block.py', base / 'layers' / 'block.py']:
+            if block_f.exists():
+                try:
+                    btext = block_f.read_text(encoding='utf-8')
+                    if 'torch._dynamo.config.accumulated_cache_size_limit = 1024' in btext and 'try:' not in btext:
+                        btext = btext.replace(
+                            'torch._dynamo.config.accumulated_cache_size_limit = 1024',
+                            'try:\n    torch._dynamo.config.accumulated_cache_size_limit = 1024\nexcept Exception:\n    pass'
+                        )
+                        block_f.write_text(btext, encoding='utf-8')
+                        print(f"[Success] Patched DINOv3 {block_f} for PyTorch < 2.4")
+                except Exception as e:
+                    print(f"[Warning] Could not patch {block_f}: {e}")
+
 
 
 

@@ -41,6 +41,26 @@ torch.cuda.amp.custom_bwd = _compat_custom_bwd
 torch.amp.custom_fwd = _compat_custom_fwd
 torch.amp.custom_bwd = _compat_custom_bwd
 
+# Backward compatibility for torch._dynamo.config in PyTorch < 2.4
+if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
+    try:
+        _dynamo_cfg = torch._dynamo.config
+        _dynamo_cls = type(_dynamo_cfg)
+        _orig_dynamo_setattr = _dynamo_cls.__setattr__
+
+        def _safe_dynamo_setattr(self, name, value):
+            try:
+                _orig_dynamo_setattr(self, name, value)
+            except AttributeError:
+                self.__dict__[name] = value
+
+        _dynamo_cls.__setattr__ = _safe_dynamo_setattr
+        setattr(_dynamo_cfg, 'accumulated_cache_size_limit', 1024)
+        setattr(_dynamo_cfg, 'automatic_dynamic_shapes', False)
+    except Exception:
+        pass
+
+
 
 from mmengine.model import BaseModule
 from mmdet.registry import MODELS

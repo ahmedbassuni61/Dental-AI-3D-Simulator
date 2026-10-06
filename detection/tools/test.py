@@ -26,8 +26,8 @@ try:
 except Exception:
     pass
 
-# Safely rewrite dinov3 hubconf.py if needed to only export backbones
-def _patch_dinov3_hubconf():
+# Safely rewrite dinov3 files if needed for PyTorch < 2.4 compatibility
+def _patch_dinov3_repo():
     _clean_hubconf = (
         "# Clean DINOv3 hubconf for DinoDental\n"
         "from dinov3.hub.backbones import (\n"
@@ -48,7 +48,8 @@ def _patch_dinov3_hubconf():
     for _d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
         if not _d:
             continue
-        _hubconf = Path(_d) / 'hubconf.py'
+        _base = Path(_d)
+        _hubconf = _base / 'hubconf.py'
         if _hubconf.exists():
             try:
                 _text = _hubconf.read_text(encoding='utf-8')
@@ -57,10 +58,23 @@ def _patch_dinov3_hubconf():
                     print(f"[Compatibility] Cleaned {_hubconf} for DINOv3 backbone loading.")
             except Exception:
                 pass
+        for _block in [_base / 'dinov3' / 'layers' / 'block.py', _base / 'layers' / 'block.py']:
+            if _block.exists():
+                try:
+                    _btext = _block.read_text(encoding='utf-8')
+                    if 'torch._dynamo.config.accumulated_cache_size_limit = 1024' in _btext and 'try:' not in _btext:
+                        _btext = _btext.replace(
+                            'torch._dynamo.config.accumulated_cache_size_limit = 1024',
+                            'try:\n    torch._dynamo.config.accumulated_cache_size_limit = 1024\nexcept Exception:\n    pass'
+                        )
+                        _block.write_text(_btext, encoding='utf-8')
+                        print(f"[Compatibility] Patched {_block} for PyTorch < 2.4.")
+                except Exception:
+                    pass
 
-_patch_dinov3_hubconf()
+_patch_dinov3_repo()
 
-# Backward compatibility for PyTorch < 2.4 where custom_fwd lived in torch.cuda.amp
+# Backward compatibility for PyTorch < 2.4
 import functools
 import torch
 import torch.amp
@@ -89,6 +103,26 @@ torch.cuda.amp.custom_fwd = _compat_custom_fwd
 torch.cuda.amp.custom_bwd = _compat_custom_bwd
 torch.amp.custom_fwd = _compat_custom_fwd
 torch.amp.custom_bwd = _compat_custom_bwd
+
+# Backward compatibility for torch._dynamo.config in PyTorch < 2.4
+if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
+    try:
+        _dynamo_cfg = torch._dynamo.config
+        _dynamo_cls = type(_dynamo_cfg)
+        _orig_dynamo_setattr = _dynamo_cls.__setattr__
+
+        def _safe_dynamo_setattr(self, name, value):
+            try:
+                _orig_dynamo_setattr(self, name, value)
+            except AttributeError:
+                self.__dict__[name] = value
+
+        _dynamo_cls.__setattr__ = _safe_dynamo_setattr
+        setattr(_dynamo_cfg, 'accumulated_cache_size_limit', 1024)
+        setattr(_dynamo_cfg, 'automatic_dynamic_shapes', False)
+    except Exception:
+        pass
+
 
 
 import argparse
