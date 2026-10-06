@@ -1,6 +1,17 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os
+import sys
+from pathlib import Path
+
 os.environ['MPLBACKEND'] = 'Agg'
+
+# Ensure detection/ and DinoDental/ are in sys.path
+_current_dir = Path(__file__).resolve().parent
+_detection_root = _current_dir.parent
+_repo_root = _detection_root.parent
+for _p in [str(_detection_root), str(_repo_root)]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import argparse
 import os.path as osp
