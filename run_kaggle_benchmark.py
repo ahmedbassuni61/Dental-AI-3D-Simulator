@@ -98,6 +98,10 @@ def main():
         if not run_cmd(setup_cmd, env):
             print("[Warning] Setup script encountered issues. Checking if weights exist...")
 
+        # Ensure custom modules are installed into active env and hubconf is patched
+        inst_script = repo_dir / "tools" / "install_custom_modules.py"
+        run_cmd(f"python {inst_script}", env)
+
     # Step 3: Detection Benchmark
     if args.task in ['detection', 'all']:
         print(f"\n>>> Step 3: Benchmarking Detection / Instance Segmentation ({args.model.upper()})...")

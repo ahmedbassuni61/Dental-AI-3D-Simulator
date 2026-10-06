@@ -70,11 +70,42 @@ def install_classification_modules(repo_root: Path):
     return True
 
 
+def patch_dinov3_hubconf():
+    for d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
+        if not d:
+            continue
+        hubconf = Path(d) / 'hubconf.py'
+        if hubconf.exists():
+            try:
+                content = hubconf.read_text(encoding='utf-8')
+                lines = content.splitlines()
+                new_lines = []
+                changed = False
+                for l in lines:
+                    if any(l.strip().startswith(p) for p in [
+                        'from dinov3.hub.classifiers',
+                        'from dinov3.hub.depthers',
+                        'from dinov3.hub.detectors',
+                        'from dinov3.hub.dinotxt',
+                        'from dinov3.hub.segmentors',
+                    ]) and not l.strip().startswith('#'):
+                        new_lines.extend(['try:', f'    {l}', 'except Exception:', '    pass'])
+                        changed = True
+                    else:
+                        new_lines.append(l)
+                if changed:
+                    hubconf.write_text('\n'.join(new_lines), encoding='utf-8')
+                    print(f"[Success] Patched DINOv3 hubconf at {hubconf}")
+            except Exception as e:
+                print(f"[Warning] Could not patch {hubconf}: {e}")
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     print(f"=== Installing DinoDental custom modules from {repo_root} ===")
     install_detection_modules(repo_root)
     install_classification_modules(repo_root)
+    patch_dinov3_hubconf()
     print("=== Done ===")
 
 

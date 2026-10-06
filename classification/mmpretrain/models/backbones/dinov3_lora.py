@@ -7,6 +7,33 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.cuda.amp import autocast
+import functools
+import torch.amp
+
+_orig_fwd = getattr(torch.cuda.amp, 'custom_fwd', None)
+_orig_bwd = getattr(torch.cuda.amp, 'custom_bwd', None)
+
+def _compat_custom_fwd(fwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_fwd is None:
+        return (lambda f: f) if fwd is None else fwd
+    if fwd is None:
+        return functools.partial(_orig_fwd, **kwargs)
+    return _orig_fwd(fwd, **kwargs)
+
+def _compat_custom_bwd(bwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_bwd is None:
+        return (lambda f: f) if bwd is None else bwd
+    if bwd is None:
+        return functools.partial(_orig_bwd)
+    return _orig_bwd(bwd)
+
+torch.cuda.amp.custom_fwd = _compat_custom_fwd
+torch.cuda.amp.custom_bwd = _compat_custom_bwd
+torch.amp.custom_fwd = _compat_custom_fwd
+torch.amp.custom_bwd = _compat_custom_bwd
+
 
 from mmengine.runner.checkpoint import _load_checkpoint
 from mmpretrain.registry import MODELS

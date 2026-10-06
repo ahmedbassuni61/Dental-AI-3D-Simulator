@@ -30,13 +30,67 @@ try:
 except Exception:
     pass
 
+# Safely patch dinov3 hubconf.py if it exists
+def _patch_dinov3_hubconf():
+    for _d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
+        if not _d:
+            continue
+        _hubconf = Path(_d) / 'hubconf.py'
+        if _hubconf.exists():
+            try:
+                _text = _hubconf.read_text(encoding='utf-8')
+                _lines = _text.splitlines()
+                _new = []
+                _changed = False
+                for _l in _lines:
+                    if any(_l.strip().startswith(_p) for _p in [
+                        'from dinov3.hub.classifiers',
+                        'from dinov3.hub.depthers',
+                        'from dinov3.hub.detectors',
+                        'from dinov3.hub.dinotxt',
+                        'from dinov3.hub.segmentors',
+                    ]) and not _l.strip().startswith('#'):
+                        _new.extend(['try:', f'    {_l}', 'except Exception:', '    pass'])
+                        _changed = True
+                    else:
+                        _new.append(_l)
+                if _changed:
+                    _hubconf.write_text('\n'.join(_new), encoding='utf-8')
+            except Exception:
+                pass
+
+_patch_dinov3_hubconf()
+
 # Backward compatibility for PyTorch < 2.4 where custom_fwd lived in torch.cuda.amp
+import functools
 import torch
 import torch.amp
-if not hasattr(torch.amp, 'custom_fwd'):
-    import torch.cuda.amp
-    torch.amp.custom_fwd = torch.cuda.amp.custom_fwd
-    torch.amp.custom_bwd = torch.cuda.amp.custom_bwd
+import torch.cuda.amp
+
+_orig_fwd = getattr(torch.cuda.amp, 'custom_fwd', None)
+_orig_bwd = getattr(torch.cuda.amp, 'custom_bwd', None)
+
+def _compat_custom_fwd(fwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_fwd is None:
+        return (lambda f: f) if fwd is None else fwd
+    if fwd is None:
+        return functools.partial(_orig_fwd, **kwargs)
+    return _orig_fwd(fwd, **kwargs)
+
+def _compat_custom_bwd(bwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_bwd is None:
+        return (lambda f: f) if bwd is None else bwd
+    if bwd is None:
+        return functools.partial(_orig_bwd)
+    return _orig_bwd(bwd)
+
+torch.cuda.amp.custom_fwd = _compat_custom_fwd
+torch.cuda.amp.custom_bwd = _compat_custom_bwd
+torch.amp.custom_fwd = _compat_custom_fwd
+torch.amp.custom_bwd = _compat_custom_bwd
+
 
 import argparse
 import os.path as osp

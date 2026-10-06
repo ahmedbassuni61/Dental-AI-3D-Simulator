@@ -55,9 +55,37 @@ def download_file(url, target_path):
         return False
 
 
+def patch_hubconf(hubconf_file: Path):
+    if not hubconf_file.exists():
+        return
+    try:
+        content = hubconf_file.read_text(encoding='utf-8')
+        lines = content.splitlines()
+        new_lines = []
+        changed = False
+        for l in lines:
+            if any(l.strip().startswith(p) for p in [
+                'from dinov3.hub.classifiers',
+                'from dinov3.hub.depthers',
+                'from dinov3.hub.detectors',
+                'from dinov3.hub.dinotxt',
+                'from dinov3.hub.segmentors',
+            ]) and not l.strip().startswith('#'):
+                new_lines.extend(['try:', f'    {l}', 'except Exception:', '    pass'])
+                changed = True
+            else:
+                new_lines.append(l)
+        if changed:
+            hubconf_file.write_text('\n'.join(new_lines), encoding='utf-8')
+            print(f"[Compatibility] Safely patched {hubconf_file} for downstream ViT backbone loading.")
+    except Exception as e:
+        print(f"[Warning] Could not patch {hubconf_file}: {e}")
+
+
 def setup_dinov3_repo(repo_dir: Path):
     if (repo_dir / 'hubconf.py').exists():
         print(f"DINOv3 repository already exists at {repo_dir}")
+        patch_hubconf(repo_dir / 'hubconf.py')
         return
 
     print(f"Cloning official facebookresearch/dinov3 into {repo_dir}...")
@@ -66,6 +94,8 @@ def setup_dinov3_repo(repo_dir: Path):
         'git', 'clone', 'https://github.com/facebookresearch/dinov3.git', str(repo_dir)
     ], check=True)
     print("Cloning complete!")
+    patch_hubconf(repo_dir / 'hubconf.py')
+
 
 
 def main():
