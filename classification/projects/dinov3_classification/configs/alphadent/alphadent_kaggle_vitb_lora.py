@@ -1,5 +1,3 @@
-import os
-
 _base_ = [
     'mmpretrain::_base_/schedules/imagenet_bs256.py',
     'mmpretrain::_base_/default_runtime.py',
@@ -8,15 +6,12 @@ _base_ = [
 default_scope = 'mmpretrain'
 
 # ================== Paths & Runtime ==================
-data_root = os.environ.get('DATA_ROOT', '/kaggle/working/data/alphadent_cls/')
-train_img_prefix = os.environ.get('TRAIN_IMG_PREFIX', '/kaggle/input/competitions/alpha-dent/AlphaDent/images/train/')
-val_img_prefix = os.environ.get('VAL_IMG_PREFIX', '/kaggle/input/competitions/alpha-dent/AlphaDent/images/valid/')
-pretrained_ckpt = os.environ.get(
-    'DINOV3_VITB_CKPT',
-    '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
-)
-dinov3_repo = os.environ.get('DINOV3_PATH', '/kaggle/working/dinov3')
-work_dir = os.environ.get('WORK_DIR', '/kaggle/working/work_dirs/alphadent_cls_vitb_lora')
+data_root = '/kaggle/working/data/alphadent_cls/'
+train_img_prefix = '/kaggle/input/competitions/alpha-dent/AlphaDent/images/train/'
+val_img_prefix = '/kaggle/input/competitions/alpha-dent/AlphaDent/images/valid/'
+pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
+dinov3_repo = '/kaggle/working/dinov3'
+work_dir = '/kaggle/working/work_dirs/alphadent_cls_vitb_lora'
 
 # ================== Model ==================
 model = dict(

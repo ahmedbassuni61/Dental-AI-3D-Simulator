@@ -1,12 +1,7 @@
-import os
-
 _base_ = ['./alphadent_kaggle_vitb_lora.py']
 
-pretrained_ckpt = os.environ.get(
-    'DINOV3_VITS_CKPT',
-    '/kaggle/working/ckpts/dinov3_vits16_pretrain_lvd1689m-08c60483.pth'
-)
-work_dir = os.environ.get('WORK_DIR', '/kaggle/working/work_dirs/alphadent_cls_vits_lora')
+pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vits16_pretrain_lvd1689m-08c60483.pth'
+work_dir = '/kaggle/working/work_dirs/alphadent_cls_vits_lora'
 
 model = dict(
     backbone=dict(

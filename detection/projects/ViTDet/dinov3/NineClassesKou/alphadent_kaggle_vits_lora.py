@@ -1,5 +1,3 @@
-import os
-
 _base_ = [
     '../../../../configs/_base_/models/mask-rcnn_r50_fpn.py',
     '../../../../configs/_base_/default_runtime.py',
@@ -13,15 +11,12 @@ custom_imports = dict(
 )
 
 # ================== Paths & Runtime ==================
-data_root = os.environ.get('DATA_ROOT', '/kaggle/working/data/alphadent_coco/')
-train_img_prefix = os.environ.get('TRAIN_IMG_PREFIX', '/kaggle/input/competitions/alpha-dent/AlphaDent/images/train/')
-val_img_prefix = os.environ.get('VAL_IMG_PREFIX', '/kaggle/input/competitions/alpha-dent/AlphaDent/images/valid/')
-pretrained_ckpt = os.environ.get(
-    'DINOV3_VITS_CKPT',
-    '/kaggle/working/ckpts/dinov3_vits16_pretrain_lvd1689m-08c60483.pth'
-)
-dinov3_repo = os.environ.get('DINOV3_PATH', '/kaggle/working/dinov3')
-work_dir = os.environ.get('WORK_DIR', '/kaggle/working/work_dirs/alphadent_vits_lora')
+data_root = '/kaggle/working/data/alphadent_coco/'
+train_img_prefix = '/kaggle/input/competitions/alpha-dent/AlphaDent/images/train/'
+val_img_prefix = '/kaggle/input/competitions/alpha-dent/AlphaDent/images/valid/'
+pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vits16_pretrain_lvd1689m-08c60483.pth'
+dinov3_repo = '/kaggle/working/dinov3'
+work_dir = '/kaggle/working/work_dirs/alphadent_det_vits_lora'
 
 # ================== Model ==================
 model = dict(
@@ -142,7 +137,7 @@ test_dataloader = val_dataloader
 
 val_evaluator = dict(
     type='CocoMetric',
-    ann_file=os.path.join(data_root, 'annotations/instances_val.json'),
+    ann_file=data_root + 'annotations/instances_val.json',
     metric=['bbox', 'segm'],
     format_only=False
 )
