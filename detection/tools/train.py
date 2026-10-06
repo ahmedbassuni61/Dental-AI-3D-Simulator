@@ -26,6 +26,14 @@ try:
 except Exception:
     pass
 
+# Backward compatibility for PyTorch < 2.4 where custom_fwd lived in torch.cuda.amp
+import torch
+import torch.amp
+if not hasattr(torch.amp, 'custom_fwd'):
+    import torch.cuda.amp
+    torch.amp.custom_fwd = torch.cuda.amp.custom_fwd
+    torch.amp.custom_bwd = torch.cuda.amp.custom_bwd
+
 import argparse
 import os.path as osp
 

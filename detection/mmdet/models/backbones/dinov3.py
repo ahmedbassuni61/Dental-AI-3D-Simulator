@@ -14,6 +14,12 @@ from mmengine.model import BaseModule
 from mmdet.registry import MODELS
 from torch.cuda.amp import autocast
 
+# Backward compatibility for PyTorch < 2.4 where custom_fwd lived in torch.cuda.amp
+import torch.amp
+if not hasattr(torch.amp, 'custom_fwd'):
+    torch.amp.custom_fwd = torch.cuda.amp.custom_fwd
+    torch.amp.custom_bwd = torch.cuda.amp.custom_bwd
+
 
 class Norm2d(nn.Module):
     """LayerNorm on a (N,C,H,W) tensor."""
