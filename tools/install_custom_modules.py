@@ -71,6 +71,23 @@ def install_classification_modules(repo_root: Path):
 
 
 def patch_dinov3_hubconf():
+    clean_code = (
+        "# Clean DINOv3 hubconf for DinoDental\n"
+        "from dinov3.hub.backbones import (\n"
+        "    dinov3_convnext_base,\n"
+        "    dinov3_convnext_large,\n"
+        "    dinov3_convnext_small,\n"
+        "    dinov3_convnext_tiny,\n"
+        "    dinov3_vit7b16,\n"
+        "    dinov3_vitb16,\n"
+        "    dinov3_vith16plus,\n"
+        "    dinov3_vitl16,\n"
+        "    dinov3_vitl16plus,\n"
+        "    dinov3_vits16,\n"
+        "    dinov3_vits16plus,\n"
+        ")\n\n"
+        "dependencies = ['torch', 'numpy']\n"
+    )
     for d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
         if not d:
             continue
@@ -78,26 +95,12 @@ def patch_dinov3_hubconf():
         if hubconf.exists():
             try:
                 content = hubconf.read_text(encoding='utf-8')
-                lines = content.splitlines()
-                new_lines = []
-                changed = False
-                for l in lines:
-                    if any(l.strip().startswith(p) for p in [
-                        'from dinov3.hub.classifiers',
-                        'from dinov3.hub.depthers',
-                        'from dinov3.hub.detectors',
-                        'from dinov3.hub.dinotxt',
-                        'from dinov3.hub.segmentors',
-                    ]) and not l.strip().startswith('#'):
-                        new_lines.extend(['try:', f'    {l}', 'except Exception:', '    pass'])
-                        changed = True
-                    else:
-                        new_lines.append(l)
-                if changed:
-                    hubconf.write_text('\n'.join(new_lines), encoding='utf-8')
-                    print(f"[Success] Patched DINOv3 hubconf at {hubconf}")
+                if '# Clean DINOv3 hubconf for DinoDental' not in content:
+                    hubconf.write_text(clean_code, encoding='utf-8')
+                    print(f"[Success] Cleaned DINOv3 hubconf at {hubconf}")
             except Exception as e:
-                print(f"[Warning] Could not patch {hubconf}: {e}")
+                print(f"[Warning] Could not clean {hubconf}: {e}")
+
 
 
 def main():

@@ -58,28 +58,31 @@ def download_file(url, target_path):
 def patch_hubconf(hubconf_file: Path):
     if not hubconf_file.exists():
         return
+    clean_code = (
+        "# Clean DINOv3 hubconf for DinoDental\n"
+        "from dinov3.hub.backbones import (\n"
+        "    dinov3_convnext_base,\n"
+        "    dinov3_convnext_large,\n"
+        "    dinov3_convnext_small,\n"
+        "    dinov3_convnext_tiny,\n"
+        "    dinov3_vit7b16,\n"
+        "    dinov3_vitb16,\n"
+        "    dinov3_vith16plus,\n"
+        "    dinov3_vitl16,\n"
+        "    dinov3_vitl16plus,\n"
+        "    dinov3_vits16,\n"
+        "    dinov3_vits16plus,\n"
+        ")\n\n"
+        "dependencies = ['torch', 'numpy']\n"
+    )
     try:
         content = hubconf_file.read_text(encoding='utf-8')
-        lines = content.splitlines()
-        new_lines = []
-        changed = False
-        for l in lines:
-            if any(l.strip().startswith(p) for p in [
-                'from dinov3.hub.classifiers',
-                'from dinov3.hub.depthers',
-                'from dinov3.hub.detectors',
-                'from dinov3.hub.dinotxt',
-                'from dinov3.hub.segmentors',
-            ]) and not l.strip().startswith('#'):
-                new_lines.extend(['try:', f'    {l}', 'except Exception:', '    pass'])
-                changed = True
-            else:
-                new_lines.append(l)
-        if changed:
-            hubconf_file.write_text('\n'.join(new_lines), encoding='utf-8')
-            print(f"[Compatibility] Safely patched {hubconf_file} for downstream ViT backbone loading.")
+        if '# Clean DINOv3 hubconf for DinoDental' not in content:
+            hubconf_file.write_text(clean_code, encoding='utf-8')
+            print(f"[Compatibility] Cleaned {hubconf_file} for downstream ViT backbone loading.")
     except Exception as e:
-        print(f"[Warning] Could not patch {hubconf_file}: {e}")
+        print(f"[Warning] Could not clean {hubconf_file}: {e}")
+
 
 
 def setup_dinov3_repo(repo_dir: Path):

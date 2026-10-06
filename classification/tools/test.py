@@ -30,8 +30,25 @@ try:
 except Exception:
     pass
 
-# Safely patch dinov3 hubconf.py if it exists
+# Safely rewrite dinov3 hubconf.py if needed to only export backbones
 def _patch_dinov3_hubconf():
+    _clean_hubconf = (
+        "# Clean DINOv3 hubconf for DinoDental\n"
+        "from dinov3.hub.backbones import (\n"
+        "    dinov3_convnext_base,\n"
+        "    dinov3_convnext_large,\n"
+        "    dinov3_convnext_small,\n"
+        "    dinov3_convnext_tiny,\n"
+        "    dinov3_vit7b16,\n"
+        "    dinov3_vitb16,\n"
+        "    dinov3_vith16plus,\n"
+        "    dinov3_vitl16,\n"
+        "    dinov3_vitl16plus,\n"
+        "    dinov3_vits16,\n"
+        "    dinov3_vits16plus,\n"
+        ")\n\n"
+        "dependencies = ['torch', 'numpy']\n"
+    )
     for _d in ['dinov3', '../dinov3', '/kaggle/working/dinov3', os.environ.get('DINOV3_PATH', '')]:
         if not _d:
             continue
@@ -39,23 +56,9 @@ def _patch_dinov3_hubconf():
         if _hubconf.exists():
             try:
                 _text = _hubconf.read_text(encoding='utf-8')
-                _lines = _text.splitlines()
-                _new = []
-                _changed = False
-                for _l in _lines:
-                    if any(_l.strip().startswith(_p) for _p in [
-                        'from dinov3.hub.classifiers',
-                        'from dinov3.hub.depthers',
-                        'from dinov3.hub.detectors',
-                        'from dinov3.hub.dinotxt',
-                        'from dinov3.hub.segmentors',
-                    ]) and not _l.strip().startswith('#'):
-                        _new.extend(['try:', f'    {_l}', 'except Exception:', '    pass'])
-                        _changed = True
-                    else:
-                        _new.append(_l)
-                if _changed:
-                    _hubconf.write_text('\n'.join(_new), encoding='utf-8')
+                if '# Clean DINOv3 hubconf for DinoDental' not in _text:
+                    _hubconf.write_text(_clean_hubconf, encoding='utf-8')
+                    print(f"[Compatibility] Cleaned {_hubconf} for DINOv3 backbone loading.")
             except Exception:
                 pass
 
