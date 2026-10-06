@@ -11,16 +11,16 @@ import sys
 import urllib.request
 from pathlib import Path
 
-# Pretrained weight URLs (official or reputable public mirrors)
+# Pretrained weight URLs (tested working mirrors)
 WEIGHT_URLS = {
     'dinov3_vits16': [
-        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vits16_pretrain_lvd1689m-08c60483.pth',
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/pretrained_models/dinov3_vits16_pretrain_lvd1689m-08c60483.pth',
     ],
     'dinov3_vitb16': [
-        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth',
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/pretrained_models/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth',
     ],
     'dinov3_vitl16': [
-        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth',
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/pretrained_models/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth',
     ],
 }
 
@@ -34,11 +34,24 @@ FILENAME_MAP = {
 def download_file(url, target_path):
     print(f"Downloading from {url} to {target_path}...")
     try:
-        urllib.request.urlretrieve(url, target_path)
-        print(f"Downloaded successfully: {target_path}")
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req) as resp, open(target_path, 'wb') as out_f:
+            total_size = int(resp.headers.get('Content-Length', 0))
+            downloaded = 0
+            chunk_size = 1024 * 1024  # 1 MB
+            while True:
+                chunk = resp.read(chunk_size)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                downloaded += len(chunk)
+                if total_size > 0:
+                    pct = (downloaded / total_size) * 100
+                    print(f"\r  -> Progress: {pct:.1f}% ({downloaded / 1e6:.1f}/{total_size / 1e6:.1f} MB)", end="")
+        print(f"\n[Success] Downloaded: {target_path}")
         return True
     except Exception as e:
-        print(f"[Warning] Failed to download from {url}: {e}")
+        print(f"\n[Warning] Failed to download from {url}: {e}")
         return False
 
 
