@@ -1,9 +1,9 @@
 
+import os
 import sys
 from typing import Optional, Dict
-DINOV3_PATH = "/data/tangkun/project/dinov3/dinov3/"
-#DINOV3_PATH = "/data/tangkun/project/newdinov3/dinov3/"
-if DINOV3_PATH not in sys.path:
+DINOV3_PATH = os.environ.get("DINOV3_PATH", "/data/tangkun/project/dinov3/dinov3/")
+if os.path.exists(DINOV3_PATH) and DINOV3_PATH not in sys.path:
     sys.path.append(DINOV3_PATH)
 
 import math
@@ -282,7 +282,10 @@ class DINOv3Backbonelora(BaseModule):
 
         # ✅ Only load pretrained ONCE here
         # DINOv3 hub requires a non-None weights; you pass your ckpt path.
-        self.vit = torch.hub.load(DINOV3_PATH, model_name, source="local", weights=pretrained)
+        self.repo_or_dir = repo_or_dir or os.environ.get("DINOV3_PATH", DINOV3_PATH)
+        if self.repo_or_dir not in sys.path and os.path.exists(self.repo_or_dir):
+            sys.path.append(self.repo_or_dir)
+        self.vit = torch.hub.load(self.repo_or_dir, model_name, source="local", weights=pretrained)
 
         self.embed_dim = getattr(self.vit, "embed_dim", 1024)
         self.out_channels = [self.embed_dim] * len(self.out_indices)

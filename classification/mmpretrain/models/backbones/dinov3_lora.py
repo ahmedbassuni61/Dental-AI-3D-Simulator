@@ -1,3 +1,4 @@
+import os
 import sys
 import math
 from typing import Sequence
@@ -13,7 +14,7 @@ from mmpretrain.registry import MODELS
 # 如果你项目里有 BaseBackbone，就用它；没有的话可改成 mmengine.model.BaseModule
 from .base_backbone import BaseBackbone
 
-DINOV3_PATH = "/data/tangkun/project/dinov3/"
+DINOV3_PATH = os.environ.get("DINOV3_PATH", "/data/tangkun/project/dinov3/")
 
 
 # -------------------------

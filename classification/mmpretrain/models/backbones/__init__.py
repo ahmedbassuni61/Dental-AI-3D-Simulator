@@ -59,7 +59,10 @@ from .vit_eva02 import ViTEVA02
 from .vit_sam import ViTSAM
 from .xcit import XCiT
 from .dinov3_backbone import DINOv3Backbone
-from .dinov2 import DINOv2ClsBackbone
+try:
+    from .dinov2 import DINOv2ClsBackbone
+except ImportError:
+    DINOv2ClsBackbone = None
 from .dinov3_lora import DINOv3ClsBackboneLoRA
 __all__ = [
     'LeNet5',

@@ -1,3 +1,4 @@
+import os
 import sys
 from typing import Sequence
 
@@ -9,8 +10,8 @@ from mmpretrain.registry import MODELS
 from torch.cuda.amp import autocast
 
 # Default path to the local DINOv3 repo. You can override it via the
-# ``repo_or_dir`` argument when building the backbone.
-DINOV3_PATH = '/data/tangkun/project/dinov3/'
+# ``repo_or_dir`` argument or DINOV3_PATH environment variable.
+DINOV3_PATH = os.environ.get('DINOV3_PATH', '/data/tangkun/project/dinov3/')
 
 
 class Norm2d(nn.Module):

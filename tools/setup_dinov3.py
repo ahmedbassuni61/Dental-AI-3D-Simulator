@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Utility script to clone the official Meta DINOv3 repository and download
+pretrained checkpoints for downstream fine-tuning and benchmarking.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+# Pretrained weight URLs (official or reputable public mirrors)
+WEIGHT_URLS = {
+    'dinov3_vits16': [
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vits16_pretrain_lvd1689m-08c60483.pth',
+    ],
+    'dinov3_vitb16': [
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth',
+    ],
+    'dinov3_vitl16': [
+        'https://huggingface.co/REPA-E/iREPA-collections/resolve/main/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth',
+    ],
+}
+
+FILENAME_MAP = {
+    'dinov3_vits16': 'dinov3_vits16_pretrain_lvd1689m-08c60483.pth',
+    'dinov3_vitb16': 'dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth',
+    'dinov3_vitl16': 'dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth',
+}
+
+
+def download_file(url, target_path):
+    print(f"Downloading from {url} to {target_path}...")
+    try:
+        urllib.request.urlretrieve(url, target_path)
+        print(f"Downloaded successfully: {target_path}")
+        return True
+    except Exception as e:
+        print(f"[Warning] Failed to download from {url}: {e}")
+        return False
+
+
+def setup_dinov3_repo(repo_dir: Path):
+    if (repo_dir / 'hubconf.py').exists():
+        print(f"DINOv3 repository already exists at {repo_dir}")
+        return
+
+    print(f"Cloning official facebookresearch/dinov3 into {repo_dir}...")
+    repo_dir.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        'git', 'clone', 'https://github.com/facebookresearch/dinov3.git', str(repo_dir)
+    ], check=True)
+    print("Cloning complete!")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Setup DINOv3 repo and download model weights")
+    parser.add_argument('--repo-dir', type=str, default="./dinov3",
+                        help="Directory where DINOv3 should be cloned")
+    parser.add_argument('--weights-dir', type=str, default="./ckpts",
+                        help="Directory where pretrained weights should be saved")
+    parser.add_argument('--models', nargs='+', default=['dinov3_vits16', 'dinov3_vitb16'],
+                        choices=['dinov3_vits16', 'dinov3_vitb16', 'dinov3_vitl16'],
+                        help="List of model variants to download weights for")
+    args = parser.parse_args()
+
+    repo_path = Path(args.repo_dir).resolve()
+    weights_path = Path(args.weights_dir).resolve()
+    weights_path.mkdir(parents=True, exist_ok=True)
+
+    # 1. Setup repository
+    setup_dinov3_repo(repo_path)
+
+    # 2. Download weights
+    for model_name in args.models:
+        fn = FILENAME_MAP[model_name]
+        dest_file = weights_path / fn
+        if dest_file.exists():
+            print(f"Weight file already exists: {dest_file}")
+            continue
+
+        success = False
+        for url in WEIGHT_URLS.get(model_name, []):
+            if download_file(url, str(dest_file)):
+                success = True
+                break
+
+        if not success:
+            print(f"[Notice] Direct download URL failed for {model_name}. Please place '{fn}' in {weights_path}.")
+
+    print("\n[Setup Complete]")
+    print(f"DINOV3_PATH={repo_path}")
+    print(f"Weights folder={weights_path}")
+
+
+if __name__ == '__main__':
+    main()

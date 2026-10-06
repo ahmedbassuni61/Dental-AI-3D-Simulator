@@ -5,9 +5,10 @@ from typing import Optional
 from mmengine.runner.checkpoint import _load_checkpoint
 from mmengine.model import BaseModule
 from mmdet.registry import MODELS
+import os
 import sys
-DINOV3_PATH = "/data/tangkun/project/dinov3/dinov3/"
-if DINOV3_PATH not in sys.path:
+DINOV3_PATH = os.environ.get("DINOV3_PATH", "/data/tangkun/project/dinov3/dinov3/")
+if os.path.exists(DINOV3_PATH) and DINOV3_PATH not in sys.path:
     sys.path.append(DINOV3_PATH)
 
 @MODELS.register_module()
@@ -45,7 +46,7 @@ class DINOv3STAs(BaseModule):
     def __init__(
         self,
         *,
-        repo_or_dir="/data/tangkun/project/dinov3",
+        repo_or_dir: Optional[str] = None,
         model_name: str,
         out_indices=(3, 6, 9, 11),
         patch_size: int = 16,
@@ -61,7 +62,7 @@ class DINOv3STAs(BaseModule):
             init_cfg = dict(type='Pretrained', checkpoint=pretrained)
         super().__init__(init_cfg=init_cfg)
 
-        self.repo_or_dir = repo_or_dir
+        self.repo_or_dir = repo_or_dir or os.environ.get("DINOV3_PATH", DINOV3_PATH)
         self.model_name = model_name
         self.out_indices = tuple(out_indices)
         self.patch_size = patch_size

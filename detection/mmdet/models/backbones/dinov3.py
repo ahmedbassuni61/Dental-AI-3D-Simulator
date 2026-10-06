@@ -1,9 +1,10 @@
+import os
 import sys
 from typing import Optional
 
 
-DINOV3_PATH = "/data/tangkun/project/dinov3/dinov3/"
-if DINOV3_PATH not in sys.path:
+DINOV3_PATH = os.environ.get("DINOV3_PATH", "/data/tangkun/project/dinov3/dinov3/")
+if os.path.exists(DINOV3_PATH) and DINOV3_PATH not in sys.path:
     sys.path.append(DINOV3_PATH)
 
 import torch
@@ -41,7 +42,10 @@ class DINOv3Backbone(BaseModule):
         init_cfg = dict(type='Pretrained', checkpoint=pretrained) if pretrained else None
         super().__init__(init_cfg=init_cfg)
 
-        self.vit = torch.hub.load(DINOV3_PATH, model_name, source='local', weights =pretrained) #SAT493M
+        self.repo_or_dir = repo_or_dir or os.environ.get("DINOV3_PATH", DINOV3_PATH)
+        if self.repo_or_dir not in sys.path and os.path.exists(self.repo_or_dir):
+            sys.path.append(self.repo_or_dir)
+        self.vit = torch.hub.load(self.repo_or_dir, model_name, source='local', weights=pretrained)
 
         self.out_indices  = tuple(out_indices)
         self.embed_dim    = getattr(self.vit, 'embed_dim', 1024)
