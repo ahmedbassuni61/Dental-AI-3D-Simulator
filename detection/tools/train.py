@@ -1,6 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os
 import sys
+import shutil
 from pathlib import Path
 
 os.environ['MPLBACKEND'] = 'Agg'
@@ -12,6 +13,18 @@ _repo_root = _detection_root.parent
 for _p in [str(_detection_root), str(_repo_root)]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+# Auto-copy custom DinoDental backbones into mmdet site-packages
+try:
+    import mmdet
+    _site_backbones = Path(mmdet.__file__).resolve().parent / 'models' / 'backbones'
+    _local_backbones = _detection_root / 'mmdet' / 'models' / 'backbones'
+    if _site_backbones.exists() and _local_backbones.exists():
+        for _f in _local_backbones.glob('*.py'):
+            if _f.name != '__init__.py':
+                shutil.copy2(_f, _site_backbones / _f.name)
+except Exception:
+    pass
 
 import argparse
 import os.path as osp

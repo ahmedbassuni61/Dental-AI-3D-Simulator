@@ -1,6 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os
 import sys
+import shutil
 from pathlib import Path
 
 os.environ['MPLBACKEND'] = 'Agg'
@@ -12,6 +13,22 @@ _repo_root = _cls_root.parent
 for _p in [str(_cls_root), str(_repo_root)]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+# Auto-copy custom DinoDental classification modules into mmpretrain site-packages
+try:
+    import mmpretrain
+    _mmpretrain_site = Path(mmpretrain.__file__).resolve().parent
+    _local_mmpretrain = _cls_root / 'mmpretrain'
+    if _local_mmpretrain.exists() and _mmpretrain_site.exists():
+        for _root, _dirs, _files in os.walk(_local_mmpretrain):
+            _rel = Path(_root).relative_to(_local_mmpretrain)
+            _target_d = _mmpretrain_site / _rel
+            _target_d.mkdir(parents=True, exist_ok=True)
+            for _f in _files:
+                if _f.endswith('.py') and _f != '__init__.py':
+                    shutil.copy2(Path(_root) / _f, _target_d / _f)
+except Exception:
+    pass
 
 import argparse
 import os.path as osp
