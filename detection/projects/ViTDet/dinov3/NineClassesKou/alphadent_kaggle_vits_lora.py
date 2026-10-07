@@ -55,6 +55,14 @@ model = dict(
         bbox_head=dict(num_classes=9),
         mask_head=dict(num_classes=9),
     ),
+    test_cfg=dict(
+        rcnn=dict(
+            score_thr=0.05,
+            nms=dict(type='nms', iou_threshold=0.5),
+            max_per_img=30,
+            mask_thr_binary=0.5,
+        ),
+    ),
 )
 
 dataset_type = 'CocoDataset'
@@ -138,10 +146,16 @@ test_dataloader = val_dataloader
 val_evaluator = dict(
     type='CocoMetric',
     ann_file=data_root + 'annotations/instances_val.json',
+    metric=['bbox'],
+    format_only=False
+)
+test_evaluator = dict(
+    type='CocoMetric',
+    ann_file=data_root + 'annotations/instances_val.json',
     metric=['bbox', 'segm'],
     format_only=False
 )
-test_evaluator = val_evaluator
+
 
 # ================== Optimizer & Training Schedule ==================
 optim_wrapper = dict(
