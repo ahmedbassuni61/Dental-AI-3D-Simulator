@@ -15,9 +15,14 @@ import argparse
 import os
 import sys
 from pathlib import Path
+
+# Force non-interactive matplotlib backend for subprocesses to avoid inline ValueError
+os.environ['MPLBACKEND'] = 'Agg'
+
 import cv2
 import numpy as np
 import torch
+from PIL import Image
 
 # Ensure detection/ and repo root are in sys.path
 _current_dir = Path(__file__).resolve().parent
@@ -184,8 +189,17 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
     print(f"Loading detector from {config_path} with weights {resolved_ckpt}...")
     model = init_detector(config_path, resolved_ckpt, device=device)
 
+    # Read original image safely using PIL to support all formats (.webp, .png, .jpg)
+    try:
+        pil_img = Image.open(image_path).convert('RGB')
+        orig_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    except Exception as e:
+        orig_bgr = cv2.imread(image_path)
+    if orig_bgr is None:
+        raise ValueError(f"Could not read image at {image_path}")
+
     print(f"Running inference on {image_path}...")
-    result = inference_detector(model, image_path)
+    result = inference_detector(model, orig_bgr)
 
     pred_instances = result.pred_instances
     # Filter on CPU
@@ -195,11 +209,6 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
     masks = getattr(pred_instances, 'masks', None)
     if masks is not None:
         masks = masks.cpu().numpy()
-
-    # Read original image
-    orig_bgr = cv2.imread(image_path)
-    if orig_bgr is None:
-        raise ValueError(f"Could not read image at {image_path}")
 
     # Draw
     vis_bgr = draw_predictions(orig_bgr, bboxes, scores, labels, masks, score_thr=score_thr)
