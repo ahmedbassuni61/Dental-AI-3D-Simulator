@@ -172,6 +172,46 @@ def parse_args():
     return args
 
 
+from mmengine.hooks import Hook
+from mmengine.registry import HOOKS
+from tqdm import tqdm
+
+
+@HOOKS.register_module()
+class VisualProgressBarHook(Hook):
+    """Live visual progress bar in terminal and Jupyter notebook."""
+    def __init__(self):
+        self.pbar = None
+
+    def before_train_epoch(self, runner):
+        total = len(runner.train_dataloader)
+        epoch = runner.epoch + 1
+        max_epochs = runner.max_epochs
+        self.pbar = tqdm(
+            total=total,
+            desc=f"Epoch [{epoch}/{max_epochs}]",
+            unit="batch",
+            dynamic_ncols=True,
+            leave=True
+        )
+
+    def after_train_iter(self, runner, batch_idx, data_batch=None, outputs=None):
+        if self.pbar is not None:
+            postfix = {}
+            if outputs and isinstance(outputs, dict) and 'loss' in outputs:
+                l = outputs['loss']
+                if hasattr(l, 'item'):
+                    l = l.item()
+                postfix['loss'] = f"{float(l):.4f}"
+            self.pbar.set_postfix(postfix)
+            self.pbar.update(1)
+
+    def after_train_epoch(self, runner):
+        if self.pbar is not None:
+            self.pbar.close()
+            self.pbar = None
+
+
 def main():
     args = parse_args()
 
@@ -218,11 +258,21 @@ def main():
         cfg.resume = True
         cfg.load_from = args.resume
 
+    # Add live visual progress bar
+    if 'custom_hooks' not in cfg:
+        cfg.custom_hooks = []
+    cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
+
+    # Update logging interval to every 10 iterations for more frequent feedback
+    if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:
+        cfg.default_hooks.logger.interval = 10
+
     # Build the runner from config
     runner = Runner.from_cfg(cfg)
 
     # Start training
     runner.train()
+
 
 
 if __name__ == '__main__':
