@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+Single-image inference and visualization for DinoDental (AlphaDent Mask R-CNN).
+
+Usage:
+    python detection/tools/predict.py \
+        --image /path/to/dental_image.jpg \
+        --config detection/projects/ViTDet/dinov3/NineClassesKou/alphadent_kaggle_vits_lora.py \
+        --checkpoint /kaggle/working/work_dirs/alphadent_det_vits_lora/best_coco_bbox_mAP_epoch_12.pth \
+        --output /kaggle/working/prediction.jpg \
+        --score-thr 0.3
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+import cv2
+import numpy as np
+import torch
+
+# Ensure detection/ and repo root are in sys.path
+_current_dir = Path(__file__).resolve().parent
+_detection_root = _current_dir.parent
+_repo_root = _detection_root.parent
+for _p in [str(_detection_root), str(_repo_root)]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# Backward compatibility for PyTorch < 2.4
+import functools
+import torch.amp
+import torch.cuda.amp
+
+_orig_fwd = getattr(torch.cuda.amp, 'custom_fwd', None)
+_orig_bwd = getattr(torch.cuda.amp, 'custom_bwd', None)
+
+def _compat_custom_fwd(fwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_fwd is None:
+        return (lambda f: f) if fwd is None else fwd
+    if fwd is None:
+        return functools.partial(_orig_fwd, **kwargs)
+    return _orig_fwd(fwd, **kwargs)
+
+def _compat_custom_bwd(bwd=None, **kwargs):
+    kwargs.pop('device_type', None)
+    if _orig_bwd is None:
+        return (lambda f: f) if bwd is None else bwd
+    if bwd is None:
+        return functools.partial(_orig_bwd)
+    return _orig_bwd(bwd)
+
+torch.cuda.amp.custom_fwd = _compat_custom_fwd
+torch.cuda.amp.custom_bwd = _compat_custom_bwd
+torch.amp.custom_fwd = _compat_custom_fwd
+torch.amp.custom_bwd = _compat_custom_bwd
+
+if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
+    try:
+        setattr(torch._dynamo.config, 'accumulated_cache_size_limit', 1024)
+        setattr(torch._dynamo.config, 'automatic_dynamic_shapes', False)
+    except Exception:
+        pass
+
+from mmdet.apis import init_detector, inference_detector
+
+CLASSES = [
+    'Abrasion',
+    'Filling',
+    'Crown',
+    'Caries 1 class',
+    'Caries 2 class',
+    'Caries 3 class',
+    'Caries 4 class',
+    'Caries 5 class',
+    'Caries 6 class'
+]
+
+PALETTE = [
+    (119, 11, 32),    # Abrasion (dark red)
+    (0, 102, 204),    # Filling (blue)
+    (255, 153, 51),   # Crown (orange)
+    (34, 139, 34),    # Caries 1 (forest green)
+    (50, 205, 50),    # Caries 2 (lime green)
+    (173, 255, 47),   # Caries 3 (green yellow)
+    (255, 215, 0),    # Caries 4 (gold)
+    (255, 140, 0),    # Caries 5 (dark orange)
+    (220, 20, 60),    # Caries 6 (crimson)
+]
+
+
+def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3):
+    """Overlay predicted masks and bounding boxes on image."""
+    vis_img = img.copy()
+    overlay = img.copy()
+
+    for idx in range(len(bboxes)):
+        score = float(scores[idx])
+        if score < score_thr:
+            continue
+
+        lbl = int(labels[idx])
+        class_name = CLASSES[lbl] if lbl < len(CLASSES) else f"Class {lbl}"
+        color_rgb = PALETTE[lbl % len(PALETTE)]
+        color_bgr = (color_rgb[2], color_rgb[1], color_rgb[0])
+
+        # Draw Mask if present
+        if masks is not None and idx < len(masks):
+            mask = masks[idx]
+            if isinstance(mask, torch.Tensor):
+                mask = mask.cpu().numpy()
+            mask = mask.astype(bool)
+            overlay[mask] = color_bgr
+
+        # Draw Box
+        box = bboxes[idx].astype(int)
+        x1, y1, x2, y2 = box[0], box[1], box[2], box[3]
+        cv2.rectangle(vis_img, (x1, y1), (x2, y2), color_bgr, 2)
+
+        # Label tag
+        label_text = f"{class_name} {score:.0%}"
+        (tw, th), baseline = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        cv2.rectangle(vis_img, (x1, max(0, y1 - th - baseline - 4)), (x1 + tw + 6, max(0, y1)), color_bgr, -1)
+        cv2.putText(vis_img, label_text, (x1 + 3, max(0, y1 - baseline - 2)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+
+    # Blend mask overlay (40% opacity)
+    if masks is not None and len(masks) > 0:
+        cv2.addWeighted(overlay, 0.45, vis_img, 0.55, 0, vis_img)
+
+    return vis_img
+
+
+def predict(image_path, config_path, checkpoint_path, output_path=None, score_thr=0.3, device='cuda:0'):
+    if not torch.cuda.is_available():
+        device = 'cpu'
+
+    print(f"Loading detector from {config_path}...")
+    model = init_detector(config_path, checkpoint_path, device=device)
+
+    print(f"Running inference on {image_path}...")
+    result = inference_detector(model, image_path)
+
+    pred_instances = result.pred_instances
+    # Filter on CPU
+    bboxes = pred_instances.bboxes.cpu().numpy()
+    scores = pred_instances.scores.cpu().numpy()
+    labels = pred_instances.labels.cpu().numpy()
+    masks = getattr(pred_instances, 'masks', None)
+    if masks is not None:
+        masks = masks.cpu().numpy()
+
+    # Read original image
+    orig_bgr = cv2.imread(image_path)
+    if orig_bgr is None:
+        raise ValueError(f"Could not read image at {image_path}")
+
+    # Draw
+    vis_bgr = draw_predictions(orig_bgr, bboxes, scores, labels, masks, score_thr=score_thr)
+
+    # Summary
+    detected = [(CLASSES[int(l)], float(s)) for l, s in zip(labels, scores) if s >= score_thr]
+    print(f"\nDetections (score >= {score_thr}):")
+    if not detected:
+        print("  None detected.")
+    else:
+        for cls_name, sc in detected:
+            print(f"  - {cls_name}: {sc:.1%}")
+
+    if output_path:
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        cv2.imwrite(output_path, vis_bgr)
+        print(f"\nSaved visualization to: {output_path}")
+
+    return orig_bgr, vis_bgr, detected
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Predict dental faults on a 2D image")
+    parser.add_argument("--image", required=True, help="Path to input dental photograph")
+    parser.add_argument("--config", default="detection/projects/ViTDet/dinov3/NineClassesKou/alphadent_kaggle_vits_lora.py",
+                        help="Path to model config")
+    parser.add_argument("--checkpoint", required=True, help="Path to trained .pth checkpoint")
+    parser.add_argument("--output", default="prediction.jpg", help="Path to save annotated output")
+    parser.add_argument("--score-thr", type=float, default=0.3, help="Confidence threshold (default 0.3)")
+    parser.add_argument("--device", default="cuda:0", help="Inference device")
+    args = parser.parse_args()
+
+    predict(
+        image_path=args.image,
+        config_path=args.config,
+        checkpoint_path=args.checkpoint,
+        output_path=args.output,
+        score_thr=args.score_thr,
+        device=args.device,
+    )
+
+
+if __name__ == "__main__":
+    main()
