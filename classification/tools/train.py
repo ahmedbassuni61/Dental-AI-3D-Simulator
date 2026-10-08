@@ -189,6 +189,7 @@ class VisualProgressBarHook(Hook):
     """Live visual progress bar in terminal and Jupyter notebook."""
     def __init__(self):
         self.pbar = None
+        self.val_pbar = None
 
     def before_train_epoch(self, runner):
         total = len(runner.train_dataloader)
@@ -217,6 +218,27 @@ class VisualProgressBarHook(Hook):
         if self.pbar is not None:
             self.pbar.close()
             self.pbar = None
+
+    def before_val_epoch(self, runner):
+        total = len(runner.val_dataloader) if getattr(runner, 'val_dataloader', None) is not None else None
+        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 50
+        self.val_pbar = tqdm(
+            total=total,
+            desc=f"Val   [{epoch}/{max_epochs}]",
+            unit="batch",
+            dynamic_ncols=True,
+            leave=True
+        )
+
+    def after_val_iter(self, runner, batch_idx, data_batch=None, outputs=None):
+        if self.val_pbar is not None:
+            self.val_pbar.update(1)
+
+    def after_val_epoch(self, runner, metrics=None):
+        if self.val_pbar is not None:
+            self.val_pbar.close()
+            self.val_pbar = None
 
 
 def main():
