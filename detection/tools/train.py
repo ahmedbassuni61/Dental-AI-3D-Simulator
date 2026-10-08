@@ -234,6 +234,86 @@ class VisualProgressBarHook(Hook):
             self.val_pbar = None
 
 
+@HOOKS.register_module()
+class HuggingFaceUploadHook(Hook):
+    """Automatically upload best and final checkpoints to Hugging Face Hub."""
+    def __init__(self, repo_id="ahmedbassuni61/DinoDental", secret_name="Hugging_face"):
+        self.repo_id = repo_id
+        self.secret_name = secret_name
+        self.api = None
+        self.uploaded_files = set()
+        self._init_api()
+
+    def _init_api(self):
+        token = None
+        try:
+            from kaggle_secrets import UserSecretsClient
+            token = UserSecretsClient().get_secret(self.secret_name)
+        except Exception:
+            pass
+        if not token:
+            for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN"]:
+                val = os.environ.get(env_k)
+                if val:
+                    token = val
+                    break
+        if token:
+            try:
+                from huggingface_hub import HfApi
+                self.api = HfApi(token=token)
+                try:
+                    self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
+                except Exception:
+                    pass
+                print(f"[HuggingFace] Hook active -> {self.repo_id} (using secret '{self.secret_name}').")
+            except ImportError:
+                print("[HuggingFace] huggingface_hub not installed. Run: pip install huggingface_hub")
+            except Exception as e:
+                print(f"[HuggingFace] Init warning: {e}")
+
+    def _upload_file(self, filepath, path_in_repo):
+        if self.api is None or not os.path.exists(filepath):
+            return
+        mtime = os.path.getmtime(filepath)
+        cache_key = f"{filepath}_{mtime}"
+        if cache_key in self.uploaded_files:
+            return
+        try:
+            print(f"[HuggingFace] Uploading {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
+            self.api.upload_file(
+                path_or_fileobj=filepath,
+                path_in_repo=path_in_repo,
+                repo_id=self.repo_id,
+                repo_type="model"
+            )
+            self.uploaded_files.add(cache_key)
+            print(f"[HuggingFace] Uploaded: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
+        except Exception as e:
+            print(f"[HuggingFace] Upload failed for {filepath}: {e}")
+
+    def after_val_epoch(self, runner, metrics=None):
+        if self.api is None:
+            return
+        work_dir = getattr(runner, 'work_dir', None)
+        if not work_dir or not os.path.exists(work_dir):
+            return
+        exp_name = os.path.basename(work_dir)
+        for f in os.listdir(work_dir):
+            if f.startswith('best_') and f.endswith('.pth'):
+                self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
+
+    def after_run(self, runner):
+        if self.api is None:
+            return
+        work_dir = getattr(runner, 'work_dir', None)
+        if not work_dir or not os.path.exists(work_dir):
+            return
+        exp_name = os.path.basename(work_dir)
+        for f in os.listdir(work_dir):
+            if f.endswith('.pth') or f.endswith('.log') or f.endswith('.py'):
+                self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
+
+
 def main():
     args = parse_args()
 
@@ -280,10 +360,11 @@ def main():
         cfg.resume = True
         cfg.load_from = args.resume
 
-    # Add live visual progress bar
+    # Add live visual progress bar & Hugging Face upload hook
     if 'custom_hooks' not in cfg:
         cfg.custom_hooks = []
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
+    cfg.custom_hooks.append(dict(type='HuggingFaceUploadHook'))
 
     # Update logging interval to every 10 iterations for more frequent feedback
     if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:
