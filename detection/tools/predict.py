@@ -132,12 +132,57 @@ def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3):
     return vis_img
 
 
-def predict(image_path, config_path, checkpoint_path, output_path=None, score_thr=0.3, device='cuda:0'):
+def resolve_checkpoint(checkpoint_arg, repo_id="ahmedbassuni61/DinoDental"):
+    """Resolve checkpoint path locally or download from Hugging Face Hub."""
+    if checkpoint_arg and os.path.exists(checkpoint_arg):
+        return checkpoint_arg
+
+    token = None
+    try:
+        from kaggle_secrets import UserSecretsClient
+        token = UserSecretsClient().get_secret("Hugging_face")
+    except Exception:
+        pass
+    if not token:
+        token = os.environ.get("Hugging_face") or os.environ.get("HF_TOKEN")
+
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+        api = HfApi(token=token)
+        files = api.list_repo_files(repo_id=repo_id, repo_type="model")
+
+        target = checkpoint_arg.replace("hf://", "") if checkpoint_arg else ""
+        match = None
+        # Exact match or basename match
+        for f in files:
+            if target and (f == target or os.path.basename(f) == os.path.basename(target)):
+                match = f
+                break
+
+        # Fallback to any best_*.pth or latest .pth in repo
+        if not match:
+            bests = [f for f in files if "best_" in f and f.endswith(".pth")]
+            match = bests[-1] if bests else None
+        if not match:
+            all_pths = [f for f in files if f.endswith(".pth")]
+            match = all_pths[-1] if all_pths else None
+
+        if match:
+            print(f"[HF] Downloading checkpoint '{match}' from {repo_id}...")
+            return hf_hub_download(repo_id=repo_id, filename=match, token=token)
+    except Exception as e:
+        print(f"[Warning] Could not fetch from Hugging Face ({repo_id}): {e}")
+
+    return checkpoint_arg
+
+
+def predict(image_path, config_path, checkpoint_path, output_path=None, score_thr=0.3, device='cuda:0', repo_id="ahmedbassuni61/DinoDental"):
     if not torch.cuda.is_available():
         device = 'cpu'
 
-    print(f"Loading detector from {config_path}...")
-    model = init_detector(config_path, checkpoint_path, device=device)
+    resolved_ckpt = resolve_checkpoint(checkpoint_path, repo_id=repo_id)
+    print(f"Loading detector from {config_path} with weights {resolved_ckpt}...")
+    model = init_detector(config_path, resolved_ckpt, device=device)
 
     print(f"Running inference on {image_path}...")
     result = inference_detector(model, image_path)
