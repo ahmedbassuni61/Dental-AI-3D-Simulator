@@ -237,6 +237,8 @@ class VisualProgressBarHook(Hook):
 @HOOKS.register_module()
 class HuggingFaceUploadHook(Hook):
     """Automatically upload best and final checkpoints to Hugging Face Hub."""
+    priority = 'LOWEST'
+
     def __init__(self, repo_id="ahmedbassuni61/DinoDental", secret_name="Hugging_face"):
         self.repo_id = repo_id
         self.secret_name = secret_name
@@ -265,11 +267,13 @@ class HuggingFaceUploadHook(Hook):
                     self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
                 except Exception:
                     pass
-                print(f"[HuggingFace] Hook active -> {self.repo_id} (using secret '{self.secret_name}').")
+                print(f"[HuggingFace] Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
             except ImportError:
                 print("[HuggingFace] huggingface_hub not installed. Run: pip install huggingface_hub")
             except Exception as e:
                 print(f"[HuggingFace] Init warning: {e}")
+        else:
+            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' not found! In Kaggle, click Add-ons -> Secrets -> enable '{self.secret_name}'.")
 
     def _upload_file(self, filepath, path_in_repo):
         if self.api is None or not os.path.exists(filepath):
@@ -287,11 +291,11 @@ class HuggingFaceUploadHook(Hook):
                 repo_type="model"
             )
             self.uploaded_files.add(cache_key)
-            print(f"[HuggingFace] Uploaded: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
+            print(f"[HuggingFace] Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
         except Exception as e:
             print(f"[HuggingFace] Upload failed for {filepath}: {e}")
 
-    def after_val_epoch(self, runner, metrics=None):
+    def _scan_and_upload_bests(self, runner):
         if self.api is None:
             return
         work_dir = getattr(runner, 'work_dir', None)
@@ -301,6 +305,13 @@ class HuggingFaceUploadHook(Hook):
         for f in os.listdir(work_dir):
             if f.startswith('best_') and f.endswith('.pth'):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
+
+    def before_train_epoch(self, runner):
+        # Catch any best checkpoint saved at the end of previous epoch
+        self._scan_and_upload_bests(runner)
+
+    def after_val_epoch(self, runner, metrics=None):
+        self._scan_and_upload_bests(runner)
 
     def after_run(self, runner):
         if self.api is None:
