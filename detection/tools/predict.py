@@ -70,7 +70,7 @@ if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
 
 from mmdet.apis import init_detector, inference_detector
 
-CLASSES = [
+CLASSES_9 = [
     'Abrasion',
     'Filling',
     'Crown',
@@ -82,7 +82,7 @@ CLASSES = [
     'Caries 6 class'
 ]
 
-PALETTE = [
+PALETTE_9 = [
     (119, 11, 32),    # Abrasion (dark red)
     (0, 102, 204),    # Filling (blue)
     (255, 153, 51),   # Crown (orange)
@@ -94,11 +94,32 @@ PALETTE = [
     (220, 20, 60),    # Caries 6 (crimson)
 ]
 
+CLASSES_4 = [
+    'Abrasion',
+    'Filling',
+    'Crown',
+    'Caries',
+]
 
-def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3):
+PALETTE_4 = [
+    (119, 11, 32),    # Abrasion (dark red)
+    (0, 102, 204),    # Filling (blue)
+    (255, 153, 51),   # Crown (orange)
+    (220, 20, 60),    # Caries (crimson)
+]
+
+# Defaults for backward compatibility
+CLASSES = CLASSES_9
+PALETTE = PALETTE_9
+
+
+def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3, classes=None, palette=None):
     """Overlay predicted masks and bounding boxes on image."""
     vis_img = img.copy()
     overlay = img.copy()
+
+    classes_list = classes if classes is not None else CLASSES
+    palette_list = palette if palette is not None else PALETTE
 
     for idx in range(len(bboxes)):
         score = float(scores[idx])
@@ -106,8 +127,8 @@ def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3):
             continue
 
         lbl = int(labels[idx])
-        class_name = CLASSES[lbl] if lbl < len(CLASSES) else f"Class {lbl}"
-        color_rgb = PALETTE[lbl % len(PALETTE)]
+        class_name = classes_list[lbl] if lbl < len(classes_list) else f"Class {lbl}"
+        color_rgb = palette_list[lbl % len(palette_list)]
         color_bgr = (color_rgb[2], color_rgb[1], color_rgb[0])
 
         # Draw Mask if present
@@ -130,7 +151,7 @@ def draw_predictions(img, bboxes, scores, labels, masks=None, score_thr=0.3):
         cv2.putText(vis_img, label_text, (x1 + 3, max(0, y1 - baseline - 2)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
 
-    # Blend mask overlay (40% opacity)
+    # Blend mask overlay (45% opacity)
     if masks is not None and len(masks) > 0:
         cv2.addWeighted(overlay, 0.45, vis_img, 0.55, 0, vis_img)
 
@@ -210,11 +231,34 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
     if masks is not None:
         masks = masks.cpu().numpy()
 
+    # Dynamically resolve classes and palette
+    classes = None
+    palette = None
+    if hasattr(model, 'dataset_meta') and isinstance(model.dataset_meta, dict):
+        if 'classes' in model.dataset_meta and model.dataset_meta['classes']:
+            classes = list(model.dataset_meta['classes'])
+        if 'palette' in model.dataset_meta and model.dataset_meta['palette']:
+            palette = list(model.dataset_meta['palette'])
+
+    if not classes:
+        num_classes = None
+        if hasattr(model, 'roi_head') and hasattr(model.roi_head, 'bbox_head'):
+            num_classes = getattr(model.roi_head.bbox_head, 'num_classes', None)
+        if num_classes == 4:
+            classes = CLASSES_4
+            palette = PALETTE_4
+        else:
+            classes = CLASSES_9
+            palette = PALETTE_9
+    elif not palette:
+        palette = PALETTE_4 if len(classes) == 4 else PALETTE_9
+
     # Draw
-    vis_bgr = draw_predictions(orig_bgr, bboxes, scores, labels, masks, score_thr=score_thr)
+    vis_bgr = draw_predictions(orig_bgr, bboxes, scores, labels, masks, score_thr=score_thr, classes=classes, palette=palette)
 
     # Summary
-    detected = [(CLASSES[int(l)], float(s)) for l, s in zip(labels, scores) if s >= score_thr]
+    detected = [(classes[int(l)] if int(l) < len(classes) else f"Class {int(l)}", float(s))
+                for l, s in zip(labels, scores) if s >= score_thr]
     print(f"\nDetections (score >= {score_thr}):")
     if not detected:
         print("  None detected.")

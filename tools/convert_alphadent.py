@@ -15,7 +15,7 @@ from glob import glob
 from pathlib import Path
 from PIL import Image
 
-ALPHADENT_CLASSES = [
+ALPHADENT_CLASSES_9 = [
     'Abrasion',        # 0
     'Filling',         # 1
     'Crown',           # 2
@@ -26,6 +26,28 @@ ALPHADENT_CLASSES = [
     'Caries 5 class',  # 7
     'Caries 6 class',  # 8
 ]
+
+ALPHADENT_CLASSES_4 = [
+    'Abrasion',        # 0
+    'Filling',         # 1
+    'Crown',           # 2
+    'Caries',          # 3 (Classes 3-8 consolidated)
+]
+
+MAP_9_TO_4 = {
+    0: 0,  # Abrasion -> Abrasion
+    1: 1,  # Filling -> Filling
+    2: 2,  # Crown -> Crown
+    3: 3,  # Caries 1 -> Caries
+    4: 3,  # Caries 2 -> Caries
+    5: 3,  # Caries 3 -> Caries
+    6: 3,  # Caries 4 -> Caries
+    7: 3,  # Caries 5 -> Caries
+    8: 3,  # Caries 6 -> Caries
+}
+
+# Alias for backwards compatibility
+ALPHADENT_CLASSES = ALPHADENT_CLASSES_9
 
 
 def compute_polygon_area(xs, ys):
@@ -41,7 +63,7 @@ def compute_polygon_area(xs, ys):
     return abs(area) / 2.0
 
 
-def parse_yolo_seg_line(line, width, height):
+def parse_yolo_seg_line(line, width, height, num_classes=9):
     """
     Parse a single line from a YOLO segmentation file.
     Format: class_id x1 y1 x2 y2 x3 y3 ... (coordinates normalized to [0, 1])
@@ -55,6 +77,11 @@ def parse_yolo_seg_line(line, width, height):
         class_id = int(tokens[0])
     except ValueError:
         return None
+
+    if num_classes == 4:
+        class_id = MAP_9_TO_4.get(class_id, -1)
+        if class_id == -1:
+            return None
 
     coords = [float(val) for val in tokens[1:]]
     if len(coords) % 2 != 0:
@@ -93,10 +120,12 @@ def parse_yolo_seg_line(line, width, height):
     }
 
 
-def convert_split(img_dir, lbl_dir, split_name, coco_img_prefix=""):
+def convert_split(img_dir, lbl_dir, split_name, coco_img_prefix="", num_classes=9):
     """
     Convert a single split (train, valid, or test) to COCO & multi-label formats.
     """
+    classes = ALPHADENT_CLASSES_4 if num_classes == 4 else ALPHADENT_CLASSES_9
+
     img_extensions = ('*.jpg', '*.jpeg', '*.png', '*.JPG', '*.JPEG', '*.PNG')
     img_files = []
     for ext in img_extensions:
@@ -135,11 +164,11 @@ def convert_split(img_dir, lbl_dir, split_name, coco_img_prefix=""):
         if lbl_file and os.path.exists(lbl_file):
             with open(lbl_file, 'r', encoding='utf-8') as f:
                 for line in f:
-                    parsed = parse_yolo_seg_line(line, w, h)
+                    parsed = parse_yolo_seg_line(line, w, h, num_classes=num_classes)
                     if parsed is None:
                         continue
                     cat_id = parsed['category_id']
-                    if cat_id < 0 or cat_id >= len(ALPHADENT_CLASSES):
+                    if cat_id < 0 or cat_id >= len(classes):
                         continue
 
                     classes_present.add(cat_id)
@@ -163,12 +192,12 @@ def convert_split(img_dir, lbl_dir, split_name, coco_img_prefix=""):
 
     categories = [
         {'id': i, 'name': name, 'supercategory': 'tooth_pathology'}
-        for i, name in enumerate(ALPHADENT_CLASSES)
+        for i, name in enumerate(classes)
     ]
 
     coco_dict = {
         'info': {
-            'description': f'AlphaDent {split_name} COCO Dataset',
+            'description': f'AlphaDent {split_name} ({num_classes}-Class) COCO Dataset',
             'version': '1.0',
             'year': 2026,
         },
@@ -180,7 +209,7 @@ def convert_split(img_dir, lbl_dir, split_name, coco_img_prefix=""):
 
     multilabel_dict = {
         'metainfo': {
-            'classes': ALPHADENT_CLASSES
+            'classes': classes
         },
         'data_list': multilabel_data
     }
@@ -196,6 +225,8 @@ def main():
                         help="Output directory for COCO detection annotations")
     parser.add_argument('--cls-out-dir', type=str, default="./data/alphadent_cls",
                         help="Output directory for classification annotations")
+    parser.add_argument('--num-classes', type=int, choices=[4, 9], default=9,
+                        help="Number of classes: 9 (default) or 4 (consolidated caries)")
     parser.add_argument('--include-test', action='store_true',
                         help="Also generate metadata for the test split if present")
     args = parser.parse_args()
@@ -223,7 +254,8 @@ def main():
         test_lbl = (root / 'labels' / 'test') if (root / 'labels' / 'test').exists() else None
         splits.append(('test', root / 'images' / 'test', test_lbl, 'test'))
 
-    print(f"=== Converting AlphaDent Dataset from: {root} ===")
+    print(f"=== Converting AlphaDent Dataset ({args.num_classes} Classes) from: {root} ===")
+    print(f"Target classes: {ALPHADENT_CLASSES_4 if args.num_classes == 4 else ALPHADENT_CLASSES_9}")
     print(f"Detected valid image directory: images/{valid_img_name}")
     print(f"Detected valid label directory: labels/{valid_lbl_name}")
 
@@ -235,7 +267,7 @@ def main():
         lbl_dir_str = str(lbl_dir) if lbl_dir and lbl_dir.exists() else None
         print(f"\nProcessing split: {split_tag} (images: {img_dir}, labels: {lbl_dir_str})...")
 
-        coco_data, cls_data = convert_split(str(img_dir), lbl_dir_str, split_tag)
+        coco_data, cls_data = convert_split(str(img_dir), lbl_dir_str, split_tag, num_classes=args.num_classes)
 
         # Write COCO JSON
         coco_json_path = coco_out / 'annotations' / f'instances_{split_tag}.json'
