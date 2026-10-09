@@ -14,7 +14,7 @@ for _p in [str(_detection_root), str(_repo_root)]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# Auto-copy custom DinoDental backbones into mmdet site-packages
+# Auto-copy custom DinoDental backbones and losses into mmdet site-packages
 try:
     import mmdet
     _site_backbones = Path(mmdet.__file__).resolve().parent / 'models' / 'backbones'
@@ -23,6 +23,12 @@ try:
         for _f in _local_backbones.glob('*.py'):
             if _f.name != '__init__.py':
                 shutil.copy2(_f, _site_backbones / _f.name)
+    _site_losses = Path(mmdet.__file__).resolve().parent / 'models' / 'losses'
+    _local_losses = _detection_root / 'mmdet' / 'models' / 'losses'
+    if _site_losses.exists() and _local_losses.exists():
+        for _f in _local_losses.glob('*.py'):
+            if _f.name != '__init__.py':
+                shutil.copy2(_f, _site_losses / _f.name)
 except Exception:
     pass
 

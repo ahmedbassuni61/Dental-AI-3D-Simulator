@@ -11,6 +11,9 @@ Tests:
 7. Config parsing and MMDetection registry check
 """
 
+import os
+os.environ['MPLBACKEND'] = 'Agg'
+
 import sys
 import unittest
 from pathlib import Path

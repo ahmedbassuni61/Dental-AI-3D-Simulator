@@ -9,6 +9,9 @@ Tests:
 5. Numerical stability check (no NaNs or Infs).
 """
 
+import os
+os.environ['MPLBACKEND'] = 'Agg'
+
 import sys
 import unittest
 from pathlib import Path
