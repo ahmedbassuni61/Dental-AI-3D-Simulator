@@ -32,6 +32,21 @@ try:
 except Exception:
     pass
 
+# Patch MMCV batched_nms to resolve AMP index_put dtype mismatch (Half vs Float)
+try:
+    import mmcv
+    _mmcv_nms_file = Path(mmcv.__file__).resolve().parent / 'ops' / 'nms.py'
+    if _mmcv_nms_file.exists():
+        _text = _mmcv_nms_file.read_text(encoding='utf-8')
+        _target = "scores_after_nms[mask[keep]] = dets[:, -1]"
+        _replacement = "scores_after_nms[mask[keep]] = dets[:, -1].to(scores_after_nms.dtype)"
+        if _target in _text and ".to(scores_after_nms.dtype)" not in _text:
+            _text = _text.replace(_target, _replacement)
+            _mmcv_nms_file.write_text(_text, encoding='utf-8')
+            print("[Compatibility] Patched mmcv/ops/nms.py for AMP Half/Float compatibility.")
+except Exception:
+    pass
+
 # Safely rewrite dinov3 files if needed for PyTorch < 2.4 compatibility
 def _patch_dinov3_repo():
     _clean_hubconf = (

@@ -96,7 +96,15 @@ model = dict(
             ),
         ),
     ),
+    train_cfg=dict(
+        rpn_proposal=dict(
+            nms=dict(type='nms', iou_threshold=0.7, split_thr=100000),
+        ),
+    ),
     test_cfg=dict(
+        rpn=dict(
+            nms=dict(type='nms', iou_threshold=0.7, split_thr=100000),
+        ),
         rcnn=dict(
             score_thr=0.05,
             nms=dict(type='nms', iou_threshold=0.5),

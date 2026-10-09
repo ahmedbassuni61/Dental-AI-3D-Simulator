@@ -133,12 +133,29 @@ def patch_dinov3_hubconf():
 
 
 
+def patch_mmcv_nms():
+    try:
+        import mmcv
+        mmcv_nms_file = Path(mmcv.__file__).resolve().parent / "ops" / "nms.py"
+        if mmcv_nms_file.exists():
+            text = mmcv_nms_file.read_text(encoding="utf-8")
+            target = "scores_after_nms[mask[keep]] = dets[:, -1]"
+            replacement = "scores_after_nms[mask[keep]] = dets[:, -1].to(scores_after_nms.dtype)"
+            if target in text and ".to(scores_after_nms.dtype)" not in text:
+                text = text.replace(target, replacement)
+                mmcv_nms_file.write_text(text, encoding="utf-8")
+                print(f"[Success] Patched {mmcv_nms_file} for AMP Half/Float compatibility")
+    except Exception as e:
+        print(f"[Warning] Could not patch mmcv nms: {e}")
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     print(f"=== Installing DinoDental custom modules from {repo_root} ===")
     install_detection_modules(repo_root)
     install_classification_modules(repo_root)
     patch_dinov3_hubconf()
+    patch_mmcv_nms()
     print("=== Done ===")
 
 
