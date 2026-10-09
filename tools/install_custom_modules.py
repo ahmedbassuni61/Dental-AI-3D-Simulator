@@ -149,6 +149,33 @@ def patch_mmcv_nms():
         print(f"[Warning] Could not patch mmcv nms: {e}")
 
 
+def link_kaggle_secrets():
+    """Ensure kaggle_secrets is importable inside custom conda environment."""
+    try:
+        import kaggle_secrets
+        return
+    except ImportError:
+        pass
+
+    for p in [
+        "/opt/conda/lib/python3.10/site-packages/kaggle_secrets",
+        "/opt/conda/lib/python3.11/site-packages/kaggle_secrets"
+    ]:
+        src = Path(p)
+        if src.exists() and src.is_dir():
+            try:
+                import site
+                target_dirs = site.getsitepackages()
+                if target_dirs:
+                    dest = Path(target_dirs[0]) / "kaggle_secrets"
+                    if not dest.exists():
+                        shutil.copytree(src, dest)
+                        print(f"[Success] Copied kaggle_secrets into {dest}")
+                        return
+            except Exception as e:
+                print(f"[Warning] Could not copy kaggle_secrets: {e}")
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     print(f"=== Installing DinoDental custom modules from {repo_root} ===")
@@ -156,6 +183,7 @@ def main():
     install_classification_modules(repo_root)
     patch_dinov3_hubconf()
     patch_mmcv_nms()
+    link_kaggle_secrets()
     print("=== Done ===")
 
 

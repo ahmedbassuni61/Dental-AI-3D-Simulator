@@ -267,19 +267,54 @@ class HuggingFaceUploadHook(Hook):
         self.uploaded_files = set()
         self._init_api()
 
+    def _is_master(self, runner=None):
+        if runner is not None and hasattr(runner, 'rank'):
+            return runner.rank == 0
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        rank = int(os.environ.get("RANK", 0))
+        return rank == 0 and local_rank == 0
+
     def _init_api(self):
+        # In distributed training, only master rank manages HF uploads
+        if not self._is_master():
+            return
+
         token = None
+        # 1. Try Kaggle secrets (direct import)
         try:
             from kaggle_secrets import UserSecretsClient
             token = UserSecretsClient().get_secret(self.secret_name)
         except Exception:
             pass
+
+        # 2. Try importing Kaggle secrets from Kaggle root site-packages if inside custom conda env
         if not token:
-            for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN"]:
+            try:
+                import sys
+                for p in ["/opt/conda/lib/python3.10/site-packages", "/opt/conda/lib/python3.11/site-packages"]:
+                    if os.path.exists(p) and p not in sys.path:
+                        sys.path.append(p)
+                from kaggle_secrets import UserSecretsClient
+                token = UserSecretsClient().get_secret(self.secret_name)
+            except Exception:
+                pass
+
+        # 3. Try standard environment variables (case-insensitive variants)
+        if not token:
+            for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN", "huggingface", "HUGGINGFACE_TOKEN"]:
                 val = os.environ.get(env_k)
                 if val:
                     token = val
                     break
+
+        # 4. Try huggingface_hub built-in token resolver
+        if not token:
+            try:
+                from huggingface_hub import get_token
+                token = get_token()
+            except Exception:
+                pass
+
         if token:
             try:
                 from huggingface_hub import HfApi
@@ -288,16 +323,16 @@ class HuggingFaceUploadHook(Hook):
                     self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
                 except Exception:
                     pass
-                print(f"[HuggingFace] Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
+                print(f"[HuggingFace] ✅ Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
             except ImportError:
-                print("[HuggingFace] huggingface_hub not installed. Run: pip install huggingface_hub")
+                print("[HuggingFace] ⚠️ huggingface_hub not installed. Run: pip install huggingface_hub")
             except Exception as e:
-                print(f"[HuggingFace] Init warning: {e}")
+                print(f"[HuggingFace] ⚠️ Init warning: {e}")
         else:
-            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' not found! In Kaggle, click Add-ons -> Secrets -> enable '{self.secret_name}'.")
+            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' or HF_TOKEN not found! Checkpoints will be saved locally. (Set os.environ['HF_TOKEN'] or Kaggle Secret '{self.secret_name}' to enable auto-upload).")
 
     def _upload_file(self, filepath, path_in_repo):
-        if self.api is None or not os.path.exists(filepath):
+        if not self._is_master() or self.api is None or not os.path.exists(filepath):
             return
         mtime = os.path.getmtime(filepath)
         cache_key = f"{filepath}_{mtime}"
@@ -312,12 +347,12 @@ class HuggingFaceUploadHook(Hook):
                 repo_type="model"
             )
             self.uploaded_files.add(cache_key)
-            print(f"[HuggingFace] Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
+            print(f"[HuggingFace] ✅ Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
         except Exception as e:
-            print(f"[HuggingFace] Upload failed for {filepath}: {e}")
+            print(f"[HuggingFace] ⚠️ Upload failed for {filepath}: {e}")
 
     def _scan_and_upload_bests(self, runner):
-        if self.api is None:
+        if not self._is_master(runner) or self.api is None:
             return
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
@@ -335,7 +370,7 @@ class HuggingFaceUploadHook(Hook):
         self._scan_and_upload_bests(runner)
 
     def after_run(self, runner):
-        if self.api is None:
+        if not self._is_master(runner) or self.api is None:
             return
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
@@ -344,6 +379,7 @@ class HuggingFaceUploadHook(Hook):
         for f in os.listdir(work_dir):
             if f.endswith('.pth') or f.endswith('.log') or f.endswith('.py'):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
+
 
 
 def main():
