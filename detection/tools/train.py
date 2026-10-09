@@ -268,7 +268,7 @@ class VisualProgressBarHook(Hook):
 
 @HOOKS.register_module()
 class HuggingFaceUploadHook(Hook):
-    """Automatically upload best and final checkpoints to Hugging Face Hub."""
+    """Automatically upload best and final checkpoints to Hugging Face Hub whenever achieved."""
     priority = 'LOWEST'
 
     def __init__(self, repo_id="ahmedbassuni61/DinoDental", secret_name="Hugging_face"):
@@ -291,38 +291,72 @@ class HuggingFaceUploadHook(Hook):
             return
 
         token = None
-        # 1. Try Kaggle secrets (direct import)
+        candidate_keys = [
+            self.secret_name,
+            "Hugging_face",
+            "huggingface",
+            "HF_TOKEN",
+            "HuggingFace",
+            "HUGGING_FACE",
+            "hf_token",
+            "HF",
+            "hf",
+        ]
+
+        # 1. Try Kaggle secrets (direct import and from root site-packages)
         try:
+            import sys
+            for p in ["/opt/conda/lib/python3.10/site-packages", "/opt/conda/lib/python3.11/site-packages"]:
+                if os.path.exists(p) and p not in sys.path:
+                    sys.path.append(p)
             from kaggle_secrets import UserSecretsClient
-            token = UserSecretsClient().get_secret(self.secret_name)
+            client = UserSecretsClient()
+            for key in candidate_keys:
+                try:
+                    val = client.get_secret(key)
+                    if val and len(val.strip()) > 0:
+                        token = val.strip()
+                        print(f"[HuggingFace] ✅ Found token in Kaggle Secret '{key}'.")
+                        break
+                except Exception:
+                    pass
         except Exception:
             pass
 
-        # 2. Try importing Kaggle secrets from Kaggle root site-packages if inside custom conda env
+        # 2. Try standard environment variables
         if not token:
-            try:
-                import sys
-                for p in ["/opt/conda/lib/python3.10/site-packages", "/opt/conda/lib/python3.11/site-packages"]:
-                    if os.path.exists(p) and p not in sys.path:
-                        sys.path.append(p)
-                from kaggle_secrets import UserSecretsClient
-                token = UserSecretsClient().get_secret(self.secret_name)
-            except Exception:
-                pass
-
-        # 3. Try standard environment variables (case-insensitive variants)
-        if not token:
-            for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN", "huggingface", "HUGGINGFACE_TOKEN"]:
+            for env_k in candidate_keys + ["HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN"]:
                 val = os.environ.get(env_k)
-                if val:
-                    token = val
+                if val and len(val.strip()) > 0:
+                    token = val.strip()
+                    print(f"[HuggingFace] ✅ Found token in environment variable '{env_k}'.")
                     break
+
+        # 3. Try Hugging Face cache on disk
+        if not token:
+            for token_path in [
+                os.path.expanduser("~/.cache/huggingface/token"),
+                os.path.expanduser("~/.huggingface/token"),
+                "/root/.cache/huggingface/token",
+                "/root/.huggingface/token",
+            ]:
+                if os.path.exists(token_path):
+                    try:
+                        content = Path(token_path).read_text(encoding="utf-8").strip()
+                        if content:
+                            token = content
+                            print(f"[HuggingFace] ✅ Found cached token at {token_path}.")
+                            break
+                    except Exception:
+                        pass
 
         # 4. Try huggingface_hub built-in token resolver
         if not token:
             try:
                 from huggingface_hub import get_token
                 token = get_token()
+                if token:
+                    print("[HuggingFace] ✅ Found token via huggingface_hub.get_token().")
             except Exception:
                 pass
 
@@ -334,7 +368,7 @@ class HuggingFaceUploadHook(Hook):
                     self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
                 except Exception:
                     pass
-                print(f"[HuggingFace] ✅ Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
+                print(f"[HuggingFace] ✅ Hook active -> connected to https://huggingface.co/{self.repo_id}")
             except ImportError:
                 print("[HuggingFace] ⚠️ huggingface_hub not installed. Run: pip install huggingface_hub")
             except Exception as e:
@@ -342,15 +376,20 @@ class HuggingFaceUploadHook(Hook):
         else:
             print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' or HF_TOKEN not found! Checkpoints will be saved locally. (Set os.environ['HF_TOKEN'] or Kaggle Secret '{self.secret_name}' to enable auto-upload).")
 
-    def _upload_file(self, filepath, path_in_repo):
-        if not self._is_master() or self.api is None or not os.path.exists(filepath):
+    def _upload_file(self, filepath, path_in_repo, force=False):
+        if not self._is_master() or not os.path.exists(filepath):
             return
+        if self.api is None:
+            self._init_api()
+        if self.api is None:
+            return
+
         mtime = os.path.getmtime(filepath)
-        cache_key = f"{filepath}_{mtime}"
-        if cache_key in self.uploaded_files:
+        cache_key = f"{path_in_repo}_{mtime}"
+        if not force and cache_key in self.uploaded_files:
             return
         try:
-            print(f"[HuggingFace] Uploading {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
+            print(f"[HuggingFace] 🚀 Uploading best weights: {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
             self.api.upload_file(
                 path_or_fileobj=filepath,
                 path_in_repo=path_in_repo,
@@ -363,26 +402,46 @@ class HuggingFaceUploadHook(Hook):
             print(f"[HuggingFace] ⚠️ Upload failed for {filepath}: {e}")
 
     def _scan_and_upload_bests(self, runner):
-        if not self._is_master(runner) or self.api is None:
+        if not self._is_master(runner):
             return
+        if self.api is None:
+            self._init_api()
+        if self.api is None:
+            return
+
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
             return
         exp_name = os.path.basename(work_dir)
         for f in os.listdir(work_dir):
             if f.startswith('best_') and f.endswith('.pth'):
+                ckpt_path = os.path.join(work_dir, f)
+                # Upload epoch-specific best checkpoint
+                self._upload_file(ckpt_path, f"{exp_name}/{f}")
+                # Also update canonical best checkpoint
+                self._upload_file(ckpt_path, f"{exp_name}/best_coco_bbox_mAP.pth", force=True)
+            elif f.endswith('.log'):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
 
+    def before_train(self, runner):
+        # Scan and immediately upload any existing best checkpoint from prior epochs
+        self._scan_and_upload_bests(runner)
+
     def before_train_epoch(self, runner):
-        # Catch any best checkpoint saved at the end of previous epoch
         self._scan_and_upload_bests(runner)
 
     def after_val_epoch(self, runner, metrics=None):
+        # Whenever validation finishes and a new best checkpoint is achieved, upload immediately
         self._scan_and_upload_bests(runner)
 
     def after_run(self, runner):
-        if not self._is_master(runner) or self.api is None:
+        if not self._is_master(runner):
             return
+        if self.api is None:
+            self._init_api()
+        if self.api is None:
+            return
+
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
             return
