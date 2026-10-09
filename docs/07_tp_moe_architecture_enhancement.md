@@ -103,13 +103,17 @@ In DinoDental, $E=4$ experts specialize on four intraoral domains:
                                                       ▼
 [ Standard Feature Pyramid Network (FPN) ] ──> 256 Channels (P2, P3, P4, P5, P6)
               │
-              ├───> [ RPN with Micro-Anchors (scales=[2, 4, 8]) ]
-              │        └── Generates 8px, 16px, 32px proposals (catches early caries)
+              ├───> [ RPN with Micro-Anchors (scales=[2, 4, 8]) + Focal Loss ]
+              │        ├── Generates 8px, 16px, 32px proposals (catches early caries)
+              │        └── Focal Loss (γ=2.0, α=0.25) suppresses enamel reflection negatives
               ▼
 [ RoIAlign (7x7 Box, 14x14 Mask) ]
               │
-              ├───> [ Fast R-CNN Box Head ] ──> GIoULoss (Scale-Invariant Box Regression)
-              └───> [ FCN Mask Head ]       ──> Binary Cross-Entropy Segmentation Masks
+              ├───> [ Fast R-CNN Box Head ] 
+              │        ├── CIoULoss (Overlap + Center Distance + Aspect Ratio)
+              │        └── Label-Smoothed CE (ε=0.05 for 4-cls, ε=0.10 for 9-cls)
+              └───> [ FCN Mask Head ]
+                       └── DentalCompoundMaskLoss (BCE + Dice Loss for 90% background RoIs)
 ```
 
 ---

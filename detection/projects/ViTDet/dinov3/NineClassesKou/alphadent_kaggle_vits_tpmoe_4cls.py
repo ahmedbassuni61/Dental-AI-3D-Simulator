@@ -6,7 +6,10 @@ _base_ = [
 ]
 
 custom_imports = dict(
-    imports=['mmdet.models.backbones.dinov3_uetrack'],
+    imports=[
+        'mmdet.models.backbones.dinov3_uetrack',
+        'mmdet.models.losses.dental_compound_losses',
+    ],
     allow_failed_imports=False
 )
 
@@ -53,7 +56,16 @@ model = dict(
             scales=[2, 4, 8],          # Micro-anchors (8px, 16px, 32px...) to detect early pit/fissure lesions
             ratios=[0.5, 1.0, 2.0],
             strides=[4, 8, 16, 32, 64]
-        )
+        ),
+        # Suppress easy enamel specular glare negatives with Focal Loss
+        loss_cls=dict(
+            type='FocalLoss',
+            use_sigmoid=True,
+            gamma=2.0,
+            alpha=0.25,
+            loss_weight=1.0,
+        ),
+        loss_bbox=dict(type='SmoothL1Loss', beta=1.0 / 9.0, loss_weight=1.0),
     ),
     data_preprocessor=dict(
         type='DetDataPreprocessor',
@@ -66,9 +78,26 @@ model = dict(
         bbox_head=dict(
             num_classes=4,
             reg_decoded_bbox=True,
-            loss_bbox=dict(type='GIoULoss', loss_weight=10.0), # Scale-invariant GIoU loss from UETrack
+            # Complete IoU (CIoU): penalizes overlap, center distance, and aspect ratio mismatch
+            loss_bbox=dict(type='CIoULoss', loss_weight=10.0),
+            # Label-smoothed Cross-Entropy: prevents overconfidence on dominant classes (Filling/Caries)
+            loss_cls=dict(
+                type='CrossEntropyLoss',
+                use_sigmoid=False,
+                loss_weight=1.0,
+                label_smooth_val=0.05,
+            ),
         ),
-        mask_head=dict(num_classes=4),
+        mask_head=dict(
+            num_classes=4,
+            # Compound BCE + Dice Loss: scale-invariant set overlap overcomes 90% RoI background enamel
+            loss_mask=dict(
+                type='DentalCompoundMaskLoss',
+                bce_weight=1.0,
+                dice_weight=1.0,
+                loss_weight=1.0,
+            ),
+        ),
     ),
     test_cfg=dict(
         rcnn=dict(
