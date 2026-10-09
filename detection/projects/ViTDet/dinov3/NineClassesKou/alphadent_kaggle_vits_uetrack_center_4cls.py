@@ -184,7 +184,7 @@ optim_wrapper = dict(
     clip_grad=dict(max_norm=1.0, norm_type=2),
 )
 
-max_epochs = 12
+max_epochs = 24
 
 param_scheduler = [
     dict(
@@ -200,6 +200,14 @@ param_scheduler = [
         eta_min=1e-6,
         by_epoch=True,
         begin=1,
+        end=12,
+    ),
+    # Phase 2 (Epochs 12-24): Fine-Tuning Cosine Annealing Restart
+    dict(
+        type='CosineAnnealingLR',
+        eta_min=1e-6,
+        by_epoch=True,
+        begin=12,
         end=max_epochs,
     )
 ]

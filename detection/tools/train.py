@@ -435,6 +435,22 @@ def main():
     if args.resume == 'auto':
         cfg.resume = True
         cfg.load_from = None
+        if osp.exists(cfg.work_dir):
+            last_ckpt_file = osp.join(cfg.work_dir, 'last_checkpoint')
+            if not osp.exists(last_ckpt_file):
+                ckpts = [f for f in os.listdir(cfg.work_dir) if f.endswith('.pth')]
+                if ckpts:
+                    epoch_ckpts = [f for f in ckpts if f.startswith('epoch_')]
+                    if epoch_ckpts:
+                        latest = max(epoch_ckpts, key=lambda f: int(f.replace('epoch_', '').replace('.pth', '')) if f.replace('epoch_', '').replace('.pth', '').isdigit() else 0)
+                        cfg.load_from = osp.join(cfg.work_dir, latest)
+                    else:
+                        best_ckpts = [f for f in ckpts if 'best' in f]
+                        if best_ckpts:
+                            cfg.load_from = osp.join(cfg.work_dir, best_ckpts[-1])
+                        else:
+                            cfg.load_from = osp.join(cfg.work_dir, ckpts[-1])
+                    print(f"[Resume] Auto-detected latest checkpoint: {cfg.load_from}")
     elif args.resume:
         cfg.resume = True
         cfg.load_from = args.resume
