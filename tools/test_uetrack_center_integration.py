@@ -124,6 +124,48 @@ class TestUETrackCenterHead(unittest.TestCase):
                 self.assertEqual(scores.shape[0], bboxes.shape[0])
                 self.assertEqual(labels.shape[0], bboxes.shape[0])
 
+    def test_multi_level_fpn_fusion_and_backward(self):
+        """Verify that multi-level FPN inputs (P2, P3, P4, P5) all receive gradients."""
+        B, C = 2, 256
+        p2 = torch.randn(B, C, 50, 50, device=self.device, requires_grad=True)
+        p3 = torch.randn(B, C, 25, 25, device=self.device, requires_grad=True)
+        p4 = torch.randn(B, C, 13, 13, device=self.device, requires_grad=True)
+        p5 = torch.randn(B, C, 7, 7, device=self.device, requires_grad=True)
+
+        feats = [p2, p3, p4, p5]
+        heatmaps, offsets, sizes = self.head(feats)
+
+        gt_instances = [
+            {
+                "bboxes": torch.tensor([[10.0, 10.0, 50.0, 50.0]], device=self.device),
+                "labels": torch.tensor([1], dtype=torch.long, device=self.device),
+            },
+            {
+                "bboxes": torch.tensor([[30.0, 30.0, 70.0, 80.0]], device=self.device),
+                "labels": torch.tensor([2], dtype=torch.long, device=self.device),
+            },
+        ]
+
+        losses = self.head.loss_by_feat(heatmaps, offsets, sizes, gt_instances)
+        total_loss = losses["loss_center_heatmap"] + losses["loss_offset"] + losses["loss_size"]
+        self.assertFalse(torch.isnan(total_loss))
+
+        # Check total loss is finite and in expected untrained range (< 50.0)
+        self.assertLess(float(total_loss.item()), 50.0)
+
+        total_loss.backward()
+
+        # Every FPN input level MUST receive non-zero gradients (prevents DDP reduction errors)
+        self.assertIsNotNone(p2.grad, "P2 gradient is None")
+        self.assertIsNotNone(p3.grad, "P3 gradient is None")
+        self.assertIsNotNone(p4.grad, "P4 gradient is None")
+        self.assertIsNotNone(p5.grad, "P5 gradient is None")
+        self.assertGreater(float(p2.grad.abs().sum().item()), 0.0)
+        self.assertGreater(float(p3.grad.abs().sum().item()), 0.0)
+        self.assertGreater(float(p4.grad.abs().sum().item()), 0.0)
+        self.assertGreater(float(p5.grad.abs().sum().item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
+

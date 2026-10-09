@@ -29,6 +29,17 @@ try:
         for _f in _local_losses.glob('*.py'):
             if _f.name != '__init__.py':
                 shutil.copy2(_f, _site_losses / _f.name)
+    _site_heads = Path(mmdet.__file__).resolve().parent / 'models' / 'dense_heads'
+    _local_heads = _detection_root / 'mmdet' / 'models' / 'dense_heads'
+    if _site_heads.exists() and _local_heads.exists():
+        for _f in _local_heads.glob('*.py'):
+            if _f.name != '__init__.py':
+                shutil.copy2(_f, _site_heads / _f.name)
+except Exception:
+    pass
+
+try:
+    from mmdet.models.dense_heads import uetrack_center_head  # noqa: F401
 except Exception:
     pass
 
@@ -434,9 +445,12 @@ def main():
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
     cfg.custom_hooks.append(dict(type='HuggingFaceUploadHook'))
 
-    # Update logging interval to every 10 iterations for more frequent feedback
-    if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:
-        cfg.default_hooks.logger.interval = 10
+    # Forward find_unused_parameters to model_wrapper_cfg for DDP
+    if getattr(cfg, 'find_unused_parameters', False) or cfg.get('find_unused_parameters', False):
+        if 'model_wrapper_cfg' not in cfg or cfg.model_wrapper_cfg is None:
+            cfg.model_wrapper_cfg = dict(type='MMDistributedDataParallel', find_unused_parameters=True)
+        else:
+            cfg.model_wrapper_cfg['find_unused_parameters'] = True
 
     # Build the runner from config
     runner = Runner.from_cfg(cfg)

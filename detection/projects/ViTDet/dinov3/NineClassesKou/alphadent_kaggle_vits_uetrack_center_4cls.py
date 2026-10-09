@@ -30,6 +30,8 @@ val_img_prefix = '/kaggle/input/competitions/alpha-dent/AlphaDent/images/valid/'
 pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vits16_pretrain_lvd1689m-08c60483.pth'
 dinov3_repo = '/kaggle/working/dinov3'
 work_dir = '/kaggle/working/work_dirs/alphadent_det_vits_uetrack_center_4cls'
+find_unused_parameters = True
+model_wrapper_cfg = dict(type='MMDistributedDataParallel', find_unused_parameters=True)
 
 # ================== Model ==================
 model = dict(

@@ -4,10 +4,11 @@ UETrack-Style Anchor-Free Center Head for DinoDental.
 
 Transplanted from UETrack (Kang et al., 2026, Section 3.3 / decoder.py):
 - Replaces two-stage Mask R-CNN (no RPN, no anchors, no RoIAlign).
+- Multi-scale FPN feature fusion (P2-P5) into Stride-4 representation.
 - Center heatmap branch with Gaussian Focal Loss.
-- Sub-pixel offset branch with L1 loss.
-- Size regression branch (w, h) with GIoU + L1 loss.
-- 3x3 local max-pool peak extraction for fast, anchor-free inference.
+- Sub-pixel offset branch with L1 Loss.
+- Size regression branch (w, h) with GIoU + L1 Loss in normalized coordinates.
+- 3x3 local max-pool peak extraction for anchor-free inference.
 """
 
 from typing import Dict, List, Optional, Tuple, Union
@@ -92,6 +93,37 @@ def draw_truncate_gaussian(heatmap: torch.Tensor, center: Tuple[int, int], radiu
         torch.max(masked_heatmap, masked_gaussian, out=masked_heatmap)
 
 
+def bbox_giou_loss(boxes1: torch.Tensor, boxes2: torch.Tensor) -> torch.Tensor:
+    """
+    Computes GIoU loss between paired boxes [N, 4] in [x1, y1, x2, y2] format.
+    Returns 1 - GIoU (range [0, 2]).
+    """
+    if boxes1.shape[0] == 0:
+        return boxes1.sum() * 0.0
+
+    x1 = torch.max(boxes1[:, 0], boxes2[:, 0])
+    y1 = torch.max(boxes1[:, 1], boxes2[:, 1])
+    x2 = torch.min(boxes1[:, 2], boxes2[:, 2])
+    y2 = torch.min(boxes1[:, 3], boxes2[:, 3])
+
+    intersection = (x2 - x1).clamp(min=0.0) * (y2 - y1).clamp(min=0.0)
+
+    area1 = (boxes1[:, 2] - boxes1[:, 0]).clamp(min=0.0) * (boxes1[:, 3] - boxes1[:, 1]).clamp(min=0.0)
+    area2 = (boxes2[:, 2] - boxes2[:, 0]).clamp(min=0.0) * (boxes2[:, 3] - boxes2[:, 1]).clamp(min=0.0)
+    union = area1 + area2 - intersection + 1e-7
+    iou = intersection / union
+
+    # Smallest enclosing convex box
+    cx1 = torch.min(boxes1[:, 0], boxes2[:, 0])
+    cy1 = torch.min(boxes1[:, 1], boxes2[:, 1])
+    cx2 = torch.max(boxes1[:, 2], boxes2[:, 2])
+    cy2 = torch.max(boxes1[:, 3], boxes2[:, 3])
+    c_area = (cx2 - cx1).clamp(min=0.0) * (cy2 - cy1).clamp(min=0.0) + 1e-7
+
+    giou = iou - (c_area - union) / c_area
+    return 1.0 - giou
+
+
 class ConvModule(nn.Module):
     """Standard Conv2d + GroupNorm + ReLU block matching UETrack."""
     def __init__(self, in_channels: int, out_channels: int, kernel_size: int = 3, stride: int = 1, padding: int = 1):
@@ -133,10 +165,11 @@ class UETrackCenterHead(BaseDenseHead):
     """
     Anchor-Free Dense Center Head transplanted from UETrack.
 
-    Operates directly on multi-scale or single-scale feature maps (Stride 4 or 8):
-    1. Center Heatmap Branch (Gaussian Focal Loss)
-    2. Sub-pixel Offset Branch (L1 Loss)
-    3. Box Dimension Branch (GIoU + L1 Loss)
+    Operates directly on multi-scale or single-scale feature maps:
+    1. Multi-scale feature fusion across all FPN levels into Stride 4 representation.
+    2. Center Heatmap Branch (Gaussian Focal Loss).
+    3. Sub-pixel Offset Branch (L1 Loss).
+    4. Box Dimension Branch (GIoU + L1 Loss in normalized coordinates).
     """
 
     def __init__(
@@ -157,6 +190,7 @@ class UETrackCenterHead(BaseDenseHead):
             super().__init__(init_cfg=init_cfg)
         else:
             super().__init__()
+
         self.num_classes = num_classes
         self.in_channels = in_channels
         self.feat_channels = feat_channels
@@ -167,13 +201,23 @@ class UETrackCenterHead(BaseDenseHead):
         self.score_thr = score_thr
         self.test_topk = test_topk
 
+        # Multi-level fusion conv to merge FPN levels cleanly
+        num_groups = min(16, in_channels)
+        while in_channels % num_groups != 0 and num_groups > 1:
+            num_groups -= 1
+        self.fusion_conv = nn.Sequential(
+            nn.Conv2d(in_channels, in_channels, kernel_size=3, padding=1, bias=False),
+            nn.GroupNorm(num_groups, in_channels),
+            nn.ReLU(inplace=True)
+        )
+
         # 1. Center heatmap branch: predicts num_classes channels
         self.heatmap_branch = _build_branch(in_channels, feat_channels, num_classes)
 
         # 2. Sub-pixel offset branch: predicts (dx, dy)
         self.offset_branch = _build_branch(in_channels, feat_channels, 2)
 
-        # 3. Size regression branch: predicts (w, h) in feature-map pixels
+        # 3. Size regression branch: predicts (w, h) normalized to [0, 1]
         self.size_branch = _build_branch(in_channels, feat_channels, 2)
 
         self._init_head_weights()
@@ -189,25 +233,32 @@ class UETrackCenterHead(BaseDenseHead):
         nn.init.zeros_(self.size_branch[-1].bias)
 
     def forward_single(self, feat: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Forward pass for a single level feature map."""
+        """Forward pass on fused Stride-4 feature map."""
         heatmap = self.heatmap_branch(feat).sigmoid()
-        # Clamp for numerical stability
         heatmap = torch.clamp(heatmap, min=1e-4, max=1.0 - 1e-4)
 
         offset = self.offset_branch(feat)
-        # Size uses ReLU to guarantee positive box dimensions (width, height > 0)
-        size = F.relu(self.size_branch(feat))
+        # Size uses sigmoid to normalize bounding box dimension in [0, 1]
+        size = self.size_branch(feat).sigmoid()
         return heatmap, offset, size
 
     def forward(self, feats: Union[Tuple[torch.Tensor, ...], List[torch.Tensor]]) -> Tuple[List[torch.Tensor], List[torch.Tensor], List[torch.Tensor]]:
         """
-        Accepts multi-scale FPN features or single feature tensor.
-        Uses highest resolution level (feats[0], stride 4) for dense small lesion detection.
+        Fuses all FPN feature levels (P2, P3, P4, P5) into highest resolution P2 (Stride 4).
+        This guarantees every FPN level participates in backprop, eliminating DDP unused parameter errors.
         """
         if isinstance(feats, (list, tuple)):
-            feat = feats[0]
+            if len(feats) > 1:
+                p2 = feats[0]
+                target_hw = p2.shape[2:]
+                fused = p2
+                for i in range(1, len(feats)):
+                    fused = fused + F.interpolate(feats[i], size=target_hw, mode="bilinear", align_corners=False)
+                feat = self.fusion_conv(fused)
+            else:
+                feat = self.fusion_conv(feats[0])
         else:
-            feat = feats
+            feat = self.fusion_conv(feats)
 
         heatmap, offset, size = self.forward_single(feat)
         return [heatmap], [offset], [size]
@@ -221,7 +272,7 @@ class UETrackCenterHead(BaseDenseHead):
         batch_img_metas: Optional[List] = None,
         **kwargs,
     ) -> Dict[str, torch.Tensor]:
-        """Calculates Gaussian Focal Loss, Offset L1 Loss, and Size GIoU/L1 Loss."""
+        """Calculates Gaussian Focal Loss, Offset L1 Loss, and Size GIoU + L1 Loss."""
         pred_heatmap = heatmaps[0]
         pred_offset = offsets[0]
         pred_size = sizes[0]
@@ -229,16 +280,17 @@ class UETrackCenterHead(BaseDenseHead):
         device = pred_heatmap.device
         b, c, h, w = pred_heatmap.shape
 
-        # Initialize ground truth targets
         target_heatmap = torch.zeros_like(pred_heatmap)
         target_offset = torch.zeros((b, 2, h, w), device=device)
         target_size = torch.zeros((b, 2, h, w), device=device)
         mask = torch.zeros((b, 1, h, w), device=device)
 
+        pred_boxes_list = []
+        target_boxes_list = []
+
         total_targets = 0
 
         for i, gt in enumerate(batch_gt_instances):
-            # Support both InstanceData objects and dicts
             bboxes = getattr(gt, "bboxes", None) if hasattr(gt, "bboxes") else gt.get("bboxes", None)
             labels = getattr(gt, "labels", None) if hasattr(gt, "labels") else gt.get("labels", None)
 
@@ -251,7 +303,6 @@ class UETrackCenterHead(BaseDenseHead):
                     continue
 
                 x1, y1, x2, y2 = bbox[:4]
-                # Map to feature map coordinates
                 fx1, fy1 = float(x1) / self.feat_stride, float(y1) / self.feat_stride
                 fx2, fy2 = float(x2) / self.feat_stride, float(y2) / self.feat_stride
 
@@ -268,15 +319,41 @@ class UETrackCenterHead(BaseDenseHead):
                     draw_truncate_gaussian(target_heatmap[i, cls_id], (icx, icy), radius)
 
                     # Sub-pixel offset target
-                    target_offset[i, 0, icy, icx] = cx - icx
-                    target_offset[i, 1, icy, icx] = cy - icy
+                    dx = cx - icx
+                    dy = cy - icy
+                    target_offset[i, 0, icy, icx] = dx
+                    target_offset[i, 1, icy, icx] = dy
 
-                    # Box size target
-                    target_size[i, 0, icy, icx] = bw
-                    target_size[i, 1, icy, icx] = bh
+                    # Normalized box size target [0, 1] relative to feature map
+                    norm_bw = bw / float(w)
+                    norm_bh = bh / float(h)
+                    target_size[i, 0, icy, icx] = norm_bw
+                    target_size[i, 1, icy, icx] = norm_bh
 
                     mask[i, 0, icy, icx] = 1.0
                     total_targets += 1
+
+                    # Collect paired boxes for GIoU calculation
+                    pred_dx = pred_offset[i, 0, icy, icx]
+                    pred_dy = pred_offset[i, 1, icy, icx]
+                    pred_bw = pred_size[i, 0, icy, icx]
+                    pred_bh = pred_size[i, 1, icy, icx]
+
+                    pred_cx = (icx + pred_dx) / float(w)
+                    pred_cy = (icy + pred_dy) / float(h)
+                    p_x1 = pred_cx - pred_bw / 2.0
+                    p_y1 = pred_cy - pred_bh / 2.0
+                    p_x2 = pred_cx + pred_bw / 2.0
+                    p_y2 = pred_cy + pred_bh / 2.0
+                    pred_boxes_list.append(torch.stack([p_x1, p_y1, p_x2, p_y2]))
+
+                    gt_cx = cx / float(w)
+                    gt_cy = cy / float(h)
+                    g_x1 = gt_cx - norm_bw / 2.0
+                    g_y1 = gt_cy - norm_bh / 2.0
+                    g_x2 = gt_cx + norm_bw / 2.0
+                    g_y2 = gt_cy + norm_bh / 2.0
+                    target_boxes_list.append(torch.tensor([g_x1, g_y1, g_x2, g_y2], device=device, dtype=torch.float32))
 
         num_pos = max(1.0, float(total_targets))
 
@@ -292,14 +369,23 @@ class UETrackCenterHead(BaseDenseHead):
         offset_mask = mask.expand(-1, 2, -1, -1)
         loss_offset = F.l1_loss(pred_offset[offset_mask == 1.0], target_offset[offset_mask == 1.0], reduction="sum") / num_pos
 
-        # 3. Size L1 Loss
+        # 3. Size GIoU + L1 Loss (normalized)
         size_mask = mask.expand(-1, 2, -1, -1)
-        loss_size = F.l1_loss(pred_size[size_mask == 1.0], target_size[size_mask == 1.0], reduction="sum") / num_pos
+        loss_size_l1 = F.l1_loss(pred_size[size_mask == 1.0], target_size[size_mask == 1.0], reduction="sum") / num_pos
+
+        if len(pred_boxes_list) > 0:
+            p_boxes = torch.stack(pred_boxes_list)
+            t_boxes = torch.stack(target_boxes_list)
+            loss_giou = bbox_giou_loss(p_boxes, t_boxes).mean()
+        else:
+            loss_giou = pred_size.sum() * 0.0
+
+        total_size_loss = loss_size_l1 + loss_giou
 
         return {
             "loss_center_heatmap": loss_heatmap * self.loss_center_weight,
             "loss_offset": loss_offset * self.loss_offset_weight,
-            "loss_size": loss_size * self.loss_size_weight,
+            "loss_size": total_size_loss * self.loss_size_weight,
         }
 
     def loss(self, feats: Tuple[torch.Tensor, ...], batch_data_samples: List) -> Dict[str, torch.Tensor]:
@@ -341,8 +427,7 @@ class UETrackCenterHead(BaseDenseHead):
 
             valid_mask = topk_scores > self.score_thr
             if not valid_mask.any():
-                # Fallback empty instance
-                if MMDET_AVAILABLE:
+                if InstanceData is not dict:
                     inst = InstanceData(
                         bboxes=torch.zeros((0, 4), device=pred_heatmap.device),
                         scores=torch.zeros((0,), device=pred_heatmap.device),
@@ -365,15 +450,15 @@ class UETrackCenterHead(BaseDenseHead):
             topk_ys = (topk_spatial // w).to(torch.float32)
             topk_xs = (topk_spatial % w).to(torch.float32)
 
-            # Gather sub-pixel offsets and sizes at peak coordinates
-            spatial_inds = topk_spatial.unsqueeze(0).expand(2, -1).unsqueeze(0)  # [1, 2, K]
-            offset_i = pred_offset[i].reshape(2, h * w).gather(1, spatial_inds[0])  # [2, K]
-            size_i = pred_size[i].reshape(2, h * w).gather(1, spatial_inds[0])  # [2, K]
+            spatial_inds = topk_spatial.unsqueeze(0).expand(2, -1).unsqueeze(0)
+            offset_i = pred_offset[i].reshape(2, h * w).gather(1, spatial_inds[0])
+            size_i = pred_size[i].reshape(2, h * w).gather(1, spatial_inds[0])
 
+            # Reconstruct pixel coordinates: (norm_coord * feat_dim) * stride
             cx = (topk_xs + offset_i[0]) * self.feat_stride
             cy = (topk_ys + offset_i[1]) * self.feat_stride
-            bw = size_i[0] * self.feat_stride
-            bh = size_i[1] * self.feat_stride
+            bw = size_i[0] * (w * self.feat_stride)
+            bh = size_i[1] * (h * self.feat_stride)
 
             x1 = cx - bw / 2.0
             y1 = cy - bh / 2.0
