@@ -470,14 +470,12 @@ class UETrackCenterHead(BaseDenseHead):
                 meta = batch_img_metas[i]
                 scale_factor = meta.get("scale_factor", None)
                 if scale_factor is not None:
-                    if isinstance(scale_factor, (list, tuple)):
-                        sf = bboxes.new_tensor(scale_factor[:2])
-                        bboxes[:, 0::2] /= sf[0]
-                        bboxes[:, 1::2] /= sf[1]
-                    elif isinstance(scale_factor, torch.Tensor):
+                    if isinstance(scale_factor, torch.Tensor):
                         sf = scale_factor[:2].to(bboxes.device)
-                        bboxes[:, 0::2] /= sf[0]
-                        bboxes[:, 1::2] /= sf[1]
+                    else:
+                        sf = bboxes.new_tensor(scale_factor)[:2]
+                    bboxes[:, 0::2] /= sf[0]
+                    bboxes[:, 1::2] /= sf[1]
 
             if InstanceData is not dict:
                 inst = InstanceData(
