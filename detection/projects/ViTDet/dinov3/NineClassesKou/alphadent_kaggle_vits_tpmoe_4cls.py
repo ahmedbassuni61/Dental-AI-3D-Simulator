@@ -90,10 +90,12 @@ model = dict(
             num_classes=4,
             # Compound BCE + Dice Loss: scale-invariant set overlap overcomes 90% RoI background enamel
             loss_mask=dict(
+                _delete_=True,
                 type='DentalCompoundMaskLoss',
                 bce_weight=1.0,
                 dice_weight=1.0,
                 loss_weight=1.0,
+                use_mask=True,
             ),
         ),
     ),

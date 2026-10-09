@@ -47,6 +47,8 @@ class DentalCompoundMaskLoss(nn.Module):
         loss_weight: float = 1.0,
         eps: float = 1e-5,
         reduction: str = "mean",
+        use_mask: bool = True,
+        **kwargs,
     ):
         super().__init__()
         self.bce_weight = float(bce_weight)
@@ -54,6 +56,7 @@ class DentalCompoundMaskLoss(nn.Module):
         self.loss_weight = float(loss_weight)
         self.eps = float(eps)
         self.reduction = reduction
+        self.use_mask = bool(use_mask)
 
     def forward(
         self,

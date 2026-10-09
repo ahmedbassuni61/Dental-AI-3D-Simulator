@@ -88,7 +88,6 @@ class TestDentalCompoundLoss(unittest.TestCase):
         """Handle 0-element proposals gracefully."""
         preds = torch.empty(0, 28, 28, requires_grad=True)
         targets = torch.empty(0, 28, 28)
-
         loss = self.loss_module(preds, targets)
         self.assertEqual(loss.item(), 0.0)
 
@@ -98,6 +97,17 @@ class TestDentalCompoundLoss(unittest.TestCase):
         targets = (torch.rand(2, 14, 14) > 0.5).float()
 
         loss = loss_sum(preds, targets)
+        self.assertGreater(loss.item(), 0.0)
+
+    def test_06_framework_kwargs(self):
+        """Verify MMDetection framework arguments like use_mask and kwargs are accepted."""
+        loss_fn = DentalCompoundMaskLoss(
+            bce_weight=1.0, dice_weight=1.0, loss_weight=1.0, use_mask=True, extra_param="ignored"
+        )
+        self.assertTrue(loss_fn.use_mask)
+        preds = torch.randn(2, 28, 28)
+        targets = (torch.rand(2, 28, 28) > 0.5).float()
+        loss = loss_fn(preds, targets, labels=torch.tensor([0, 1]))
         self.assertGreater(loss.item(), 0.0)
 
 
