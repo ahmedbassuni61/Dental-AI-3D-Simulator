@@ -63,6 +63,15 @@ def install_detection_modules(repo_root: Path):
             head_count += 1
         print(f"[Success] Copied {head_count} custom detection dense heads into {target_dense_heads}")
 
+        # Ensure UETrackCenterHead is auto-exported in mmdet.models.dense_heads
+        dense_head_init = target_dense_heads / "__init__.py"
+        if dense_head_init.exists():
+            init_text = dense_head_init.read_text(encoding="utf-8")
+            if "UETrackCenterHead" not in init_text:
+                init_text += "\ntry:\n    from .uetrack_center_head import UETrackCenterHead\nexcept Exception:\n    pass\n"
+                dense_head_init.write_text(init_text, encoding="utf-8")
+                print(f"[Success] Exported UETrackCenterHead in {dense_head_init}")
+
     return True
 
 

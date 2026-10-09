@@ -18,14 +18,27 @@ import torch.nn.functional as F
 
 try:
     from mmdet.registry import MODELS
-    from mmdet.models.dense_heads.base_dense_head import BaseDenseHead
-    from mmdet.structures import InstanceData
-    MMDET_AVAILABLE = True
 except ImportError:
-    BaseDenseHead = nn.Module
-    MODELS = None
-    InstanceData = dict
-    MMDET_AVAILABLE = False
+    try:
+        from mmengine.registry import MODELS
+    except ImportError:
+        MODELS = None
+
+try:
+    from mmengine.structures import InstanceData
+except ImportError:
+    try:
+        from mmdet.structures import InstanceData
+    except ImportError:
+        InstanceData = dict
+
+try:
+    from mmdet.models.dense_heads.base_dense_head import BaseDenseHead
+except ImportError:
+    try:
+        from mmdet.models.dense_heads import BaseDenseHead
+    except ImportError:
+        BaseDenseHead = nn.Module
 
 
 def gaussian2D(radius: int, sigma: float = 1.0, dtype=torch.float32, device="cpu") -> torch.Tensor:
@@ -109,6 +122,13 @@ def _build_branch(in_channels: int, channel: int, out_channels: int) -> nn.Seque
     )
 
 
+def register_if_available(cls):
+    if MODELS is not None:
+        return MODELS.register_module()(cls)
+    return cls
+
+
+@register_if_available
 class UETrackCenterHead(BaseDenseHead):
     """
     Anchor-Free Dense Center Head transplanted from UETrack.
@@ -133,7 +153,7 @@ class UETrackCenterHead(BaseDenseHead):
         init_cfg: Optional[Dict] = None,
         **kwargs,
     ):
-        if MMDET_AVAILABLE and init_cfg is not None:
+        if BaseDenseHead is not nn.Module and init_cfg is not None:
             super().__init__(init_cfg=init_cfg)
         else:
             super().__init__()
@@ -374,7 +394,7 @@ class UETrackCenterHead(BaseDenseHead):
                         bboxes[:, 0::2] /= sf[0]
                         bboxes[:, 1::2] /= sf[1]
 
-            if MMDET_AVAILABLE:
+            if InstanceData is not dict:
                 inst = InstanceData(
                     bboxes=bboxes,
                     scores=topk_scores,
@@ -397,6 +417,9 @@ class UETrackCenterHead(BaseDenseHead):
         return self.predict_by_feat(heatmaps, offsets, sizes, batch_img_metas, rescale=rescale)
 
 
-# Register module in MMDetection if available
-if MODELS is not None:
-    MODELS.register_module(name="UETrackCenterHead", module=UETrackCenterHead)
+# Secondary registration check
+if MODELS is not None and "UETrackCenterHead" not in MODELS:
+    try:
+        MODELS.register_module(module=UETrackCenterHead, name="UETrackCenterHead")
+    except Exception:
+        pass
