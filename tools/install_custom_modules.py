@@ -47,10 +47,21 @@ def install_detection_modules(repo_root: Path):
         for src_file in local_losses.glob("*.py"):
             if src_file.name == "__init__.py":
                 continue
-            dest_file = target_losses / src_file.name
-            shutil.copy2(src_file, dest_file)
-            loss_count += 1
         print(f"[Success] Copied {loss_count} custom detection losses into {target_losses}")
+
+    # Also install custom dense_heads if present
+    local_dense_heads = repo_root / "detection" / "mmdet" / "models" / "dense_heads"
+    target_dense_heads = mmdet_site / "models" / "dense_heads"
+    if local_dense_heads.exists():
+        target_dense_heads.mkdir(parents=True, exist_ok=True)
+        head_count = 0
+        for src_file in local_dense_heads.glob("*.py"):
+            if src_file.name == "__init__.py":
+                continue
+            dest_file = target_dense_heads / src_file.name
+            shutil.copy2(src_file, dest_file)
+            head_count += 1
+        print(f"[Success] Copied {head_count} custom detection dense heads into {target_dense_heads}")
 
     return True
 
