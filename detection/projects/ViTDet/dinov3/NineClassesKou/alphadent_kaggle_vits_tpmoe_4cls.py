@@ -32,7 +32,7 @@ model = dict(
         pretrained=pretrained_ckpt,
         out_indices=(3, 6, 9, 11),
         frozen=True,
-        fp16=False,
+        fp16=True,
         fpn=True,
         num_experts=4,          # 4 specialized SwiGLU experts (fissures, enamel, restorations, gingiva)
         use_tp_moe=True,        # Token-Pooling MoE adapter
@@ -144,7 +144,7 @@ test_pipeline = [
 ]
 
 train_dataloader = dict(
-    batch_size=4,
+    batch_size=2,
     num_workers=2,
     persistent_workers=True,
     sampler=dict(type='DefaultSampler', shuffle=True),
@@ -160,7 +160,7 @@ train_dataloader = dict(
 )
 
 val_dataloader = dict(
-    batch_size=4,
+    batch_size=2,
     num_workers=2,
     persistent_workers=True,
     drop_last=False,
@@ -193,7 +193,9 @@ test_evaluator = dict(
 # ================== Optimizer & Training Schedule ==================
 optim_wrapper = dict(
     _delete_=True,
-    type='OptimWrapper',
+    type='AmpOptimWrapper',
+    loss_scale='dynamic',
+    accumulative_counts=2,
     optimizer=dict(type='AdamW', lr=1e-4, betas=(0.9, 0.999), weight_decay=0.05),
     paramwise_cfg=dict(
         custom_keys={
