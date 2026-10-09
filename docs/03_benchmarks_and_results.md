@@ -41,22 +41,24 @@ Three milestone architectures were systematically trained and evaluated under id
 
 ### Complete COCO Evaluation Benchmark:
 
-| Evaluation Metric | **Run 1: 9-Class Baseline** | **Run 2: 4-Class LoRA Baseline** | **Run 3: 4-Class TP-MoE + ConvSwiGLU** |
-| :--- | :---: | :---: | :---: |
-| **Taxonomy** | 9 Fine-Grained Classes | 4 Consolidated Classes | 4 Consolidated Classes |
-| **Architecture** | DINOv3-Small + LoRA | DINOv3-Small + LoRA | **DINOv3-S + LoRA + TP-MoE + ConvSwiGLU** |
-| **Loss Suite** | Standard CrossEntropy + L1 | Standard CrossEntropy + L1 | **CIoU + DentalCompoundMask (BCE + Dice)** |
-| **Precision** | FP32 | FP32 | **FP16 AMP (Dynamic Scale)** |
-| **Box mAP @[0.50:0.95]** | **`0.266` (26.6%)** | **`0.441` (44.1%)** | **`0.424` (42.4%)** |
-| **Box AP50 (IoU = 0.50)** | **`0.469` (46.9%)** | **`0.696` (69.6%)** | **`0.676` (67.6%)** |
-| **Box AP75 (IoU = 0.75)** | **`0.244` (24.4%)** | **`0.453` (45.3%)** | **`0.444` (44.4%)** |
-| **Average Recall (AR @ 100)** | **`0.359` (35.9%)** | **`0.575` (57.5%)** | **`0.558` (55.8%)** |
-| **AP Large ($\text{area} \ge 96^2$)** | `0.272` (27.2%) | `0.449` (44.9%) | `0.431` (43.1%) |
-| **AP Medium ($32^2 \le \text{area} < 96^2$)** | `0.083` (8.3%) | `0.085` (8.5%) | `0.077` (7.7%) |
-| **AP Small ($\text{area} < 32^2$)** | **`0.000`** | **`0.000`** | **`0.000`** |
-| **AR Large** | `0.369` (36.9%) | `0.586` (58.6%) | `0.569` (56.9%) |
-| **AR Medium** | `0.090` (9.0%) | `0.108` (10.8%) | `0.077` (7.7%) |
-| **AR Small** | **`0.000`** | **`0.000`** | **`0.000`** |
+| Evaluation Metric | **Run 1: 9-Class Baseline** | **Run 2: 4-Class LoRA Baseline** | **Run 3: 4-Class TP-MoE + ConvSwiGLU** | **Run 4: Option A (UETrack Center)** |
+| :--- | :---: | :---: | :---: | :---: |
+| **Taxonomy** | 9 Fine-Grained Classes | 4 Consolidated Classes | 4 Consolidated Classes | **4 Consolidated Classes** |
+| **Architecture** | DINOv3-Small + LoRA | DINOv3-Small + LoRA | DINOv3-S + LoRA + TP-MoE + ConvSwiGLU | **DINOv3-S + LoRA + TP-MoE + UETrack Center (Anchor-Free)** |
+| **Pipeline Type** | Two-Stage (RPN + RoIAlign) | Two-Stage (RPN + RoIAlign) | Two-Stage (RPN + RoIAlign) | **Single-Stage (No RPN, No Anchors)** |
+| **Loss Suite** | Standard CrossEntropy + L1 | Standard CrossEntropy + L1 | CIoU + DentalCompoundMask (BCE + Dice) | **Gaussian Focal + Offset L1 + Norm GIoU** |
+| **Precision** | FP32 | FP32 | FP16 AMP (Dynamic Scale) | **FP16 AMP (Dynamic Scale)** |
+| **Inference Time / Batch** | $\sim 20\text{ s}$ | $\sim 22.8\text{ s}$ | $\sim 23.5\text{ s}$ | **`0.69 s` ($>30\times$ faster ⚡)** |
+| **Box mAP @[0.50:0.95]** | **`0.266` (26.6%)** | **`0.441` (44.1%)** | **`0.424` (42.4%)** | **`0.374` (37.4% @ 12 ep)** |
+| **Box AP50 (IoU = 0.50)** | **`0.469` (46.9%)** | **`0.696` (69.6%)** | **`0.676` (67.6%)** | **`0.644` (64.4%)** |
+| **Box AP75 (IoU = 0.75)** | **`0.244` (24.4%)** | **`0.453` (45.3%)** | **`0.444` (44.4%)** | **`0.409` (40.9%)** |
+| **Average Recall (AR @ 100)** | **`0.359` (35.9%)** | **`0.575` (57.5%)** | **`0.558` (55.8%)** | **`0.497` (49.7%)** |
+| **AP Large ($\text{area} \ge 96^2$)** | `0.272` (27.2%) | `0.449` (44.9%) | `0.431` (43.1%) | `0.379` (37.9%) |
+| **AP Medium ($32^2 \le \text{area} < 96^2$)** | `0.083` (8.3%) | `0.085` (8.5%) | `0.077` (7.7%) | `0.066` (6.6%) |
+| **AP Small ($\text{area} < 32^2$)** | **`0.000`** | **`0.000`** | **`0.000`** | **`0.000`** |
+| **AR Large** | `0.369` (36.9%) | `0.586` (58.6%) | `0.569` (56.9%) | `0.506` (50.6%) |
+| **AR Medium** | `0.090` (9.0%) | `0.108` (10.8%) | `0.077` (7.7%) | `0.094` (9.4%) |
+| **AR Small** | **`0.000`** | **`0.000`** | **`0.000`** | **`0.000`** |
 
 ---
 
