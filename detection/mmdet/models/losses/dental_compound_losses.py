@@ -62,6 +62,7 @@ class DentalCompoundMaskLoss(nn.Module):
         self,
         pred: torch.Tensor,
         target: torch.Tensor,
+        label: Optional[torch.Tensor] = None,
         weight: Optional[torch.Tensor] = None,
         avg_factor: Optional[int] = None,
         reduction_override: Optional[str] = None,
@@ -70,9 +71,11 @@ class DentalCompoundMaskLoss(nn.Module):
         """
         Args:
             pred (Tensor): Predicted mask logits before sigmoid activation.
-                Shape typically (N, H, W) or (N, 1, H, W).
+                Shape (N, C, H, W) for multi-class heads, or (N, H, W) / (N, 1, H, W).
             target (Tensor): Binary ground truth masks with values in {0, 1}.
-                Same shape as pred or broadcastable.
+                Shape (N, H, W).
+            label (Tensor, optional): Ground-truth class labels for each RoI instance.
+                Shape (N,) with integer class indices. Passed as 3rd arg by FCNMaskHead.
             weight (Tensor, optional): Sample-wise loss weights.
             avg_factor (int, optional): Average factor for reduction.
             reduction_override (str, optional): The reduction method override.
@@ -80,8 +83,41 @@ class DentalCompoundMaskLoss(nn.Module):
         Returns:
             Tensor: Scaled compound loss.
         """
-        if pred.numel() == 0:
+        if pred.numel() == 0 or target.numel() == 0:
             return pred.sum() * 0.0
+
+        # Resolve class label for multi-class mask heads:
+        # FCNMaskHead calls self.loss_mask(mask_preds, mask_targets, labels)
+        class_label = label
+        if class_label is None:
+            if 'labels' in kwargs and kwargs['labels'] is not None:
+                class_label = kwargs['labels']
+            elif 'label' in kwargs and kwargs['label'] is not None:
+                class_label = kwargs['label']
+            elif weight is not None and weight.dtype in (torch.int64, torch.int32, torch.long):
+                class_label = weight
+                weight = None
+
+        if target.dim() == 4 and target.size(1) == 1:
+            target = target.squeeze(1)
+
+        # Multi-class mask prediction: slice to the ground-truth class channel
+        if pred.dim() == 4 and target.dim() == 3:
+            if pred.size(1) == 1:
+                pred = pred.squeeze(1)
+            elif class_label is not None:
+                if class_label.dim() == 1 and class_label.size(0) == pred.size(0):
+                    valid = (class_label >= 0) & (class_label < pred.size(1))
+                    if not valid.all():
+                        pred = pred[valid]
+                        target = target[valid]
+                        class_label = class_label[valid]
+                        if weight is not None and weight.dim() == 1:
+                            weight = weight[valid]
+                    if pred.size(0) == 0:
+                        return pred.sum() * 0.0
+                    inds = torch.arange(0, pred.size(0), dtype=torch.long, device=pred.device)
+                    pred = pred[inds, class_label]
 
         # Ensure target is float matching pred
         target = target.to(pred.dtype)

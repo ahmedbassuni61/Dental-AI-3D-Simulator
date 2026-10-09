@@ -110,6 +110,23 @@ class TestDentalCompoundLoss(unittest.TestCase):
         loss = loss_fn(preds, targets, labels=torch.tensor([0, 1]))
         self.assertGreater(loss.item(), 0.0)
 
+    def test_07_multiclass_mask_head_slicing(self):
+        """Verify FCNMaskHead format: pred (N, 4, 28, 28), target (N, 28, 28), label (N,)."""
+        preds = torch.randn(25, 4, 28, 28, requires_grad=True)
+        targets = (torch.rand(25, 28, 28) > 0.5).float()
+        labels = torch.randint(0, 4, (25,))
+
+        loss = self.loss_module(preds, targets, labels)
+        self.assertTrue(torch.is_tensor(loss))
+        self.assertEqual(loss.dim(), 0)
+        self.assertGreater(loss.item(), 0.0)
+
+        # Backward pass
+        loss.backward()
+        self.assertIsNotNone(preds.grad)
+        self.assertEqual(preds.grad.shape, (25, 4, 28, 28))
+        self.assertTrue(torch.isfinite(preds.grad).all())
+
 
 if __name__ == "__main__":
     unittest.main()
