@@ -80,12 +80,10 @@ model = dict(
             reg_decoded_bbox=True,
             # Complete IoU (CIoU): penalizes overlap, center distance, and aspect ratio mismatch
             loss_bbox=dict(type='CIoULoss', loss_weight=10.0),
-            # Label-smoothed Cross-Entropy: prevents overconfidence on dominant classes (Filling/Caries)
             loss_cls=dict(
                 type='CrossEntropyLoss',
                 use_sigmoid=False,
                 loss_weight=1.0,
-                label_smooth_val=0.05,
             ),
         ),
         mask_head=dict(

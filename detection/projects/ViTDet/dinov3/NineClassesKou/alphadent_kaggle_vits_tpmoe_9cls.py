@@ -82,7 +82,6 @@ model = dict(
                 type='CrossEntropyLoss',
                 use_sigmoid=False,
                 loss_weight=1.0,
-                label_smooth_val=0.10,  # Softens subjective 6-stage ICDAS boundaries
             ),
         ),
         mask_head=dict(
