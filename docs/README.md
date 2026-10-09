@@ -28,30 +28,29 @@ This documentation records all research findings, model adaptations, architectur
 +====================================================================================================+
 | 1. Full Multi-GPU Adaptation (Dual Tesla T4)                                                       |
 |    - Converted single-GPU pipeline to PyTorch DDP via torchrun --nproc_per_node=2.                 |
-|    - Cut training time from ~20 min/epoch to ~9.5 min/epoch (2.1x wall-clock speedup).            |
+|    - Cut training time from ~20 min/epoch to ~8.8 min/epoch (2.2x wall-clock speedup).            |
 +----------------------------------------------------------------------------------------------------+
-| 2. 9-Class ViT-Small LoRA Benchmark Established                                                    |
+| 2. Run 1: 9-Class ViT-Small LoRA Benchmark Established                                             |
 |    - 12 epochs trained on AlphaDent intraoral photography.                                         |
 |    - Box mAP @[0.50:0.95] = 0.266 (26.6%) | AP50 = 0.469 (46.9%) | AR = 0.359 (35.9%).             |
 +----------------------------------------------------------------------------------------------------+
-| 3. 4-Class Consolidated Breakthrough (+59.0% mAP Relative Gain)                                    |
-|    - Consolidated 6 ICDAS caries stages into a unified 'Caries' class without breaking 9-class.   |
-|    - Box mAP surged to 0.423 (42.3%) | AP50 reached 0.682 (68.2%) | AR leapt to 0.565 (56.5%).     |
-|    - Strict AP75 jumped from 0.244 to 0.421 (+72.5% relative gain).                               |
+| 3. Run 2: 4-Class Consolidated Breakthrough (+65.8% Relative mAP Gain)                             |
+|    - Consolidated 6 ICDAS caries stages into unified 4 clinical categories.                       |
+|    - Box mAP surged to 0.441 (44.1%) | AP50 reached 0.696 (69.6%) | AR leapt to 0.575 (57.5%).     |
+|    - Strict AP75 jumped from 0.244 to 0.453 (+85.7% relative gain).                               |
 +----------------------------------------------------------------------------------------------------+
-| 4. Automated Checkpoint Synchronization to Hugging Face Hub                                        |
-|    - Developed custom HuggingFaceUploadHook with LOWEST priority to sync weights automatically.    |
+| 4. Run 3: TP-MoE + ConvSwiGLU Architecture & Compound Loss Integration                             |
+|    - Integrated UETrack Token-Pooling MoE, ConvSwiGLU neck, and Dental Compound Mask Loss.        |
+|    - Achieved 0.424 mAP | AP50 = 0.676 | AP75 = 0.444 under FP16 AMP and memory optimization.      |
+|    - Diagnosed the universal RPN assigner bottleneck causing AP_small = 0.000 across all runs.     |
++----------------------------------------------------------------------------------------------------+
+| 5. Automated Checkpoint Synchronization to Hugging Face Hub                                        |
+|    - Developed custom HuggingFaceUploadHook with rank-0 gating to sync weights automatically.      |
 |    - Public repository: https://huggingface.co/ahmedbassuni61/DinoDental                           |
 +----------------------------------------------------------------------------------------------------+
-| 5. Universal Single-Image Inference & Jupyter Interactive UI                                       |
+| 6. Universal Single-Image Inference & Jupyter Interactive UI                                       |
 |    - Dynamic predict.py engine supporting both 4-class and 9-class checkpoints automatically.      |
 |    - Interactive ipywidgets upload button with side-by-side segmentation visualization.            |
-|    - Robust support for .webp, .png, and .jpeg image formats.                                      |
-+----------------------------------------------------------------------------------------------------+
-| 6. Diagnosis of Small Lesion Bottlenecks                                                           |
-|    - Identified min_size = 32 filter in MMDetection dropping <32px ground truth during training.  |
-|    - Identified RPN anchor scale mismatch (minimum anchor size 32x32px).                           |
-|    - Formulated multi-scale anchor & GIoU loss upgrade path.                                      |
 +----------------------------------------------------------------------------------------------------+
 ```
 
