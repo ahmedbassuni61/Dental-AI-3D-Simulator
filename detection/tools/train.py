@@ -332,9 +332,11 @@ class HuggingFaceUploadHook(Hook):
                     print(f"[HuggingFace] ✅ Found token in environment variable '{env_k}'.")
                     break
 
-        # 3. Try Hugging Face cache on disk
+        # 3. Try Hugging Face cache on disk & token files
         if not token:
             for token_path in [
+                "/tmp/hf_token.txt",
+                "/kaggle/working/hf_token.txt",
                 os.path.expanduser("~/.cache/huggingface/token"),
                 os.path.expanduser("~/.huggingface/token"),
                 "/root/.cache/huggingface/token",
