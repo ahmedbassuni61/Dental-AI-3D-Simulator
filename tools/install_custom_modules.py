@@ -37,6 +37,21 @@ def install_detection_modules(repo_root: Path):
         count += 1
 
     print(f"[Success] Copied {count} custom detection backbones into {target_backbones}")
+
+    # Also install custom losses if present
+    local_losses = repo_root / "detection" / "mmdet" / "models" / "losses"
+    target_losses = mmdet_site / "models" / "losses"
+    if local_losses.exists():
+        target_losses.mkdir(parents=True, exist_ok=True)
+        loss_count = 0
+        for src_file in local_losses.glob("*.py"):
+            if src_file.name == "__init__.py":
+                continue
+            dest_file = target_losses / src_file.name
+            shutil.copy2(src_file, dest_file)
+            loss_count += 1
+        print(f"[Success] Copied {loss_count} custom detection losses into {target_losses}")
+
     return True
 
 
