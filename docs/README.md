@@ -16,6 +16,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[4. Small Object Detection Analysis](04_small_object_detection.md)** | Deep diagnostic of `AP_small = 0.000`: why `min_size = 32` and anchor sizes limited small lesion recall, and how to resolve it. |
 | **[5. Hugging Face & Interactive UI](05_huggingface_and_inference_ui.md)** | Automated model hub synchronization hook, dynamic single-image inference engine, and interactive Jupyter upload widget. |
 | **[6. Reproduction Guide](06_reproduction_guide.md)** | Complete copy-paste commands to reproduce dataset conversion, multi-GPU training, and predictions. |
+| **[7. TP-MoE & ConvSwiGLU Architecture](07_tp_moe_architecture_enhancement.md)** | Architectural upgrade transplanted from UETrack: Token-Pooling MoE, ConvSwiGLU neck, and micro-anchors. |
 
 ---
 
@@ -77,7 +78,8 @@ DinoDental/
 │   ├── 03_benchmarks_and_results.md
 │   ├── 04_small_object_detection.md
 │   ├── 05_huggingface_and_inference_ui.md
-│   └── 06_reproduction_guide.md
+│   ├── 06_reproduction_guide.md
+│   └── 07_tp_moe_architecture_enhancement.md
 ├── tools/
 │   ├── convert_alphadent.py      # AlphaDent YOLO-seg to COCO / Multi-label converter
 │   └── upload_to_hf.py           # Standalone CLI tool to sync models to Hugging Face
