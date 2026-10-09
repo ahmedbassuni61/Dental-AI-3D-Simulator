@@ -1,4 +1,4 @@
-﻿# DinoDental
+# DinoDental
 
 DinoDental is a unified benchmark for evaluating DINOv3 across classification, detection, instance segmentation, and semantic segmentation in dental imaging.
 
@@ -21,14 +21,24 @@ The benchmark covers:
 DinoDental/
 |-- README.md
 |-- dinov3_environment_requirements.txt
-|-- tools/
-|-- detection/
-|-- classification/
-`-- seg/
+|-- docs/                     # Comprehensive benchmark & engineering documentation
+|-- tools/                    # Dataset conversion & Hugging Face upload utilities
+|-- detection/                # MMDetection-based detection & instance segmentation
+|-- classification/           # MMPreTrain-based dental classification
+`-- seg/                      # MMSegmentation-based dental semantic segmentation
 ```
+
+> **📖 Complete Documentation**: Detailed documentation, benchmark analyses, and guides are available in the **[`docs/`](docs/README.md)** directory:
+> - [01. Overview & Architecture](docs/01_overview_and_architecture.md)
+> - [02. AlphaDent Dataset & Preprocessing](docs/02_dataset_and_alphadent.md)
+> - [03. Benchmarks & Results (9-Class vs. 4-Class)](docs/03_benchmarks_and_results.md)
+> - [04. Small Object Detection Analysis](docs/04_small_object_detection.md)
+> - [05. Hugging Face Hub Integration & UI](docs/05_huggingface_and_inference_ui.md)
+> - [06. Step-by-Step Reproduction Guide](docs/06_reproduction_guide.md)
 
 Subprojects:
 
+- `docs/`: Comprehensive benchmark documentation and empirical findings
 - `detection/`: MMDetection-based dental detection and instance segmentation experiments
 - `classification/`: MMPreTrain-based dental classification experiments
 - `seg/`: MMSegmentation-based dental semantic segmentation experiments
