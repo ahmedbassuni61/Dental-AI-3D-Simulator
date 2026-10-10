@@ -14,7 +14,7 @@ for _p in [str(_detection_root), str(_repo_root)]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# Auto-copy custom DinoDental backbones and losses into mmdet site-packages
+# Auto-copy custom DinoDental backbones into mmdet site-packages
 try:
     import mmdet
     _site_backbones = Path(mmdet.__file__).resolve().parent / 'models' / 'backbones'
@@ -23,38 +23,6 @@ try:
         for _f in _local_backbones.glob('*.py'):
             if _f.name != '__init__.py':
                 shutil.copy2(_f, _site_backbones / _f.name)
-    _site_losses = Path(mmdet.__file__).resolve().parent / 'models' / 'losses'
-    _local_losses = _detection_root / 'mmdet' / 'models' / 'losses'
-    if _site_losses.exists() and _local_losses.exists():
-        for _f in _local_losses.glob('*.py'):
-            if _f.name != '__init__.py':
-                shutil.copy2(_f, _site_losses / _f.name)
-    _site_heads = Path(mmdet.__file__).resolve().parent / 'models' / 'dense_heads'
-    _local_heads = _detection_root / 'mmdet' / 'models' / 'dense_heads'
-    if _site_heads.exists() and _local_heads.exists():
-        for _f in _local_heads.glob('*.py'):
-            if _f.name != '__init__.py':
-                shutil.copy2(_f, _site_heads / _f.name)
-except Exception:
-    pass
-
-try:
-    from mmdet.models.dense_heads import uetrack_center_head  # noqa: F401
-except Exception:
-    pass
-
-# Patch MMCV batched_nms to resolve AMP index_put dtype mismatch (Half vs Float)
-try:
-    import mmcv
-    _mmcv_nms_file = Path(mmcv.__file__).resolve().parent / 'ops' / 'nms.py'
-    if _mmcv_nms_file.exists():
-        _text = _mmcv_nms_file.read_text(encoding='utf-8')
-        _target = "scores_after_nms[mask[keep]] = dets[:, -1]"
-        _replacement = "scores_after_nms[mask[keep]] = dets[:, -1].to(scores_after_nms.dtype)"
-        if _target in _text and ".to(scores_after_nms.dtype)" not in _text:
-            _text = _text.replace(_target, _replacement)
-            _mmcv_nms_file.write_text(_text, encoding='utf-8')
-            print("[Compatibility] Patched mmcv/ops/nms.py for AMP Half/Float compatibility.")
 except Exception:
     pass
 
@@ -268,7 +236,7 @@ class VisualProgressBarHook(Hook):
 
 @HOOKS.register_module()
 class HuggingFaceUploadHook(Hook):
-    """Automatically upload best and final checkpoints to Hugging Face Hub whenever achieved."""
+    """Automatically upload best and final checkpoints to Hugging Face Hub."""
     priority = 'LOWEST'
 
     def __init__(self, repo_id="ahmedbassuni61/DinoDental", secret_name="Hugging_face"):
@@ -278,90 +246,19 @@ class HuggingFaceUploadHook(Hook):
         self.uploaded_files = set()
         self._init_api()
 
-    def _is_master(self, runner=None):
-        if runner is not None and hasattr(runner, 'rank'):
-            return runner.rank == 0
-        local_rank = int(os.environ.get("LOCAL_RANK", 0))
-        rank = int(os.environ.get("RANK", 0))
-        return rank == 0 and local_rank == 0
-
     def _init_api(self):
-        # In distributed training, only master rank manages HF uploads
-        if not self._is_master():
-            return
-
         token = None
-        candidate_keys = [
-            self.secret_name,
-            "Hugging_face",
-            "huggingface",
-            "HF_TOKEN",
-            "HuggingFace",
-            "HUGGING_FACE",
-            "hf_token",
-            "HF",
-            "hf",
-        ]
-
-        # 1. Try Kaggle secrets (direct import and from root site-packages)
         try:
-            import sys
-            for p in ["/opt/conda/lib/python3.10/site-packages", "/opt/conda/lib/python3.11/site-packages"]:
-                if os.path.exists(p) and p not in sys.path:
-                    sys.path.append(p)
             from kaggle_secrets import UserSecretsClient
-            client = UserSecretsClient()
-            for key in candidate_keys:
-                try:
-                    val = client.get_secret(key)
-                    if val and len(val.strip()) > 0:
-                        token = val.strip()
-                        print(f"[HuggingFace] ✅ Found token in Kaggle Secret '{key}'.")
-                        break
-                except Exception:
-                    pass
+            token = UserSecretsClient().get_secret(self.secret_name)
         except Exception:
             pass
-
-        # 2. Try standard environment variables
         if not token:
-            for env_k in candidate_keys + ["HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN"]:
+            for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN"]:
                 val = os.environ.get(env_k)
-                if val and len(val.strip()) > 0:
-                    token = val.strip()
-                    print(f"[HuggingFace] ✅ Found token in environment variable '{env_k}'.")
+                if val:
+                    token = val
                     break
-
-        # 3. Try Hugging Face cache on disk & token files
-        if not token:
-            for token_path in [
-                "/tmp/hf_token.txt",
-                "/kaggle/working/hf_token.txt",
-                os.path.expanduser("~/.cache/huggingface/token"),
-                os.path.expanduser("~/.huggingface/token"),
-                "/root/.cache/huggingface/token",
-                "/root/.huggingface/token",
-            ]:
-                if os.path.exists(token_path):
-                    try:
-                        content = Path(token_path).read_text(encoding="utf-8").strip()
-                        if content:
-                            token = content
-                            print(f"[HuggingFace] ✅ Found cached token at {token_path}.")
-                            break
-                    except Exception:
-                        pass
-
-        # 4. Try huggingface_hub built-in token resolver
-        if not token:
-            try:
-                from huggingface_hub import get_token
-                token = get_token()
-                if token:
-                    print("[HuggingFace] ✅ Found token via huggingface_hub.get_token().")
-            except Exception:
-                pass
-
         if token:
             try:
                 from huggingface_hub import HfApi
@@ -370,28 +267,23 @@ class HuggingFaceUploadHook(Hook):
                     self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
                 except Exception:
                     pass
-                print(f"[HuggingFace] ✅ Hook active -> connected to https://huggingface.co/{self.repo_id}")
+                print(f"[HuggingFace] Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
             except ImportError:
-                print("[HuggingFace] ⚠️ huggingface_hub not installed. Run: pip install huggingface_hub")
+                print("[HuggingFace] huggingface_hub not installed. Run: pip install huggingface_hub")
             except Exception as e:
-                print(f"[HuggingFace] ⚠️ Init warning: {e}")
+                print(f"[HuggingFace] Init warning: {e}")
         else:
-            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' or HF_TOKEN not found! Checkpoints will be saved locally. (Set os.environ['HF_TOKEN'] or Kaggle Secret '{self.secret_name}' to enable auto-upload).")
+            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' not found! In Kaggle, click Add-ons -> Secrets -> enable '{self.secret_name}'.")
 
-    def _upload_file(self, filepath, path_in_repo, force=False):
-        if not self._is_master() or not os.path.exists(filepath):
+    def _upload_file(self, filepath, path_in_repo):
+        if self.api is None or not os.path.exists(filepath):
             return
-        if self.api is None:
-            self._init_api()
-        if self.api is None:
-            return
-
         mtime = os.path.getmtime(filepath)
-        cache_key = f"{path_in_repo}_{mtime}"
-        if not force and cache_key in self.uploaded_files:
+        cache_key = f"{filepath}_{mtime}"
+        if cache_key in self.uploaded_files:
             return
         try:
-            print(f"[HuggingFace] 🚀 Uploading best weights: {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
+            print(f"[HuggingFace] Uploading {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
             self.api.upload_file(
                 path_or_fileobj=filepath,
                 path_in_repo=path_in_repo,
@@ -399,51 +291,31 @@ class HuggingFaceUploadHook(Hook):
                 repo_type="model"
             )
             self.uploaded_files.add(cache_key)
-            print(f"[HuggingFace] ✅ Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
+            print(f"[HuggingFace] Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
         except Exception as e:
-            print(f"[HuggingFace] ⚠️ Upload failed for {filepath}: {e}")
+            print(f"[HuggingFace] Upload failed for {filepath}: {e}")
 
     def _scan_and_upload_bests(self, runner):
-        if not self._is_master(runner):
-            return
-        if self.api is None:
-            self._init_api()
         if self.api is None:
             return
-
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
             return
         exp_name = os.path.basename(work_dir)
         for f in os.listdir(work_dir):
             if f.startswith('best_') and f.endswith('.pth'):
-                ckpt_path = os.path.join(work_dir, f)
-                # Upload epoch-specific best checkpoint
-                self._upload_file(ckpt_path, f"{exp_name}/{f}")
-                # Also update canonical best checkpoint
-                self._upload_file(ckpt_path, f"{exp_name}/best_coco_bbox_mAP.pth", force=True)
-            elif f.endswith('.log'):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
 
-    def before_train(self, runner):
-        # Scan and immediately upload any existing best checkpoint from prior epochs
-        self._scan_and_upload_bests(runner)
-
     def before_train_epoch(self, runner):
+        # Catch any best checkpoint saved at the end of previous epoch
         self._scan_and_upload_bests(runner)
 
     def after_val_epoch(self, runner, metrics=None):
-        # Whenever validation finishes and a new best checkpoint is achieved, upload immediately
         self._scan_and_upload_bests(runner)
 
     def after_run(self, runner):
-        if not self._is_master(runner):
-            return
-        if self.api is None:
-            self._init_api()
         if self.api is None:
             return
-
         work_dir = getattr(runner, 'work_dir', None)
         if not work_dir or not os.path.exists(work_dir):
             return
@@ -451,7 +323,6 @@ class HuggingFaceUploadHook(Hook):
         for f in os.listdir(work_dir):
             if f.endswith('.pth') or f.endswith('.log') or f.endswith('.py'):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
-
 
 
 def main():
@@ -496,22 +367,6 @@ def main():
     if args.resume == 'auto':
         cfg.resume = True
         cfg.load_from = None
-        if osp.exists(cfg.work_dir):
-            last_ckpt_file = osp.join(cfg.work_dir, 'last_checkpoint')
-            if not osp.exists(last_ckpt_file):
-                ckpts = [f for f in os.listdir(cfg.work_dir) if f.endswith('.pth')]
-                if ckpts:
-                    epoch_ckpts = [f for f in ckpts if f.startswith('epoch_')]
-                    if epoch_ckpts:
-                        latest = max(epoch_ckpts, key=lambda f: int(f.replace('epoch_', '').replace('.pth', '')) if f.replace('epoch_', '').replace('.pth', '').isdigit() else 0)
-                        cfg.load_from = osp.join(cfg.work_dir, latest)
-                    else:
-                        best_ckpts = [f for f in ckpts if 'best' in f]
-                        if best_ckpts:
-                            cfg.load_from = osp.join(cfg.work_dir, best_ckpts[-1])
-                        else:
-                            cfg.load_from = osp.join(cfg.work_dir, ckpts[-1])
-                    print(f"[Resume] Auto-detected latest checkpoint: {cfg.load_from}")
     elif args.resume:
         cfg.resume = True
         cfg.load_from = args.resume
@@ -522,12 +377,9 @@ def main():
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
     cfg.custom_hooks.append(dict(type='HuggingFaceUploadHook'))
 
-    # Forward find_unused_parameters to model_wrapper_cfg for DDP
-    if getattr(cfg, 'find_unused_parameters', False) or cfg.get('find_unused_parameters', False):
-        if 'model_wrapper_cfg' not in cfg or cfg.model_wrapper_cfg is None:
-            cfg.model_wrapper_cfg = dict(type='MMDistributedDataParallel', find_unused_parameters=True)
-        else:
-            cfg.model_wrapper_cfg['find_unused_parameters'] = True
+    # Update logging interval to every 10 iterations for more frequent feedback
+    if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:
+        cfg.default_hooks.logger.interval = 10
 
     # Build the runner from config
     runner = Runner.from_cfg(cfg)

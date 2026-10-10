@@ -37,41 +37,6 @@ def install_detection_modules(repo_root: Path):
         count += 1
 
     print(f"[Success] Copied {count} custom detection backbones into {target_backbones}")
-
-    # Also install custom losses if present
-    local_losses = repo_root / "detection" / "mmdet" / "models" / "losses"
-    target_losses = mmdet_site / "models" / "losses"
-    if local_losses.exists():
-        target_losses.mkdir(parents=True, exist_ok=True)
-        loss_count = 0
-        for src_file in local_losses.glob("*.py"):
-            if src_file.name == "__init__.py":
-                continue
-        print(f"[Success] Copied {loss_count} custom detection losses into {target_losses}")
-
-    # Also install custom dense_heads if present
-    local_dense_heads = repo_root / "detection" / "mmdet" / "models" / "dense_heads"
-    target_dense_heads = mmdet_site / "models" / "dense_heads"
-    if local_dense_heads.exists():
-        target_dense_heads.mkdir(parents=True, exist_ok=True)
-        head_count = 0
-        for src_file in local_dense_heads.glob("*.py"):
-            if src_file.name == "__init__.py":
-                continue
-            dest_file = target_dense_heads / src_file.name
-            shutil.copy2(src_file, dest_file)
-            head_count += 1
-        print(f"[Success] Copied {head_count} custom detection dense heads into {target_dense_heads}")
-
-        # Ensure UETrackCenterHead is auto-exported in mmdet.models.dense_heads
-        dense_head_init = target_dense_heads / "__init__.py"
-        if dense_head_init.exists():
-            init_text = dense_head_init.read_text(encoding="utf-8")
-            if "UETrackCenterHead" not in init_text:
-                init_text += "\ntry:\n    from .uetrack_center_head import UETrackCenterHead\nexcept Exception:\n    pass\n"
-                dense_head_init.write_text(init_text, encoding="utf-8")
-                print(f"[Success] Exported UETrackCenterHead in {dense_head_init}")
-
     return True
 
 
@@ -153,57 +118,12 @@ def patch_dinov3_hubconf():
 
 
 
-def patch_mmcv_nms():
-    try:
-        import mmcv
-        mmcv_nms_file = Path(mmcv.__file__).resolve().parent / "ops" / "nms.py"
-        if mmcv_nms_file.exists():
-            text = mmcv_nms_file.read_text(encoding="utf-8")
-            target = "scores_after_nms[mask[keep]] = dets[:, -1]"
-            replacement = "scores_after_nms[mask[keep]] = dets[:, -1].to(scores_after_nms.dtype)"
-            if target in text and ".to(scores_after_nms.dtype)" not in text:
-                text = text.replace(target, replacement)
-                mmcv_nms_file.write_text(text, encoding="utf-8")
-                print(f"[Success] Patched {mmcv_nms_file} for AMP Half/Float compatibility")
-    except Exception as e:
-        print(f"[Warning] Could not patch mmcv nms: {e}")
-
-
-def link_kaggle_secrets():
-    """Ensure kaggle_secrets is importable inside custom conda environment."""
-    try:
-        import kaggle_secrets
-        return
-    except ImportError:
-        pass
-
-    for p in [
-        "/opt/conda/lib/python3.10/site-packages/kaggle_secrets",
-        "/opt/conda/lib/python3.11/site-packages/kaggle_secrets"
-    ]:
-        src = Path(p)
-        if src.exists() and src.is_dir():
-            try:
-                import site
-                target_dirs = site.getsitepackages()
-                if target_dirs:
-                    dest = Path(target_dirs[0]) / "kaggle_secrets"
-                    if not dest.exists():
-                        shutil.copytree(src, dest)
-                        print(f"[Success] Copied kaggle_secrets into {dest}")
-                        return
-            except Exception as e:
-                print(f"[Warning] Could not copy kaggle_secrets: {e}")
-
-
 def main():
     repo_root = Path(__file__).resolve().parent.parent
     print(f"=== Installing DinoDental custom modules from {repo_root} ===")
     install_detection_modules(repo_root)
     install_classification_modules(repo_root)
     patch_dinov3_hubconf()
-    patch_mmcv_nms()
-    link_kaggle_secrets()
     print("=== Done ===")
 
 
