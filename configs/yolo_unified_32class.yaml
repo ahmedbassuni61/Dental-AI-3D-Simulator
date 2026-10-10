@@ -1,5 +1,5 @@
-# Unified 32-class FDI tooth dataset for YOLO11
-path: data/yolo_unified  # dataset root dir (relative to execution cwd or absolute)
+# Unified 32-class FDI tooth dataset for YOLO26
+path: /kaggle/working/data/yolo_unified  # dataset root dir (absolute or relative)
 train: images/train
 val: images/val
 test: images/test

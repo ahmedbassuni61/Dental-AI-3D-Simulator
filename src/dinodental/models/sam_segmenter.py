@@ -25,13 +25,12 @@ class SamToothSegmenter:
     def _load(self):
         if not self._is_loaded:
             if self.weights is not None:
-                p = Path(str(self.weights))
-                if p.exists() and p.is_file():
-                    try:
-                        from ultralytics import SAM
-                        self._sam = SAM(str(p))
-                    except Exception:
-                        self._sam = None
+                try:
+                    from ultralytics import SAM
+                    self._sam = SAM(str(self.weights))
+                except Exception as e:
+                    print(f"[!] Warning: Could not initialize SAM ({self.weights}): {e}")
+                    self._sam = None
             self._is_loaded = True
 
     def segment(

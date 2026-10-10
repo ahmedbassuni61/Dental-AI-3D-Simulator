@@ -84,7 +84,22 @@ def main():
                 is_segmentation=is_seg,
             )
 
+    # Write out YOLO dataset config data.yaml
+    import yaml
+    from dinodental.data.converter_yolo import ALL_FDI_LABELS
+    dataset_yaml = out_dir / "data.yaml"
+    yaml_data = {
+        "path": str(out_dir),
+        "train": "images/train",
+        "val": "images/val",
+        "test": "images/test",
+        "names": {i: str(fdi) for i, fdi in enumerate(ALL_FDI_LABELS)},
+    }
+    with open(dataset_yaml, "w", encoding="utf-8") as f:
+        yaml.safe_dump(yaml_data, f, sort_keys=False)
+
     print(f"[+] Dataset successfully created at: {out_dir}")
+    print(f"[+] YOLO data config written to: {dataset_yaml}")
 
 
 if __name__ == "__main__":
