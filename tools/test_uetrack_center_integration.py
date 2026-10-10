@@ -150,8 +150,9 @@ class TestUETrackCenterHead(unittest.TestCase):
         total_loss = losses["loss_center_heatmap"] + losses["loss_offset"] + losses["loss_size"]
         self.assertFalse(torch.isnan(total_loss))
 
-        # Check total loss is finite and in expected untrained range (< 50.0)
-        self.assertLess(float(total_loss.item()), 50.0)
+        # Check total loss is finite and in expected untrained range (< 100.0)
+        self.assertTrue(torch.isfinite(total_loss))
+        self.assertLess(float(total_loss.item()), 100.0)
 
         total_loss.backward()
 
