@@ -33,6 +33,7 @@ def parse_args():
     parser.add_argument("--n-train", type=int, default=700, help="Number of train patients")
     parser.add_argument("--n-val", type=int, default=200, help="Number of validation patients")
     parser.add_argument("--n-test", type=int, default=100, help="Number of test patients")
+    parser.add_argument("--max-patients", type=int, default=None, help="Optional maximum number of patients to convert (e.g. 10)")
     return parser.parse_args()
 
 
@@ -52,9 +53,14 @@ def main():
         print("[!] No patient directories found. Please verify the --raw-dir path.")
         sys.exit(1)
 
+    patient_keys = manifest.patient_keys
+    if args.max_patients and args.max_patients > 0:
+        patient_keys = patient_keys[:args.max_patients]
+        print(f"[*] Limiting conversion to first {len(patient_keys)} patients (--max-patients {args.max_patients}).")
+
     # Patient-disjoint splits
     splits = create_patient_splits(
-        manifest.patient_keys,
+        patient_keys,
         seed=args.seed,
         n_train=args.n_train,
         n_val=args.n_val,
@@ -64,9 +70,10 @@ def main():
 
     is_seg = (args.task == "segment")
 
-    # Process all patients
+    # Process all selected patients
     print(f"[*] Converting to YOLO format ({args.task})...")
-    for pkey, prec in tqdm(manifest.patients.items(), desc="Converting patients"):
+    for pkey in tqdm(patient_keys, desc="Converting patients"):
+        prec = manifest.patients[pkey]
         split_name = splits.get_split_name(pkey)
         img_dir = out_dir / "images" / split_name
         lbl_dir = out_dir / "labels" / split_name
