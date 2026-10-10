@@ -27,9 +27,10 @@ def build_manifest(root: Path, config: DatasetConfig | None = None) -> DatasetMa
     root = Path(root)
     manifest = DatasetManifest(root=root)
 
-    for pdir in sorted(root.glob("Patient_*")):
-        if not pdir.is_dir():
-            continue
+    from tqdm import tqdm
+    patient_dirs = sorted([p for p in root.glob("Patient_*") if p.is_dir()])
+
+    for pdir in tqdm(patient_dirs, desc="Scanning patients"):
         prec = discover_patient(pdir, config=config)
         if prec is None:
             continue

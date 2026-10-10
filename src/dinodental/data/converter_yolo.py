@@ -117,15 +117,21 @@ def export_image_to_yolo(
     if not rec.is_complete or rec.image_path is None:
         return False
 
-    im = cv2.imread(str(rec.image_path))
-    if im is None:
-        return False
-    h, w = im.shape[:2]
-
-    # Handle horizontal mirroring (e.g. for lateral Left buccal -> Right buccal)
     instances = rec.instances
+    stem = f"{rec.patient_key}_{rec.view_label}"
+
+    images_dir.mkdir(parents=True, exist_ok=True)
+    labels_dir.mkdir(parents=True, exist_ok=True)
+
     if mirror_horizontal:
+        stem += "_mirrored"
+        out_img_path = images_dir / f"{stem}.png"
+        im = cv2.imread(str(rec.image_path))
+        if im is None:
+            return False
+        h, w = im.shape[:2]
         im = cv2.flip(im, 1)
+
         mirrored_instances: list[ToothInstance] = []
         for inst in instances:
             fdi_mirrored = MIRROR_FDI.get(inst.fdi, inst.fdi)
@@ -147,12 +153,23 @@ def export_image_to_yolo(
                 )
             )
         instances = mirrored_instances
+        cv2.imwrite(str(out_img_path), im)
+    else:
+        out_img_path = images_dir / f"{stem}{rec.image_path.suffix}"
+        # Fast path: read dimensions from image header without pixel decoding
+        from PIL import Image
+        import shutil
+        try:
+            with Image.open(rec.image_path) as pimg:
+                w, h = pimg.size
+        except Exception:
+            im = cv2.imread(str(rec.image_path))
+            if im is None:
+                return False
+            h, w = im.shape[:2]
 
-    stem = f"{rec.patient_key}_{rec.view_label}"
-    if mirror_horizontal:
-        stem += "_mirrored"
+        shutil.copy2(rec.image_path, out_img_path)
 
-    out_img_path = images_dir / f"{stem}.png"
     out_label_path = labels_dir / f"{stem}.txt"
 
     lines: list[str] = []
@@ -167,13 +184,9 @@ def export_image_to_yolo(
             bbox = tooth_to_yolo_bbox(inst, w, h, fdi_map=fdi_map)
             if bbox is not None:
                 cls_id, xc, yc, bw, bh = bbox
-                lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
+                line = f"{cls_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}"
+                lines.append(line)
 
-    # Save image and label
-    images_dir.mkdir(parents=True, exist_ok=True)
-    labels_dir.mkdir(parents=True, exist_ok=True)
-
-    cv2.imwrite(str(out_img_path), im)
     with open(out_label_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 

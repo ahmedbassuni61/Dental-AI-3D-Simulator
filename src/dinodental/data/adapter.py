@@ -295,10 +295,14 @@ def discover_patient(patient_dir: Path, config: DatasetConfig | None = None) -> 
             _, case_name, instances = parse_annotation(ann_path)
 
         if img_path and img_path.exists():
-            # Get dimensions using cv2 or header
-            im = cv2.imread(str(img_path))
-            if im is not None:
-                height, width = im.shape[:2]
+            try:
+                from PIL import Image
+                with Image.open(img_path) as pimg:
+                    width, height = pimg.size
+            except Exception:
+                im = cv2.imread(str(img_path))
+                if im is not None:
+                    height, width = im.shape[:2]
 
         images[view_label] = ImageRecord(
             patient_key=patient_key,
