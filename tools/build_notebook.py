@@ -43,7 +43,43 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 2. Zero-Headache Environment Setup\n",
+    "## 2. Clone DinoDental Repository\n",
+    "Clones the codebase and switches to branch `feat/iop-compass-yolo11-sam`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": None,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "from pathlib import Path\n",
+    "import sys\n",
+    "\n",
+    "REPO_DIR = Path('/kaggle/working/DinoDental')\n",
+    "if not (REPO_DIR / 'src').exists():\n",
+    "    print('Cloning DinoDental repository...')\n",
+    "    !git clone -b feat/iop-compass-yolo11-sam https://github.com/ahmedbassuni61/DinoDental.git /kaggle/working/DinoDental\n",
+    "    %cd /kaggle/working/DinoDental\n",
+    "else:\n",
+    "    print('Updating DinoDental repository...')\n",
+    "    %cd /kaggle/working/DinoDental\n",
+    "    !git pull origin feat/iop-compass-yolo11-sam\n",
+    "\n",
+    "if '/kaggle/working/DinoDental' not in sys.path:\n",
+    "    sys.path.insert(0, '/kaggle/working/DinoDental')\n",
+    "if '/kaggle/working/DinoDental/src' not in sys.path:\n",
+    "    sys.path.insert(0, '/kaggle/working/DinoDental/src')\n",
+    "\n",
+    "print('✅ Active workspace:', os.getcwd())"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 3. Zero-Headache Environment Setup\n",
     "Simply install Ultralytics and dependencies into Kaggle's default environment."
    ]
   },
@@ -54,9 +90,6 @@ notebook = {
    "outputs": [],
    "source": [
     "!pip install -q ultralytics gdown scipy pyyaml\n",
-    "import sys\n",
-    "sys.path.insert(0, '.')\n",
-    "sys.path.insert(0, 'src')\n",
     "print('✅ Environment ready with Ultralytics YOLO26!')"
    ]
   },
@@ -64,8 +97,8 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 3. Dataset Acquisition (Google Drive or Kaggle Input)\n",
-    "Locates the extracted IOP-Compass dataset in Kaggle input or downloads from Google Drive using `use_cookies=False`."
+    "## 4. Dataset Acquisition (Google Drive or Kaggle Input)\n",
+    "Locates the extracted IOP-Compass dataset in Kaggle input or downloads from Google Drive silently."
    ]
   },
   {
@@ -85,14 +118,14 @@ notebook = {
     "# Check 1: Is dataset already in Kaggle Input (/kaggle/input)?\n",
     "found_kaggle = list(Path('/kaggle/input').rglob('Patient_*'))\n",
     "# Check 2: Is dataset already in working directory (/kaggle/working)?\n",
-    "found_working = list(Path('/kaggle/working').rglob('Patient_*'))\n",
+    "found_working = list(Path('/kaggle/working/data').rglob('Patient_*'))\n",
     "\n",
     "if found_kaggle:\n",
     "    RAW_DATA_DIR = found_kaggle[0].parent\n",
     "    print(f'✅ Found dataset attached in Kaggle input: {RAW_DATA_DIR}')\n",
     "elif found_working:\n",
     "    RAW_DATA_DIR = found_working[0].parent\n",
-    "    print(f'✅ Found dataset already extracted in working dir: {RAW_DATA_DIR}')\n",
+    "    print(f'✅ Found dataset already present in working dir: {RAW_DATA_DIR}')\n",
     "else:\n",
     "    # Download from Google Drive (quiet=True suppresses printing every single file)\n",
     "    folder_id = '1excpeHPfB7o2YZ_jGyEAwg1Tay5bXBvw'\n",
@@ -124,7 +157,7 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 4. Prepare Patient-Disjoint YOLO Dataset\n",
+    "## 5. Prepare Patient-Disjoint YOLO Dataset\n",
     "Convert IOP-Compass 5-view annotations into YOLO detection format with 700/200/100 splits."
    ]
   },
@@ -146,7 +179,7 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 5. Distributed 2-GPU YOLO26 Training (DDP)\n",
+    "## 6. Distributed 2-GPU YOLO26 Training (DDP)\n",
     "Launch distributed training across both Tesla T4 GPUs with **YOLO26**.\n",
     "Ultralytics automatically manages multi-GPU DDP with `device=[0, 1]` or via `torchrun`."
    ]
@@ -205,7 +238,7 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 6. Promptable SAM Tooth Segmentation & Benchmark Evaluation\n",
+    "## 7. Promptable SAM Tooth Segmentation & Benchmark Evaluation\n",
     "Evaluate the full pipeline (YOLO26 Detection + SAM Mask Generation + Postprocessing) using Hungarian matching at IoU ≥ 0.50."
    ]
   },
@@ -230,7 +263,7 @@ notebook = {
    "cell_type": "markdown",
    "metadata": {},
    "source": [
-    "## 7. Extract Tooth ROIs for Downstream Dental Fault Detection\n",
+    "## 8. Extract Tooth ROIs for Downstream Dental Fault Detection\n",
     "Crop each tooth area and export standardized 224x224 patches for future caries / defect fine-tuning."
    ]
   },
@@ -268,4 +301,4 @@ notebook = {
 for dest in ['dinodent_kaggle_iop_compass.ipynb', 'dinodent.ipynb']:
     with open(dest, 'w', encoding='utf-8') as f:
         json.dump(notebook, f, indent=1)
-print('YOLO26 Notebooks updated with Drive fix.')
+print('YOLO26 Notebooks updated with git clone.')
