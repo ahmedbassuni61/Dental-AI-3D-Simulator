@@ -1,4 +1,4 @@
-﻿__pycache__/
+__pycache__/
 *.py[cod]
 .idea/
 .vscode/
@@ -11,5 +11,8 @@ outputs/
 results/
 logs/
 tmp/
-
-Optimal-Design-layout1.tex
+data/
+runs/
+visualizations/
+tooth_rois/
+.ipynb_checkpoints/

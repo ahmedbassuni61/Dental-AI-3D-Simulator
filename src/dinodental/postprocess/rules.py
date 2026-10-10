@@ -1,0 +1,142 @@
+"""Deterministic label-wise post-processing cleanup rules for tooth segmentation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+import cv2
+import numpy as np
+
+
+@dataclass
+class PostProcessParams:
+    tooth_close_k: int = 3
+    tooth_open_k: int = 0
+    fill_holes: bool = True
+    min_component_area: int = 10
+    min_label_pixels: int = 6
+    far_side_enabled: bool = True
+    side_far_border_frac: float = 0.10
+    side_far_max_width_frac: float = 0.07
+    keep_only_best_component_per_label: bool = True
+
+
+def fill_mask_holes(mask: np.ndarray) -> np.ndarray:
+    """Fill internal holes in a binary mask."""
+    u8 = (mask.astype(np.uint8) * 255)
+    h, w = u8.shape[:2]
+    flood = u8.copy()
+    fill_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
+    cv2.floodFill(flood, fill_mask, (0, 0), 255)
+    inv_flood = cv2.bitwise_not(flood)
+    out = cv2.bitwise_or(u8, inv_flood)
+    return out > 0
+
+
+def clean_single_mask(mask: np.ndarray, params: PostProcessParams) -> np.ndarray:
+    """Apply morphological closing, hole filling, and speckle removal."""
+    if not mask.any():
+        return mask
+
+    out = mask.copy()
+
+    # Morphological closing
+    if params.tooth_close_k > 0:
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (params.tooth_close_k, params.tooth_close_k)
+        )
+        out = cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, kernel) > 0
+
+    # Fill holes
+    if params.fill_holes:
+        out = fill_mask_holes(out)
+
+    # Component filtering: keep components >= min_component_area
+    if params.min_component_area > 0 and out.any():
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+            out.astype(np.uint8), connectivity=8
+        )
+        filtered = np.zeros_like(out, dtype=bool)
+        for i in range(1, num_labels):
+            area = stats[i, cv2.CC_STAT_AREA]
+            if area >= params.min_component_area:
+                filtered |= (labels == i)
+        out = filtered
+
+    # Keep only largest connected component if configured
+    if params.keep_only_best_component_per_label and out.any():
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+            out.astype(np.uint8), connectivity=8
+        )
+        if num_labels > 2:
+            areas = stats[1:, cv2.CC_STAT_AREA]
+            best_idx = int(np.argmax(areas)) + 1
+            out = (labels == best_idx)
+
+    return out
+
+
+def resolve_duplicate_fdis(
+    masks: list[np.ndarray],
+    fdis: list[int | None],
+    scores: list[float],
+) -> tuple[list[np.ndarray], list[int | None], list[float]]:
+    """Deduplicate instances claiming the same FDI code by keeping the highest scoring one."""
+    best_by_fdi: dict[int, tuple[int, float]] = {}
+
+    for idx, (fdi, score) in enumerate(zip(fdis, scores)):
+        if fdi is None:
+            continue
+        if fdi not in best_by_fdi or score > best_by_fdi[fdi][1]:
+            best_by_fdi[fdi] = (idx, score)
+
+    keep_indices = set(idx for idx, _ in best_by_fdi.values())
+    # Also keep any unlabelled instances
+    for idx, fdi in enumerate(fdis):
+        if fdi is None:
+            keep_indices.add(idx)
+
+    clean_masks = [masks[i] for i in sorted(keep_indices)]
+    clean_fdis = [fdis[i] for i in sorted(keep_indices)]
+    clean_scores = [scores[i] for i in sorted(keep_indices)]
+
+    return clean_masks, clean_fdis, clean_scores
+
+
+def postprocess_instances(
+    masks: list[np.ndarray],
+    fdis: list[int | None],
+    scores: list[float],
+    params: PostProcessParams | None = None,
+    view_label: str = "frontal",
+) -> tuple[list[np.ndarray], list[int | None], list[float], np.ndarray]:
+    """Run full label-wise post-processing on tooth instances."""
+    p = params or PostProcessParams()
+
+    if not masks:
+        return [], [], [], np.zeros((1, 1), dtype=np.uint8)
+
+    h, w = masks[0].shape[:2]
+
+    # 1. Clean individual masks
+    cleaned_masks = [clean_single_mask(m, p) for m in masks]
+
+    # Filter out empty masks
+    valid_idx = [i for i, m in enumerate(cleaned_masks) if m.sum() >= p.min_label_pixels]
+    cleaned_masks = [cleaned_masks[i] for i in valid_idx]
+    cleaned_fdis = [fdis[i] for i in valid_idx]
+    cleaned_scores = [scores[i] for i in valid_idx]
+
+    # 2. Resolve duplicates
+    clean_masks, clean_fdis, clean_scores = resolve_duplicate_fdis(
+        cleaned_masks, cleaned_fdis, cleaned_scores
+    )
+
+    # 3. Build composite FDI raster
+    raster = np.zeros((h, w), dtype=np.uint8)
+    for m, fdi in zip(clean_masks, clean_fdis):
+        if fdi is not None and m.any():
+            raster[m] = int(fdi)
+
+    return clean_masks, clean_fdis, clean_scores, raster

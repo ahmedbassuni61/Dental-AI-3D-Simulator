@@ -1,0 +1,41 @@
+# IOP-Compass intraoral photograph dataset configuration
+dataset:
+  name: iop_compass_1000
+  patient_dir_regex: '^Patient_(?P<pid>\d+)$'
+  image_patterns:
+    - 'IOP_{view_token}_{pid}.png'
+    - 'IOP_{view_token}_RawImage_{pid}.png'
+  annotation_pattern: 'IOP_{view_token}_{pid}.json'
+
+  view_map:
+    Center: frontal
+    Left: left_buccal
+    Right: right_buccal
+    Upper: upper_occlusal
+    Down: lower_occlusal
+
+  views_required: [frontal, left_buccal, right_buccal, upper_occlusal, lower_occlusal]
+
+  # All 32 permanent teeth in FDI 2-digit notation
+  fdi_labels: [
+    11, 12, 13, 14, 15, 16, 17, 18,
+    21, 22, 23, 24, 25, 26, 27, 28,
+    31, 32, 33, 34, 35, 36, 37, 38,
+    41, 42, 43, 44, 45, 46, 47, 48
+  ]
+
+resolution:
+  inference_long_side: 2048
+  eval_long_side: 1024
+  training_imgsz: 640
+
+audit:
+  drop_zero_area_instances: true
+  min_instance_area_warn: 200
+  missing_file_tolerance: 0.0
+
+splits:
+  seed: 42
+  n_train: 700
+  n_val: 200
+  n_test: 100
