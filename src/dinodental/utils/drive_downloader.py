@@ -28,18 +28,17 @@ def extract_drive_folder_id(url_or_id: str) -> str:
 def download_from_google_drive(
     url_or_id: str = DEFAULT_DRIVE_FOLDER_URL,
     output_dir: str | Path = "data/iop_compass_raw",
-    quiet: bool = False,
+    quiet: bool = True,
 ) -> Path | None:
     """Download public dataset folder from Google Drive without cookie requirement."""
     out_path = Path(output_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
     folder_id = extract_drive_folder_id(url_or_id)
 
-    print(f"[*] Downloading dataset folder from Google Drive: id={folder_id}")
-    print(f"[*] Target destination: {out_path}")
+    print(f"[*] Downloading dataset from Google Drive (ID: {folder_id})...")
 
     try:
-        # Crucial: use_cookies=False avoids 'Expecting value: line 1 column 1' JSON error on public links
+        # quiet=True prevents flooding stdout with 5,000 file log lines
         gdown.download_folder(
             id=folder_id,
             output=str(out_path),
