@@ -95,14 +95,26 @@ class HuggingFaceSync:
             print(f"[⚠️ Hugging Face Init Notice] {e}")
             self.api = None
 
+    def _get_active_run_dir(self) -> Path:
+        """Finds the latest active run directory matching pattern (handles auto-incremented folders like -2, -3)."""
+        parent = self.run_dir.parent
+        if not parent.exists():
+            return self.run_dir
+        matching = [d for d in parent.glob(f"{self.run_dir.name}*") if d.is_dir()]
+        if matching:
+            matching.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+            return matching[0]
+        return self.run_dir
+
     def check_and_upload(self) -> bool:
         """Inspects results.csv and weights/best.pt; uploads if mAP50 improved."""
         if not self.api or not self.repo_id:
             return False
 
         with self._lock:
-            csv_path = self.run_dir / "results.csv"
-            best_weight = self.run_dir / "weights" / "best.pt"
+            active_dir = self._get_active_run_dir()
+            csv_path = active_dir / "results.csv"
+            best_weight = active_dir / "weights" / "best.pt"
 
             if not csv_path.exists() or not best_weight.exists():
                 return False
@@ -158,7 +170,7 @@ class HuggingFaceSync:
                     )
 
                     # Upload results.png if it exists
-                    results_png = self.run_dir / "results.png"
+                    results_png = active_dir / "results.png"
                     if results_png.exists():
                         try:
                             self.api.upload_file(
