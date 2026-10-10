@@ -44,7 +44,7 @@ notebook = {
    "metadata": {},
    "source": [
     "## 2. Clone DinoDental Repository\n",
-    "Clones the codebase and switches to branch `feat/iop-compass-yolo11-sam`."
+    "Clones the codebase to `/kaggle/working/DinoDental` and switches into the repository directory."
    ]
   },
   {
@@ -61,18 +61,20 @@ notebook = {
     "if not (REPO_DIR / 'src').exists():\n",
     "    print('Cloning DinoDental repository...')\n",
     "    !git clone -b feat/iop-compass-yolo11-sam https://github.com/ahmedbassuni61/DinoDental.git /kaggle/working/DinoDental\n",
-    "    %cd /kaggle/working/DinoDental\n",
     "else:\n",
     "    print('Updating DinoDental repository...')\n",
-    "    %cd /kaggle/working/DinoDental\n",
-    "    !git pull origin feat/iop-compass-yolo11-sam\n",
+    "    !git -C /kaggle/working/DinoDental pull origin feat/iop-compass-yolo11-sam\n",
     "\n",
-    "if '/kaggle/working/DinoDental' not in sys.path:\n",
-    "    sys.path.insert(0, '/kaggle/working/DinoDental')\n",
-    "if '/kaggle/working/DinoDental/src' not in sys.path:\n",
-    "    sys.path.insert(0, '/kaggle/working/DinoDental/src')\n",
+    "# Ensure the notebook switches into the repository directory\n",
+    "%cd /kaggle/working/DinoDental\n",
     "\n",
-    "print('✅ Active workspace:', os.getcwd())"
+    "if str(REPO_DIR) not in sys.path:\n",
+    "    sys.path.insert(0, str(REPO_DIR))\n",
+    "if str(REPO_DIR / 'src') not in sys.path:\n",
+    "    sys.path.insert(0, str(REPO_DIR / 'src'))\n",
+    "\n",
+    "print('✅ Active workspace:', os.getcwd())\n",
+    "print('✅ Repo directory:', REPO_DIR)"
    ]
   },
   {
@@ -168,9 +170,16 @@ notebook = {
    "outputs": [],
    "source": [
     "YOLO_DIR = Path('/kaggle/working/data/yolo_unified')\n",
-    "!python scripts/prepare_dataset.py \\\n",
+    "\n",
+    "# Ensure robust path resolution for scripts and configs\n",
+    "REPO_DIR = Path('/kaggle/working/DinoDental') if Path('/kaggle/working/DinoDental/scripts').exists() else Path('.')\n",
+    "prepare_script = REPO_DIR / 'scripts' / 'prepare_dataset.py'\n",
+    "config_file = REPO_DIR / 'configs' / 'dataset_iop_compass.yaml'\n",
+    "\n",
+    "!python \"{prepare_script}\" \\\n",
     "    --raw-dir \"{RAW_DATA_DIR}\" \\\n",
     "    --output-dir \"{YOLO_DIR}\" \\\n",
+    "    --config \"{config_file}\" \\\n",
     "    --task detect \\\n",
     "    --seed 42"
    ]
@@ -190,13 +199,15 @@ notebook = {
    "metadata": {},
    "outputs": [],
    "source": [
-    "# Method 1: Direct Python API with Ultralytics automatic DDP across 2 GPUs\n",
     "from ultralytics import YOLO\n",
+    "\n",
+    "REPO_DIR = Path('/kaggle/working/DinoDental') if Path('/kaggle/working/DinoDental/configs').exists() else Path('.')\n",
+    "yolo_config = REPO_DIR / 'configs' / 'yolo_unified_32class.yaml'\n",
     "\n",
     "model = YOLO('yolo26m.pt')  # YOLO26 Medium backbone with STAL and NMS-free head\n",
     "\n",
     "results = model.train(\n",
-    "    data='configs/yolo_unified_32class.yaml',\n",
+    "    data=str(yolo_config),\n",
     "    epochs=100,\n",
     "    imgsz=640,\n",
     "    batch=32,          # Effective batch across both GPUs\n",
@@ -224,8 +235,11 @@ notebook = {
    "metadata": {},
    "outputs": [],
    "source": [
-    "# !torchrun --nproc_per_node=2 scripts/train_yolo.py \\\n",
-    "#     --data configs/yolo_unified_32class.yaml \\\n",
+    "# REPO_DIR = Path('/kaggle/working/DinoDental') if Path('/kaggle/working/DinoDental/scripts').exists() else Path('.')\n",
+    "# train_script = REPO_DIR / 'scripts' / 'train_yolo.py'\n",
+    "# train_cfg = REPO_DIR / 'configs' / 'yolo_unified_32class.yaml'\n",
+    "# !torchrun --nproc_per_node=2 \"{train_script}\" \\\n",
+    "#     --data \"{train_cfg}\" \\\n",
     "#     --model yolo26m.pt \\\n",
     "#     --epochs 100 \\\n",
     "#     --batch 32 \\\n",
@@ -249,8 +263,10 @@ notebook = {
    "outputs": [],
    "source": [
     "BEST_WEIGHTS = '/kaggle/working/work_dirs/yolo26m_teeth_fdi_2gpu/weights/best.pt'\n",
+    "REPO_DIR = Path('/kaggle/working/DinoDental') if Path('/kaggle/working/DinoDental/scripts').exists() else Path('.')\n",
+    "eval_script = REPO_DIR / 'scripts' / 'evaluate_pipeline.py'\n",
     "\n",
-    "!python scripts/evaluate_pipeline.py \\\n",
+    "!python \"{eval_script}\" \\\n",
     "    --test-dir \"{RAW_DATA_DIR}\" \\\n",
     "    --yolo-weights {BEST_WEIGHTS} \\\n",
     "    --sam-weights sam_b.pt \\\n",
@@ -273,7 +289,10 @@ notebook = {
    "metadata": {},
    "outputs": [],
    "source": [
-    "!python scripts/extract_tooth_rois.py \\\n",
+    "REPO_DIR = Path('/kaggle/working/DinoDental') if Path('/kaggle/working/DinoDental/scripts').exists() else Path('.')\n",
+    "roi_script = REPO_DIR / 'scripts' / 'extract_tooth_rois.py'\n",
+    "\n",
+    "!python \"{roi_script}\" \\\n",
     "    --data-dir \"{RAW_DATA_DIR}\" \\\n",
     "    --out-dir /kaggle/working/tooth_rois \\\n",
     "    --target-size 224 \\\n",
@@ -301,4 +320,4 @@ notebook = {
 for dest in ['dinodent_kaggle_iop_compass.ipynb', 'dinodent.ipynb']:
     with open(dest, 'w', encoding='utf-8') as f:
         json.dump(notebook, f, indent=1)
-print('YOLO26 Notebooks updated with git clone.')
+print('YOLO26 Notebooks updated with absolute REPO_DIR paths.')
