@@ -7,6 +7,13 @@ import argparse
 from pathlib import Path
 import sys
 
+# Ensure dinodental package can be imported regardless of execution cwd or PYTHONPATH
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import cv2
 import numpy as np
 from tqdm import tqdm

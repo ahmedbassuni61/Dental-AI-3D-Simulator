@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dinodental"
+version = "0.3.0"
+description = "YOLO26 and SAM Tooth Detection, FDI Identification & Segmentation for Multi-View Intraoral Photographs"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ultralytics>=8.3.0",
+    "torch>=2.1.0",
+    "torchvision>=0.16.0",
+    "opencv-python>=4.8.0",
+    "scipy>=1.11.0",
+    "numpy>=1.24.0",
+    "pyyaml>=6.0",
+    "pydantic>=2.0",
+    "gdown>=5.2.0",
+    "matplotlib>=3.7.0",
+    "tqdm>=4.66.0",
+    "pillow>=10.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
