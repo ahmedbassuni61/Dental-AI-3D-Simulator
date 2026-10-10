@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+*.egg-info/
 .idea/
 .vscode/
 *.zip
@@ -10,8 +11,7 @@ work_dirs/
 outputs/
 results/
 logs/
-tmp/
-data/
+/data/
 runs/
 visualizations/
 tooth_rois/
