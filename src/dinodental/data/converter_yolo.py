@@ -153,12 +153,11 @@ def export_image_to_yolo(
                 )
             )
         instances = mirrored_instances
-        cv2.imwrite(str(out_img_path), im)
+        cv2.imwrite(str(out_img_path), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
     else:
         out_img_path = images_dir / f"{stem}{rec.image_path.suffix}"
         # Fast path: read dimensions from image header without pixel decoding
         from PIL import Image
-        import shutil
         try:
             with Image.open(rec.image_path) as pimg:
                 w, h = pimg.size
@@ -168,7 +167,14 @@ def export_image_to_yolo(
                 return False
             h, w = im.shape[:2]
 
-        shutil.copy2(rec.image_path, out_img_path)
+        # Use 0-byte symlinks on Linux/Kaggle to avoid filling up the 20GB disk quota
+        if out_img_path.is_symlink() or out_img_path.exists():
+            out_img_path.unlink()
+        try:
+            os.symlink(rec.image_path.resolve(), out_img_path)
+        except (OSError, NotImplementedError):
+            import shutil
+            shutil.copy2(rec.image_path, out_img_path)
 
     out_label_path = labels_dir / f"{stem}.txt"
 
