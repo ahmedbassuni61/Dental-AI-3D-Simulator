@@ -3,50 +3,59 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import zipfile
 from pathlib import Path
 
 import gdown
 
+DEFAULT_DRIVE_FOLDER_ID = "1excpeHPfB7o2YZ_jGyEAwg1Tay5bXBvw"
+DEFAULT_DRIVE_FOLDER_URL = f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_FOLDER_ID}"
 
-DEFAULT_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1excpeHPfB7o2YZ_jGyEAwg1Tay5bXBvw"
+
+def extract_drive_folder_id(url_or_id: str) -> str:
+    """Extract folder ID from Google Drive URL or return raw ID."""
+    m = re.search(r"folders/([a-zA-Z0-9_\-]+)", url_or_id)
+    if m:
+        return m.group(1)
+    m = re.search(r"id=([a-zA-Z0-9_\-]+)", url_or_id)
+    if m:
+        return m.group(1)
+    return url_or_id.strip()
 
 
 def download_from_google_drive(
     url_or_id: str = DEFAULT_DRIVE_FOLDER_URL,
     output_dir: str | Path = "data/iop_compass_raw",
     quiet: bool = False,
-) -> bool:
-    """Download dataset folder from Google Drive using gdown."""
+) -> Path | None:
+    """Download public dataset folder from Google Drive without cookie requirement."""
     out_path = Path(output_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
+    folder_id = extract_drive_folder_id(url_or_id)
 
-    print(f"[*] Downloading dataset from Google Drive: {url_or_id}")
+    print(f"[*] Downloading dataset folder from Google Drive: id={folder_id}")
     print(f"[*] Target destination: {out_path}")
 
     try:
-        # Check if ID or full URL
-        if "drive.google.com" in url_or_id:
-            gdown.download_folder(url=url_or_id, output=str(out_path), quiet=quiet, remaining_ok=True)
-        else:
-            gdown.download_folder(id=url_or_id, output=str(out_path), quiet=quiet, remaining_ok=True)
+        # Crucial: use_cookies=False avoids 'Expecting value: line 1 column 1' JSON error on public links
+        gdown.download_folder(
+            id=folder_id,
+            output=str(out_path),
+            quiet=quiet,
+            use_cookies=False,
+            remaining_ok=True,
+        )
         print("[+] Download complete.")
-        return True
+
+        # Find location of Patient_* folders (could be nested inside a downloaded subfolder)
+        patient_samples = list(out_path.rglob("Patient_*"))
+        if patient_samples:
+            resolved_root = patient_samples[0].parent
+            print(f"[+] Found {len(patient_samples)} patient folders in: {resolved_root}")
+            return resolved_root
+        return out_path
     except Exception as e:
         print(f"[!] Warning: Automated folder download encountered an issue: {e}")
-        print("[*] Note: If the Google Drive folder has restricted access or requires sign-in:")
-        print("    1. Download the dataset zip directly from Drive in your browser.")
-        print(f"    2. Extract it into: {out_path}")
-        return False
-
-
-def unpack_zip_if_present(zip_path: Path, extract_to: Path) -> bool:
-    """Extract archive if present."""
-    if not zip_path.exists() or not zipfile.is_zipfile(zip_path):
-        return False
-    print(f"[*] Unpacking archive: {zip_path} -> {extract_to}")
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(extract_to)
-    print("[+] Archive extraction complete.")
-    return True
+        return None
