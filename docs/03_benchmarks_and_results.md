@@ -90,3 +90,18 @@ This empirical proof confirms that **the model backbone is NOT the bottleneck fo
 1. **Activate RPN Soft Matching**: Add `match_low_quality=True`, `min_pos_iou=0.3`, and `pos_iou_thr=0.5` in `rpn_train_cfg`. This will guarantee small ground-truth lesions are matched to anchors and break the $0.000$ ceiling for $\text{AP}_{\text{small}}$.
 2. **Extend Training to 20 Epochs**: Give the TP-MoE experts and gating network sufficient optimization steps to surpass the 0.45 mAP threshold.
 3. **Rebalance CIoU Loss**: Scale `loss_bbox` weight from $10.0$ to $2.5$ to ensure classification and mask boundary gradients receive equal priority.
+
+---
+
+## 3.6 Milestone: IOP-Compass Full Cohort YOLO26 32-Class FDI Benchmark
+
+In addition to defect detection on AlphaDent, the repository now features the complete end-to-end **32-Class FDI Permanent Tooth Identification Benchmark** on the **IOP-Compass** photographic cohort (1,000 patients, 5,000 multi-view images):
+- **Architecture**: YOLO26 Medium (`yolo26m.pt`) with STAL (Small-Target-Aware Label Assignment) and native NMS-free head
+- **Validation Scale**: 1,000 images, 17,629 ground truth teeth (patient-disjoint split)
+- **mAP@50**: **`0.935` (93.5%)**
+- **mAP@50-95**: **`0.884` (88.4%)**
+- **Recall**: **`0.895` (89.5%)** | **Precision**: **`0.896` (89.6%)**
+- **Central Incisors (11 & 21)**: **`0.990 mAP@50`**
+
+👉 For the full 32-tooth breakdown table, loss curves, and clinical analysis, see **[08. IOP-Compass YOLO26 32-Class FDI Benchmark](08_iop_compass_yolo26_fdi_benchmark.md)**.
+

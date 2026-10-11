@@ -17,6 +17,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[5. Hugging Face & Interactive UI](05_huggingface_and_inference_ui.md)** | Automated model hub synchronization hook, dynamic single-image inference engine, and interactive Jupyter upload widget. |
 | **[6. Reproduction Guide](06_reproduction_guide.md)** | Complete copy-paste commands to reproduce dataset conversion, multi-GPU training, and predictions. |
 | **[7. TP-MoE & ConvSwiGLU Architecture](07_tp_moe_architecture_enhancement.md)** | Architectural upgrade transplanted from UETrack: Token-Pooling MoE, ConvSwiGLU neck, and micro-anchors. |
+| **[8. IOP-Compass YOLO26 32-Class FDI Benchmark](08_iop_compass_yolo26_fdi_benchmark.md)** | Full run benchmark: 93.5% mAP@50 and 89.5% Recall across all 32 individual permanent FDI tooth classes on 5,000 multi-view images. |
 
 ---
 
