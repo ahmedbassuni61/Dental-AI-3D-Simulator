@@ -82,6 +82,29 @@ class HuggingFaceSync:
     def best_map50(self, val: float):
         self.overall_best_map50 = float(val)
 
+    def __getstate__(self):
+        """Prepares state for pickling (PyTorch DDP multiprocessing safety)."""
+        state = self.__dict__.copy()
+        # Exclude unpicklable threading locks, events, threads, and network clients
+        state["_lock"] = None
+        state["_stop_event"] = None
+        state["_watcher_thread"] = None
+        state["api"] = None
+        return state
+
+    def __setstate__(self, state):
+        """Restores state after unpickling across DDP child processes."""
+        self.__dict__.update(state)
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._watcher_thread = None
+        if self.token:
+            try:
+                from huggingface_hub import HfApi
+                self.api = HfApi(token=self.token)
+            except Exception:
+                self.api = None
+
     def _resolve_token(self) -> Optional[str]:
         # 1. Try Kaggle UserSecretsClient
         try:
@@ -245,8 +268,21 @@ class HuggingFaceSync:
 
     def check_and_upload(self) -> bool:
         """Inspects results.csv and weights/best.pt; uploads if mAP50 improved."""
-        if not self.api or not self.repo_id:
+        if not self.api:
+            if self.token:
+                try:
+                    from huggingface_hub import HfApi
+                    self.api = HfApi(token=self.token)
+                except Exception:
+                    return False
+            else:
+                return False
+
+        if not self.repo_id:
             return False
+
+        if self._lock is None:
+            self._lock = threading.Lock()
 
         with self._lock:
             active_dir = self._get_active_run_dir()
