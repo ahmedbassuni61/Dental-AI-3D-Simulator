@@ -539,6 +539,41 @@ results[0].show()
         if self._watcher_thread and self._watcher_thread.is_alive():
             self._watcher_thread.join(timeout=3.0)
 
-    def on_fit_epoch_end(self, trainer):
+    def attach(self, model) -> HuggingFaceSync:
+        """Registers epoch-end callbacks directly onto an Ultralytics YOLO model.
+
+        This eliminates background polling timers and uploads immediately when an epoch finishes.
+        """
+        if hasattr(model, "add_callback"):
+            model.add_callback("on_fit_epoch_end", self.on_fit_epoch_end)
+            model.add_callback("on_train_end", self.on_train_end)
+            print("[HF] Registered 'on_fit_epoch_end' and 'on_train_end' callbacks to YOLO model.")
+        else:
+            print("[HF Warning] Provided model object does not support add_callback.")
+        return self
+
+    def on_fit_epoch_end(self, trainer=None):
         """Called directly by Ultralytics trainer at the end of each validation epoch."""
+        if trainer is not None:
+            # Multi-GPU safety: only Rank 0 uploads
+            rank = getattr(trainer, "rank", -1)
+            if rank not in (-1, 0):
+                return
+            if hasattr(trainer, "save_dir") and trainer.save_dir:
+                self.run_dir = Path(trainer.save_dir)
+                if self.save_to_run_folder and not self.run_name:
+                    self.run_name = self.run_dir.name
+                    self.run_folder = f"{self.runs_prefix}/{self.run_name}".strip("/")
+
+        self.check_and_upload()
+
+    def on_train_end(self, trainer=None):
+        """Called directly by Ultralytics trainer when full training concludes."""
+        if trainer is not None:
+            rank = getattr(trainer, "rank", -1)
+            if rank not in (-1, 0):
+                return
+            if hasattr(trainer, "save_dir") and trainer.save_dir:
+                self.run_dir = Path(trainer.save_dir)
+
         self.check_and_upload()

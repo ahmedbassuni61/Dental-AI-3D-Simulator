@@ -74,6 +74,45 @@ class TestHuggingFaceSyncHierarchy(unittest.TestCase):
         self.assertIn("best.pt", uploaded_paths)
         self.assertIn("README.md", uploaded_paths)
 
+    @patch("dinodental.utils.hf_hub.HuggingFaceSync._init_repo")
+    @patch("dinodental.utils.hf_hub.HuggingFaceSync._resolve_token", return_value="dummy_token")
+    def test_attach_and_epoch_callback(self, mock_tok, mock_init):
+        sync = HuggingFaceSync(
+            run_dir=self.run_dir,
+            run_name="run_callback_test",
+            repo_id="test/repo",
+            update_overall_best=True,
+            overall_best_map50=0.9350,
+        )
+        sync.api = MagicMock()
+
+        # Mock YOLO model with add_callback
+        mock_model = MagicMock()
+        registered_callbacks = {}
+
+        def mock_add_callback(name, cb):
+            registered_callbacks[name] = cb
+
+        mock_model.add_callback.side_effect = mock_add_callback
+
+        sync.attach(mock_model)
+        self.assertIn("on_fit_epoch_end", registered_callbacks)
+        self.assertIn("on_train_end", registered_callbacks)
+
+        # Mock trainer finishing an epoch with improved score
+        df = pd.DataFrame([{"epoch": 3, "metrics/mAP50(B)": 0.82, "metrics/mAP50-95(B)": 0.65}])
+        df.to_csv(self.run_dir / "results.csv", index=False)
+
+        mock_trainer = MagicMock()
+        mock_trainer.rank = 0
+        mock_trainer.save_dir = str(self.run_dir)
+
+        # Trigger callback directly (as Ultralytics does at epoch end)
+        registered_callbacks["on_fit_epoch_end"](mock_trainer)
+
+        uploaded_paths = [call.kwargs.get("path_in_repo") for call in sync.api.upload_file.call_args_list]
+        self.assertIn("runs/run_callback_test/best.pt", uploaded_paths)
+
 
 if __name__ == "__main__":
     unittest.main()
