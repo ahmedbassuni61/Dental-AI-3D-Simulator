@@ -34,6 +34,7 @@ class HuggingFaceSync:
         update_overall_best: bool = True,
         overall_best_map50: Optional[float] = None,
         branch: str = "main",
+        **kwargs,
     ):
         self.run_dir = Path(run_dir)
         self.run_name = run_name or self.run_dir.name
