@@ -1,40 +1,85 @@
-"""Hugging Face automatic model synchronization for DinoDental."""
+"""Hugging Face automatic model synchronization and experiment registry for DinoDental."""
 
 from __future__ import annotations
 
+import io
 import os
-import time
+import tempfile
 import threading
+import time
+import urllib.request
 from pathlib import Path
 from typing import Optional
 
 
 class HuggingFaceSync:
-    """Monitors training progress and pushes best checkpoint to Hugging Face Hub when mAP50 improves."""
+    """Monitors training progress and pushes checkpoints to Hugging Face Hub.
+
+    Distinguishes between:
+    1. Specific Run Best: Saved in `runs/<run_name>/best.pt` whenever this run improves.
+    2. Overall Best: Saved at root `best.pt` ONLY when this run exceeds the all-time
+       record across all runs (e.g. beating 0.9356 mAP50).
+    """
 
     def __init__(
         self,
         run_dir: str | Path,
         repo_id: str = "ahmedbassuni61/DinoDental",
+        run_name: Optional[str] = None,
         repo_name: str = "DinoDental",
         secret_key: str = "Hugging_face",
         private: bool = False,
+        save_to_run_folder: bool = True,
+        runs_prefix: str = "runs",
+        update_overall_best: bool = True,
+        overall_best_map50: Optional[float] = None,
+        branch: str = "main",
     ):
         self.run_dir = Path(run_dir)
-        self.secret_key = secret_key
+        self.run_name = run_name or self.run_dir.name
         self.repo_name = repo_name
+        self.secret_key = secret_key
         self.private = private
+        self.save_to_run_folder = save_to_run_folder
+        self.runs_prefix = runs_prefix.strip("/")
+        self.update_overall_best = update_overall_best
+        self.branch = branch
+
+        # Run-specific folder in repository (e.g., 'runs/yolo26m_teeth_fdi_full_cohort-2')
+        if save_to_run_folder:
+            self.run_folder = f"{self.runs_prefix}/{self.run_name}".strip("/")
+        else:
+            self.run_folder = ""
+
         self.token = self._resolve_token()
         self.api = None
         self.repo_id = repo_id
-        self.best_map50 = -1.0
+
+        # Track best score for this specific run (starts at -1.0 so run best is always tracked)
+        self.run_best_map50 = -1.0
         self.last_uploaded_epoch = -1
+
+        # Track overall champion score across all runs
+        if overall_best_map50 is not None:
+            self.overall_best_map50 = float(overall_best_map50)
+        else:
+            self.overall_best_map50 = self._fetch_remote_overall_best()
+
         self._watcher_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
 
         if self.token:
             self._init_repo(repo_id)
+
+    @property
+    def best_map50(self) -> float:
+        """Backward compatibility property returning the overall best mAP50."""
+        return self.overall_best_map50
+
+    @best_map50.setter
+    def best_map50(self, val: float):
+        self.overall_best_map50 = float(val)
 
     def _resolve_token(self) -> Optional[str]:
         # 1. Try Kaggle UserSecretsClient
@@ -68,7 +113,7 @@ class HuggingFaceSync:
                 return val.strip()
 
         print(
-            f"[⚠️ Hugging Face] Could not find secret '{self.secret_key}' in Kaggle secrets or environment.\n"
+            f"[HF Warning] Could not find secret '{self.secret_key}' in Kaggle secrets or environment.\n"
             "   In Kaggle, go to: Add-ons -> Secrets -> Add Secret with Label: 'Hugging_face' and your HF Write Token."
         )
         return None
@@ -90,10 +135,33 @@ class HuggingFaceSync:
                 exist_ok=True,
                 private=self.private,
             )
-            print(f"[✅ Hugging Face Connected] Target repo: https://huggingface.co/{self.repo_id}")
+            print(f"[HF Connected] Target repo: https://huggingface.co/{self.repo_id}")
+            if self.run_folder:
+                print(f"[*] Run experiment destination: {self.run_folder}/")
+            print(f"[*] Overall champion threshold: {self.overall_best_map50:.4f} mAP50")
         except Exception as e:
-            print(f"[⚠️ Hugging Face Init Notice] {e}")
+            print(f"[HF Init Notice] {e}")
             self.api = None
+
+    def _fetch_remote_overall_best(self) -> float:
+        """Attempts to retrieve the current overall best mAP50 from the remote repository's results.csv."""
+        if not self.repo_id:
+            return 0.0
+        try:
+            import pandas as pd
+            url = f"https://huggingface.co/{self.repo_id}/raw/{self.branch}/results.csv"
+            req = urllib.request.Request(url, headers={"User-Agent": "DinoDental-Sync"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                content = resp.read().decode("utf-8")
+                df = pd.read_csv(io.StringIO(content))
+                df.columns = [c.strip() for c in df.columns]
+                map50_candidates = [c for c in df.columns if "mAP50(B)" in c or c == "mAP50" or "metrics/mAP50" in c]
+                if map50_candidates:
+                    val = float(df[map50_candidates[0]].max())
+                    return val
+        except Exception:
+            pass
+        return 0.0
 
     def _get_active_run_dir(self) -> Path:
         """Finds the latest active run directory matching pattern (handles auto-incremented folders like -2, -3)."""
@@ -105,6 +173,74 @@ class HuggingFaceSync:
             matching.sort(key=lambda d: d.stat().st_mtime, reverse=True)
             return matching[0]
         return self.run_dir
+
+    def create_tag(self, tag: str, message: Optional[str] = None) -> bool:
+        """Freezes the current repository state into a persistent Git tag."""
+        if not self.api or not self.repo_id:
+            return False
+        try:
+            self.api.create_tag(
+                repo_id=self.repo_id,
+                tag=tag,
+                tag_message=message or f"Release tag {tag}",
+                repo_type="model",
+            )
+            print(f"[HF Tag Created] https://huggingface.co/{self.repo_id}/tree/{tag}")
+            return True
+        except Exception as e:
+            print(f"[HF Tag Notice] {e}")
+            return False
+
+    def create_branch(self, branch: str) -> bool:
+        """Creates a new branch on the Hugging Face repository."""
+        if not self.api or not self.repo_id:
+            return False
+        try:
+            self.api.create_branch(
+                repo_id=self.repo_id,
+                branch=branch,
+                repo_type="model",
+            )
+            print(f"[HF Branch Created] https://huggingface.co/{self.repo_id}/tree/{branch}")
+            return True
+        except Exception as e:
+            print(f"[HF Branch Notice] {e}")
+            return False
+
+    def archive_current_root_to_run(self, run_name: Optional[str] = None) -> bool:
+        """Copies the existing root best.pt and results.csv into runs/<run_name>/ on Hugging Face."""
+        if not self.api or not self.repo_id:
+            return False
+        dest_run = run_name or self.run_name
+        dest_dir = f"{self.runs_prefix}/{dest_run}".strip("/")
+        try:
+            from huggingface_hub import hf_hub_download
+            cached_best = hf_hub_download(repo_id=self.repo_id, filename="best.pt", revision=self.branch)
+            self.api.upload_file(
+                path_or_fileobj=cached_best,
+                path_in_repo=f"{dest_dir}/best.pt",
+                repo_id=self.repo_id,
+                repo_type="model",
+                revision=self.branch,
+                commit_message=f"Archive current champion to {dest_dir}/best.pt",
+            )
+            try:
+                cached_csv = hf_hub_download(repo_id=self.repo_id, filename="results.csv", revision=self.branch)
+                self.api.upload_file(
+                    path_or_fileobj=cached_csv,
+                    path_in_repo=f"{dest_dir}/results.csv",
+                    repo_id=self.repo_id,
+                    repo_type="model",
+                    revision=self.branch,
+                    commit_message=f"Archive current results.csv to {dest_dir}/results.csv",
+                )
+            except Exception:
+                pass
+            print(f"[HF Archived Champion] Archived root best.pt into https://huggingface.co/{self.repo_id}/tree/{self.branch}/{dest_dir}")
+            return True
+        except Exception as e:
+            print(f"[HF Archive Notice] {e}")
+            return False
 
     def check_and_upload(self) -> bool:
         """Inspects results.csv and weights/best.pt; uploads if mAP50 improved."""
@@ -138,62 +274,175 @@ class HuggingFaceSync:
                 map50_col = map50_candidates[0]
                 current_map50 = float(df.iloc[-1][map50_col])
 
-                if current_map50 > self.best_map50 and latest_epoch != self.last_uploaded_epoch:
-                    prev_best = self.best_map50
-                    self.best_map50 = current_map50
+                if current_map50 > self.run_best_map50 and latest_epoch != self.last_uploaded_epoch:
+                    prev_run_best = self.run_best_map50
+                    self.run_best_map50 = current_map50
                     self.last_uploaded_epoch = latest_epoch
 
-                    print(
-                        f"\n[🚀 Hugging Face Push] Epoch {latest_epoch}: New best mAP50 = {current_map50:.4f} "
-                        f"(previous: {max(prev_best, 0.0):.4f}). Uploading best.pt..."
-                    )
-
-                    # Give filesystem a moment to flush checkpoint
                     time.sleep(1.0)
-
-                    # Upload best.pt
-                    self.api.upload_file(
-                        path_or_fileobj=str(best_weight),
-                        path_in_repo="best.pt",
-                        repo_id=self.repo_id,
-                        repo_type="model",
-                        commit_message=f"Epoch {latest_epoch}: New best mAP50 = {current_map50:.4f}",
-                    )
-
-                    # Upload results.csv
-                    self.api.upload_file(
-                        path_or_fileobj=str(csv_path),
-                        path_in_repo="results.csv",
-                        repo_id=self.repo_id,
-                        repo_type="model",
-                        commit_message=f"Epoch {latest_epoch}: Update results.csv",
-                    )
-
-                    # Upload results.png if it exists
                     results_png = active_dir / "results.png"
-                    if results_png.exists():
-                        try:
-                            self.api.upload_file(
-                                path_or_fileobj=str(results_png),
-                                path_in_repo="results.png",
-                                repo_id=self.repo_id,
-                                repo_type="model",
-                                commit_message=f"Epoch {latest_epoch}: Update results.png",
-                            )
-                        except Exception:
-                            pass
 
-                    # Create and upload model card README
-                    self._upload_readme(df.iloc[-1], latest_epoch, current_map50)
-                    print(f"[✅ Hugging Face Push Success] Successfully pushed: https://huggingface.co/{self.repo_id}")
+                    # -------------------------------------------------------------
+                    # 1. SPECIFIC RUN BEST: Upload to runs/<run_name>/
+                    # -------------------------------------------------------------
+                    if self.run_folder:
+                        dest_weight = f"{self.run_folder}/best.pt"
+                        dest_csv = f"{self.run_folder}/results.csv"
+                        dest_png = f"{self.run_folder}/results.png"
+                        run_commit = f"[{self.run_name}] Epoch {latest_epoch}: Run best mAP50 = {current_map50:.4f}"
+
+                        print(
+                            f"\n[HF Run Best Update] Epoch {latest_epoch}: Run best mAP50 = {current_map50:.4f} "
+                            f"(previous: {max(prev_run_best, 0.0):.4f}). Uploading to '{self.run_folder}/'..."
+                        )
+
+                        self.api.upload_file(
+                            path_or_fileobj=str(best_weight),
+                            path_in_repo=dest_weight,
+                            repo_id=self.repo_id,
+                            repo_type="model",
+                            revision=self.branch,
+                            commit_message=run_commit,
+                        )
+                        self.api.upload_file(
+                            path_or_fileobj=str(csv_path),
+                            path_in_repo=dest_csv,
+                            repo_id=self.repo_id,
+                            repo_type="model",
+                            revision=self.branch,
+                            commit_message=f"[{self.run_name}] Epoch {latest_epoch}: Update results.csv",
+                        )
+                        if results_png.exists():
+                            try:
+                                self.api.upload_file(
+                                    path_or_fileobj=str(results_png),
+                                    path_in_repo=dest_png,
+                                    repo_id=self.repo_id,
+                                    repo_type="model",
+                                    revision=self.branch,
+                                    commit_message=f"[{self.run_name}] Epoch {latest_epoch}: Update results.png",
+                                )
+                            except Exception:
+                                pass
+
+                        self._upload_run_readme(df.iloc[-1], latest_epoch, current_map50)
+                        print(f"[HF Run Best Saved] https://huggingface.co/{self.repo_id}/tree/{self.branch}/{self.run_folder}")
+
+                    # -------------------------------------------------------------
+                    # 2. OVERALL BEST: Upload to root best.pt ONLY if SOTA record is beaten
+                    # -------------------------------------------------------------
+                    if self.update_overall_best and current_map50 > self.overall_best_map50:
+                        prev_overall = self.overall_best_map50
+                        self.overall_best_map50 = current_map50
+                        champion_commit = (
+                            f"[HF New Overall SOTA] Run '{self.run_name}' Epoch {latest_epoch}: "
+                            f"mAP50 = {current_map50:.4f} (Beat previous best {prev_overall:.4f})"
+                        )
+
+                        print(
+                            f"\n[HF NEW OVERALL SOTA RECORD!] Epoch {latest_epoch}: mAP50 = {current_map50:.4f} "
+                            f"beat previous overall champion ({prev_overall:.4f})! Updating root best.pt & README..."
+                        )
+
+                        self.api.upload_file(
+                            path_or_fileobj=str(best_weight),
+                            path_in_repo="best.pt",
+                            repo_id=self.repo_id,
+                            repo_type="model",
+                            revision=self.branch,
+                            commit_message=champion_commit,
+                        )
+                        self.api.upload_file(
+                            path_or_fileobj=str(csv_path),
+                            path_in_repo="results.csv",
+                            repo_id=self.repo_id,
+                            repo_type="model",
+                            revision=self.branch,
+                            commit_message=champion_commit,
+                        )
+                        if results_png.exists():
+                            try:
+                                self.api.upload_file(
+                                    path_or_fileobj=str(results_png),
+                                    path_in_repo="results.png",
+                                    repo_id=self.repo_id,
+                                    repo_type="model",
+                                    revision=self.branch,
+                                    commit_message=champion_commit,
+                                )
+                            except Exception:
+                                pass
+
+                        self._upload_overall_readme(df.iloc[-1], latest_epoch, current_map50)
+                        print(f"[HF Overall SOTA Champion Pushed] https://huggingface.co/{self.repo_id}")
+                    elif self.update_overall_best:
+                        print(
+                            f"[HF Root Champion Protected] Root 'best.pt' remains protected at overall best "
+                            f"{self.overall_best_map50:.4f} mAP50."
+                        )
+
                     return True
 
             except Exception as e:
-                print(f"[⚠️ HF Sync Error] {e}")
+                print(f"[HF Sync Error] {e}")
 
         return False
 
-    def _upload_readme(self, row, epoch: int, map50: float):
+    def _upload_run_readme(self, row, epoch: int, map50: float):
+        """Uploads a run-specific markdown overview to runs/<run_name>/README.md."""
+        try:
+            map50_95_candidates = [c for c in row.index if "mAP50-95" in c]
+            map50_95 = float(row[map50_95_candidates[0]]) if map50_95_candidates else 0.0
+
+            p_candidates = [c for c in row.index if "precision" in c.lower()]
+            p_val = float(row[p_candidates[0]]) if p_candidates else 0.0
+
+            r_candidates = [c for c in row.index if "recall" in c.lower()]
+            r_val = float(row[r_candidates[0]]) if r_candidates else 0.0
+
+            content = f"""# Experiment Run: `{self.run_name}`
+
+- **Run Best mAP@50**: **{map50:.4f}** (Epoch {epoch})
+- **mAP@50-95**: {map50_95:.4f}
+- **Precision**: {p_val:.4f}
+- **Recall**: {r_val:.4f}
+
+### Load This Run's Checkpoint
+
+```python
+from ultralytics import YOLO
+import huggingface_hub
+
+# Download run-specific checkpoint
+checkpoint_path = huggingface_hub.hf_hub_download(
+    repo_id="{self.repo_id}",
+    filename="{self.run_folder}/best.pt",
+    revision="{self.branch}",
+)
+model = YOLO(checkpoint_path)
+```
+"""
+            with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".md", delete=False) as f:
+                f.write(content)
+                temp_path = f.name
+
+            self.api.upload_file(
+                path_or_fileobj=temp_path,
+                path_in_repo=f"{self.run_folder}/README.md",
+                repo_id=self.repo_id,
+                repo_type="model",
+                revision=self.branch,
+                commit_message=f"[{self.run_name}] Update run card (Epoch {epoch}, mAP50 {map50:.4f})",
+            )
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+        except Exception:
+            pass
+
+    def _upload_overall_readme(self, row, epoch: int, map50: float):
+        """Uploads the repository root README.md for the overall champion model."""
         try:
             map50_95_candidates = [c for c in row.index if "mAP50-95" in c]
             map50_95 = float(row[map50_95_candidates[0]]) if map50_95_candidates else 0.0
@@ -220,9 +469,9 @@ datasets:
 
 # DinoDental YOLO26 32-Class FDI Tooth Detector
 
-End-to-end 32-class FDI tooth detector trained on the **IOP-Compass** clinical photographic dataset (700 patients, 3,500 photos).
+End-to-end 32-class FDI tooth detector trained on the **IOP-Compass** clinical photographic dataset (1,000 patients, 17,629 annotated teeth).
 
-## Best Checkpoint Metrics (Epoch {epoch})
+## Current Overall Champion: `{self.run_name}` (Epoch {epoch})
 
 | Metric | Score |
 | :--- | :--- |
@@ -231,12 +480,17 @@ End-to-end 32-class FDI tooth detector trained on the **IOP-Compass** clinical p
 | **Precision** | **{p_val:.4f}** |
 | **Recall** | **{r_val:.4f}** |
 
+## Model Registry Structure
+
+- **Overall Best Checkpoint**: `best.pt` (at repository root)
+- **Run-Specific Experiments**: Saved under `{self.runs_prefix}/<run_name>/best.pt`
+
 ## Usage
 
 ```python
 from ultralytics import YOLO
 
-# Load weights directly from this Hugging Face repository
+# 1. Load the Overall Champion checkpoint
 model = YOLO('best.pt')
 
 # Run inference on intraoral photographic views
@@ -244,7 +498,6 @@ results = model('path_to_dental_view.png', conf=0.25)
 results[0].show()
 ```
 """
-            import tempfile
             with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".md", delete=False) as f:
                 f.write(readme_content)
                 temp_path = f.name
@@ -254,7 +507,8 @@ results[0].show()
                 path_in_repo="README.md",
                 repo_id=self.repo_id,
                 repo_type="model",
-                commit_message=f"Update model card (Epoch {epoch}, mAP50 {map50:.4f})",
+                revision=self.branch,
+                commit_message=f"Update overall champion card: '{self.run_name}' (Epoch {epoch}, mAP50 {map50:.4f})",
             )
             try:
                 os.unlink(temp_path)
