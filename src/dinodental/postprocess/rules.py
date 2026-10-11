@@ -104,6 +104,41 @@ def resolve_duplicate_fdis(
     return clean_masks, clean_fdis, clean_scores
 
 
+def resolve_spatial_overlap(
+    masks: list[np.ndarray],
+    fdis: list[int | None],
+    scores: list[float],
+    iou_threshold: float = 0.45,
+) -> tuple[list[np.ndarray], list[int | None], list[float]]:
+    """Suppresses duplicate predictions competing for the same physical tooth region."""
+    if not masks or len(masks) <= 1:
+        return masks, fdis, scores
+
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+    keep: list[int] = []
+
+    for idx in order:
+        m = masks[idx]
+        m_area = int(m.sum())
+        if m_area == 0:
+            continue
+
+        suppress = False
+        for k in keep:
+            inter = int((m & masks[k]).sum())
+            union = int((m | masks[k]).sum())
+            iou = inter / union if union > 0 else 0.0
+            if iou > iou_threshold:
+                suppress = True
+                break
+
+        if not suppress:
+            keep.append(idx)
+
+    keep.sort()
+    return [masks[i] for i in keep], [fdis[i] for i in keep], [scores[i] for i in keep]
+
+
 def postprocess_instances(
     masks: list[np.ndarray],
     fdis: list[int | None],
@@ -128,15 +163,21 @@ def postprocess_instances(
     cleaned_fdis = [fdis[i] for i in valid_idx]
     cleaned_scores = [scores[i] for i in valid_idx]
 
-    # 2. Resolve duplicates
+    # 2. Resolve duplicate FDI labels (same tooth number predicted multiple times)
     clean_masks, clean_fdis, clean_scores = resolve_duplicate_fdis(
         cleaned_masks, cleaned_fdis, cleaned_scores
     )
 
-    # 3. Build composite FDI raster
+    # 3. Resolve physical spatial overlaps (two different tooth numbers competing for the same physical tooth)
+    clean_masks, clean_fdis, clean_scores = resolve_spatial_overlap(
+        clean_masks, clean_fdis, clean_scores, iou_threshold=0.45
+    )
+
+    # 4. Build composite FDI raster
     raster = np.zeros((h, w), dtype=np.uint8)
     for m, fdi in zip(clean_masks, clean_fdis):
         if fdi is not None and m.any():
             raster[m] = int(fdi)
 
     return clean_masks, clean_fdis, clean_scores, raster
+
