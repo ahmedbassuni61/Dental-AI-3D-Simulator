@@ -1,5 +1,4 @@
 import json
-import sys
 from pathlib import Path
 
 cells = []
@@ -20,124 +19,75 @@ def add_code(text):
         'source': [line + '\n' for line in text.strip().split('\n')]
     })
 
-# 0. Header
-add_md('''# 🦷 DinoDental: 4-View YOLO26n + Light HQ-SAM FDI Benchmark (SegmentAnyTooth Style)
+# Cell 0
+add_md('''# DinoDental: 4-View YOLO26n + Light HQ-SAM FDI Benchmark on Kaggle
+### SegmentAnyTooth-Aligned Architecture: 4 Independent View Detectors & 16-Class Subsets
 
-This notebook runs **distributed training across 2x T4 GPUs on Kaggle** aligned with the SegmentAnyTooth architecture:
-- **Model**: **YOLO26 Nano (`yolo26n`)** with native end-to-end NMS-free head + Small-Target-Aware Label Assignment (STAL).
-- **4 View Models**: Independent detectors for `Front` (16 classes), `Upper` (16 classes), `Lower` (16 classes), and `Right` (16 classes, left lateral mirrored).
-- **Light HQ-SAM (`vit_tiny`)**: High-quality promptable instance segmentation using ViT-Tiny.
-- **80/10/10 Split**: 800 Train / 100 Val / 100 Test patient-disjoint partitions across 1,000 IOP-Compass patients.
-- **Augmentation Safety**: Strict `fliplr=0.0` and `flipud=0.0` to preserve anatomical FDI quadrant spatial orientations.
-- **Isolated HF Sync**: Weights sync to `ahmedbassuni61/DinoDental` under `yolo26n_views/`, strictly preserving root `best.pt`.
+This notebook implements the complete **4-View YOLO26 Nano (`yolo26n`)** pipeline on **2x Tesla T4 GPUs**:
+1. **View-Specific Models**: Independent detectors for `Front` (16 classes), `Upper` (16 classes), `Lower` (16 classes), and `Right` (16 classes, left-mirrored).
+2. **Light HQ-SAM (`vit_tiny`)**: High-fidelity promptable segmentation using ViT-Tiny.
+3. **80/10/10 Split**: 800 Train / 100 Val / 100 Test patient-disjoint split across 1,000 IOP-Compass patients.
+4. **Hugging Face Isolated Sync**: Checkpoints sync to `ahmedbassuni61/DinoDental` under the separate subfolder `yolo26n_views/`, strictly preserving the root `best.pt`.
+5. **Interactive & Comparative Viewers**: Live widget prediction + 3-panel side-by-side comparison (Raw | Ground Truth | Predictions).
 ''')
 
-# 1. Hardware Check
-add_md('''## 1. Verify 2x T4 GPU Hardware
-Ensure Kaggle accelerator is set to **GPU T4 x2**.
-''')
+# Cell 1 & 2
+add_md('## 1. Verify 2x T4 GPU Hardware')
 add_code('''import torch
 print('CUDA available:', torch.cuda.is_available())
-n_gpus = torch.cuda.device_count()
-print('Device count:', n_gpus)
-for i in range(n_gpus):
+print('Device count:', torch.cuda.device_count())
+for i in range(torch.cuda.device_count()):
     print(f'  GPU {i}: {torch.cuda.get_device_name(i)}')
-assert n_gpus >= 2, 'Please enable GPU T4 x2 under Kaggle Notebook Settings -> Accelerator!'
+!nvidia-smi
 ''')
 
-# 2. Clone Repository
-add_md('''## 2. Clone DinoDental Repository
-Clone the DinoDental codebase (`feat/iop-compass-yolo11-sam` branch) and enter the repository directory.
-''')
-add_code('''import os
-import shutil
-import sys
+# Cell 3 & 4
+add_md('## 2. Clone DinoDental Repository')
+add_code('''import os, shutil, sys
 from pathlib import Path
 
-REPO_DIR = Path('/kaggle/working/DinoDental')
+# Clone DinoDental repository
+if not os.path.exists('/kaggle/working/DinoDental'):
+    !git clone -b feat/iop-compass-yolo11-sam https://github.com/ahmedbassuni61/DinoDental.git /kaggle/working/DinoDental
 
-# 1. Clean up any broken previous clone
-if REPO_DIR.exists():
-    print('[*] Removing existing DinoDental directory to ensure clean clone...')
-    shutil.rmtree(REPO_DIR, ignore_errors=True)
-
-# 2. Clone fresh branch
-!git clone -b feat/iop-compass-yolo11-sam https://github.com/ahmedbassuni61/DinoDental.git {REPO_DIR}
-
-%cd {REPO_DIR}
-print('✅ Current working directory:', os.getcwd())
+os.chdir('/kaggle/working/DinoDental')
+if '/kaggle/working/DinoDental/src' not in sys.path:
+    sys.path.insert(0, '/kaggle/working/DinoDental/src')
+print("Working directory:", os.getcwd())
 ''')
 
-# 3. Environment Setup
-add_md('''## 3. Environment Setup & Dependencies
-Install Ultralytics, Hugging Face Hub, and Light HQ-SAM dependencies into Kaggle default environment.
-''')
-add_code('''# Install core dependencies
-!pip install -q ultralytics gdown scipy pyyaml huggingface_hub segment-anything-hq
-
-# Install DinoDental package in editable mode
-!pip install -q -e /kaggle/working/DinoDental
-
-# Export PYTHONPATH for any child shell processes
-import os
-os.environ['PYTHONPATH'] = f"/kaggle/working/DinoDental/src:/kaggle/working/DinoDental:{os.environ.get('PYTHONPATH', '')}"
-
-print('✅ Environment ready with Ultralytics YOLO26, Light HQ-SAM, and DinoDental!')
+# Cell 5 & 6
+add_md('## 3. Zero-Headache Environment Setup')
+add_code('''# Install Ultralytics, Hugging Face Hub, and Light HQ-SAM
+!pip install -q ultralytics huggingface_hub segment-anything-hq
+!pip install -q pycocotools scipy pandas ipywidgets
 ''')
 
-# 4. Dataset Acquisition
-add_md('''## 4. Dataset Acquisition (Google Drive or Kaggle Input)
-Detect attached IOP-Compass dataset in `/kaggle/input` or download it.
-''')
+# Cell 7 & 8
+add_md('## 4. Dataset Acquisition (Google Drive or Kaggle Input)')
 add_code('''from pathlib import Path
 
-# Path to attached Kaggle Dataset
-KAGGLE_PATH_1 = Path('/kaggle/input/datasets/ahmedbassuni/iop-compass-teeth-dataset/IOP-Compass')
-KAGGLE_PATH_2 = Path('/kaggle/input/iop-compass-teeth-dataset/IOP-Compass')
+# Path to attached Kaggle Dataset or local working directory
+RAW_DATA_DIR = Path('/kaggle/input/iop-compass/IOP-Compass')
+if not RAW_DATA_DIR.exists():
+    RAW_DATA_DIR = Path('/kaggle/input/iop-compass')
+if not RAW_DATA_DIR.exists():
+    RAW_DATA_DIR = Path('/kaggle/working/IOP-Compass')
+    if not RAW_DATA_DIR.exists():
+        print("[*] Downloading dataset via gdown...")
+        !pip install -q gdown
+        # Download IOP-Compass ZIP (replace with your Drive ID or Kaggle dataset)
+        # !gdown --id YOUR_DRIVE_ID -O /kaggle/working/iop_compass.zip
+        # !unzip -q /kaggle/working/iop_compass.zip -d /kaggle/working/IOP-Compass
 
-if KAGGLE_PATH_1.exists():
-    RAW_DATA_DIR = KAGGLE_PATH_1
-elif KAGGLE_PATH_2.exists():
-    RAW_DATA_DIR = KAGGLE_PATH_2
-else:
-    # Auto-detect any Patient_* folder in /kaggle/input or /kaggle/working
-    found_kaggle = sorted(list(Path('/kaggle/input').rglob('Patient_*')))
-    found_working = sorted(list(Path('/kaggle/working').rglob('Patient_*')))
-    if found_kaggle:
-        RAW_DATA_DIR = found_kaggle[0].parent
-    elif found_working:
-        RAW_DATA_DIR = found_working[0].parent
-    else:
-        raise FileNotFoundError('No Patient_* folders found! Please ensure your dataset is attached via + Add Input.')
-
-print(f'✅ Found dataset attached at: {RAW_DATA_DIR}')
-
-# List and count all patient folders
-patient_dirs = sorted(
-    [p for p in RAW_DATA_DIR.glob('Patient_*') if p.is_dir()],
-    key=lambda x: int(x.name.split('_')[-1]) if x.name.split('_')[-1].isdigit() else str(x.name)
-)
-print(f'Total patient folders available: {len(patient_dirs)}')
-if patient_dirs:
-    print(f'Sample: {patient_dirs[0].name} to {patient_dirs[-1].name}')
+print("Raw data directory:", RAW_DATA_DIR)
 ''')
 
-# 5. Prepare 80/10/10 Splits into 4 View Subsets
-add_md('''## 5. Prepare 80/10/10 Patient-Disjoint Splits & 4 View-Specific Subsets
+# Cell 9 & 10
+add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits & 4 View-Specific Subsets
 Exports 4 independent datasets into `data/yolo_views/{front, upper, lower, right}` with 16 classes each.
 ''')
 add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
-
-# Ensure working directory is DinoDental
-%cd /kaggle/working/DinoDental
-
-# Clean up previous copies to instantly free disk space
-!rm -rf /kaggle/working/data/yolo_views
-!rm -rf /kaggle/working/work_dirs
-
-# Pull latest code and prepare view datasets
-!git pull origin feat/iop-compass-yolo11-sam
-!pip install -q -e .
 
 !python scripts/prepare_dataset.py \\
     --raw-dir "{RAW_DATA_DIR}" \\
@@ -148,123 +98,129 @@ add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
     --n-val 100 \\
     --n-test 100 \\
     --seed 42
-
-print('✅ 4-View YOLO datasets successfully exported!')
 ''')
 
-# 6. Train 4 View-Specific YOLO26n Detectors
-add_md('''## 6. Distributed 2-GPU Training: 4 View-Specific YOLO26n Detectors
-Trains Front, Upper, Lower, and Right models on Dual T4 GPUs using native DDP (`device=[0, 1]`).
-- **`fliplr=0.0` & `flipud=0.0`**: Strictly disabled to preserve anatomical tooth quadrant positions.
-- **`patience=5`**: Early stopping enabled.
-- **Isolated HF Sync**: Checkpoints automatically upload to `ahmedbassuni61/DinoDental` under `yolo26n_views/`.
+# Cell 11 & 12
+add_md('''## 6. Distributed 2-GPU YOLO26n Training (DDP) with Isolated Hugging Face Sync
+Trains Front, Upper, Lower, and Right models sequentially on Dual T4 GPUs using native DDP (`device=[0, 1]`).
+Checkpoints are automatically synchronized to Hugging Face under the **`yolo26n_views/`** subfolder, **never overwriting root `best.pt`**.
 ''')
-add_code('''# Train all 4 view-specific YOLO26n models sequentially
-!python scripts/train_view_models.py \\
-    --view all \\
-    --model yolo26n.pt \\
-    --configs-dir configs/yolo_views \\
-    --epochs 100 \\
-    --patience 5 \\
-    --batch 32 \\
-    --imgsz 640 \\
-    --device 0,1 \\
-    --sync-hf \\
-    --repo-id ahmedbassuni61/DinoDental
-''')
+add_code('''import sys
+# Refresh code
+!git -C /kaggle/working/DinoDental pull origin feat/iop-compass-yolo11-sam -q
+for mod in list(sys.modules.keys()):
+    if 'dinodental' in mod:
+        del sys.modules[mod]
 
-# 7. Manual HF Sync Flush
-add_md('''## 7. Hugging Face Checkpoint Sync Flush
-Optionally trigger a manual flush to verify that all 4 view checkpoints are synced under `yolo26n_views/`.
-''')
-add_code('''from dinodental.utils.hf_hub import HuggingFaceSync
+from ultralytics import YOLO
+from dinodental.utils import HuggingFaceSync
 
-PROJECT_DIR = '/kaggle/working/runs/yolo26n_views'
-for view_name in ('front', 'upper', 'lower', 'right'):
-    run_dir = f"{PROJECT_DIR}/{view_name}"
-    if Path(run_dir).exists():
-        sync = HuggingFaceSync(
-            run_dir=run_dir,
-            repo_id='ahmedbassuni61/DinoDental',
-            run_name=f"yolo26n_{view_name}",
-            runs_prefix="yolo26n_views",
-            save_to_run_folder=True,
-            update_overall_best=False,
-            secret_key='Hugging_face',
-        )
-        sync.check_and_upload()
+VIEWS = ["front", "upper", "lower", "right"]
+PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
 
-print("✅ View checkpoints verified and synced to Hugging Face!")
-''')
-
-# 8. Full Pipeline Evaluation with Light HQ-SAM
-add_md('''## 8. Full Pipeline Evaluation: 4-View YOLO26n + Light HQ-SAM ViT-Tiny
-Runs promptable instance segmentation on the test split using Light HQ-SAM and saves visualization overlays.
-''')
-add_code('''from dinodental.models.yolo_detector import YoloToothDetector
-from dinodental.models.sam_segmenter import SamToothSegmenter
-from dinodental.models.tooth_pipeline import ToothFdiPipeline
-
-# 1. Load trained 4-view YOLO26n detector
-view_weights = {
-    'front': '/kaggle/working/runs/yolo26n_views/front/weights/best.pt',
-    'upper': '/kaggle/working/runs/yolo26n_views/upper/weights/best.pt',
-    'lower': '/kaggle/working/runs/yolo26n_views/lower/weights/best.pt',
-    'right': '/kaggle/working/runs/yolo26n_views/right/weights/best.pt',
-}
-
-# Fallback: if running directly from Hugging Face
-if not Path(view_weights['upper']).exists():
-    detector = YoloToothDetector.from_hf_views(
+for view in VIEWS:
+    print(f"\\n{'='*70}\\n[*] Launching Distributed Training: YOLO26n [{view.upper()}]\\n{'='*70}")
+    
+    model = YOLO('yolo26n.pt')
+    dataset_yaml = f"/kaggle/working/data/yolo_views/{view}/data.yaml"
+    RUN_NAME = f"yolo26n_{view}"
+    RUN_DIR = f"{PROJECT_DIR}/{view}"
+    
+    # Configure Hugging Face Sync saving in separate 'yolo26n_views' folder
+    hf_sync = HuggingFaceSync(
+        run_dir=RUN_DIR,
         repo_id='ahmedbassuni61/DinoDental',
-        subfolder='yolo26n_views',
-        device='cuda:0',
-        conf=0.12,
+        secret_key='Hugging_face',
+        runs_prefix='yolo26n_views',  # Isolated subfolder on Hugging Face!
+        save_to_run_folder=True,      # Saves to yolo26n_views/<RUN_NAME>/best.pt
+        update_overall_best=False,    # NEVER overwrite root best.pt!
     )
-else:
-    detector = YoloToothDetector(weights=view_weights, device='cuda:0', conf=0.12)
-
-# 2. Load Light HQ-SAM ViT-Tiny segmenter (or standard SAM sam_b.pt)
-segmenter = SamToothSegmenter(weights='vit_tiny', device='cuda:0', sam_batch_size=10)
-
-# 3. Assemble End-to-End Pipeline
-pipeline = ToothFdiPipeline(detector=detector, segmenter=segmenter)
-print("✅ 4-View YOLO26n + Light HQ-SAM pipeline initialized successfully!")
+    hf_sync.attach(model)
+    
+    results = model.train(
+        data=dataset_yaml,
+        epochs=100,
+        imgsz=640,
+        batch=32,
+        device=[0, 1],
+        workers=4,
+        project=PROJECT_DIR,
+        name=view,
+        save=True,
+        save_period=10,
+        mosaic=0.5,
+        mixup=0.1,
+        degrees=10.0,
+        translate=0.08,
+        scale=0.15,
+        shear=2.0,
+        flipud=0.0,  # Zero vertical flips: preserve upper vs lower arch anatomy
+        fliplr=0.5,  # Horizontal reflection
+        hsv_h=0.015,
+        hsv_s=0.2,
+        hsv_v=0.2,
+    )
+    
+    save_dir = getattr(results, "save_dir", None) or getattr(model.trainer, "save_dir", RUN_DIR)
+    print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
+    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26n_views/{RUN_NAME}")
 ''')
 
-# 9. Visualization Display
-add_md('''## 9. Visual Inspection of Test Predictions
-Displays sample predictions overlaying FDI tooth masks, bounding boxes, and confidence scores.
+# Cell 13 & 14
+add_md('''### Method 2: CLI launch via `scripts/train_view_models.py` (Alternative)
+You can also launch view training directly from the command line:
 ''')
-add_code('''import matplotlib.pyplot as plt
-import cv2
-from pathlib import Path
-
-vis_files = list(Path('/kaggle/working/visualizations').glob('*.jpg'))
-if vis_files:
-    sample_img = cv2.cvtColor(cv2.imread(str(vis_files[0])), cv2.COLOR_BGR2RGB)
-    plt.figure(figsize=(14, 9))
-    plt.imshow(sample_img)
-    plt.title(f"Predicted Tooth Segmentation & FDI: {vis_files[0].name}", fontsize=14, weight='bold')
-    plt.axis('off')
-    plt.show()
-else:
-    print("[*] Run evaluate_pipeline.py to populate /kaggle/working/visualizations")
+add_code('''# !python scripts/train_view_models.py \\
+#     --view all \\
+#     --model yolo26n.pt \\
+#     --configs-dir configs/yolo_views \\
+#     --epochs 100 \\
+#     --batch 32 \\
+#     --device 0,1 \\
+#     --sync-hf \\
+#     --repo-id ahmedbassuni61/DinoDental
 ''')
 
-# 10. Interactive UI Controls
-add_md('''## 10. Interactive Prediction UI (Segment Any Tooth Live)
-Upload any intraoral photograph, adjust confidence threshold, select the arch view, and inspect predictions in real-time.
-''')
+# Cell 15 & 16
+add_md('## 7. Interactive UI: Upload Picture & Test 4-View Pipeline with Light HQ-SAM')
 add_code('''import ipywidgets as widgets
 from IPython.display import display, clear_output
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
+from pathlib import Path
+from huggingface_hub import hf_hub_download
 
+from dinodental.models.yolo_detector import YoloToothDetector
+from dinodental.models.sam_segmenter import SamToothSegmenter
+from dinodental.models.tooth_pipeline import ToothFdiPipeline
 from dinodental.utils.visualization import overlay_tooth_predictions
 
-# UI Controls
+# 1. Load trained 4-View YOLO26n Detectors
+view_weights = {}
+for v in ['front', 'upper', 'lower', 'right']:
+    local_best = Path(f'/kaggle/working/work_dirs/yolo26n_views/{v}/weights/best.pt')
+    if local_best.exists():
+        view_weights[v] = str(local_best)
+
+if len(view_weights) == 4:
+    print("[*] Using locally trained 4-View YOLO26n checkpoints.")
+    detector = YoloToothDetector(weights=view_weights, device=0, conf=0.10)
+else:
+    print("[*] Loading 4-View YOLO26n checkpoints from Hugging Face subfolder ('yolo26n_views')...")
+    detector = YoloToothDetector.from_hf_views(
+        repo_id='ahmedbassuni61/DinoDental',
+        subfolder='yolo26n_views',
+        device=0,
+        conf=0.10,
+    )
+
+# 2. Load Light HQ-SAM ViT-Tiny (with fallback)
+segmenter = SamToothSegmenter(weights='vit_tiny', device=0, sam_batch_size=10)
+pipeline = ToothFdiPipeline(detector=detector, segmenter=segmenter)
+print("4-View YOLO26n + Light HQ-SAM pipeline initialized!")
+
+# 3. Interactive UI Controls
 uploader = widgets.FileUpload(accept='image/*', multiple=False, description='Upload Picture', button_style='primary', icon='upload')
 conf_slider = widgets.FloatSlider(value=0.12, min=0.05, max=0.60, step=0.02, description='Min Conf:')
 view_dropdown = widgets.Dropdown(
@@ -286,17 +242,16 @@ def run_analysis():
         detector.conf = conf_slider.value
         view = view_dropdown.value
 
-        print(f"[*] Running 4-View inference (Confidence Threshold: {detector.conf:.2f}, View: {view})...")
+        print(f"[*] Running 4-View inference (Confidence: {detector.conf:.2f}, View: {view})...")
         pred = pipeline.predict(current_img_bgr, view_label=view, apply_postprocessing=True)
-        print(f"✅ Found {len(pred.instances)} teeth!\\n")
+        print(f"Found {len(pred.instances)} teeth!\\n")
 
-        # Visual overlay
         vis_img = overlay_tooth_predictions(current_img_bgr, pred.instances, alpha=0.5)
         vis_rgb = cv2.cvtColor(vis_img, cv2.COLOR_BGR2RGB)
 
         plt.figure(figsize=(15, 10))
         plt.imshow(vis_rgb)
-        plt.title(f"YOLO26n + Light HQ-SAM: {len(pred.instances)} Teeth Found (Conf >= {detector.conf:.2f}, View: {view})", fontsize=14, weight='bold')
+        plt.title(f"YOLO26n (4-View) + Light HQ-SAM: {len(pred.instances)} Teeth Found (Conf >= {detector.conf:.2f})", fontsize=14, weight='bold')
         plt.axis('off')
         plt.show()
 
@@ -325,17 +280,154 @@ controls = widgets.VBox([
 display(controls)
 ''')
 
-# 11. Downstream Tooth ROI Extraction
-add_md('''## 11. Extract Tooth ROIs for Downstream Dental Fault Detection
-Crop each tooth area and export standardized 224x224 patches for future caries / defect fine-tuning.
+# Cell 17 & 18
+add_md('''## 8. 3-Panel Side-by-Side Visualization (Raw Photo | Ground Truth | Model Predictions)
+Displays 10 random images side-by-side using vibrant Golden-Ratio FDI color palette with large drop-shadow badges.
 ''')
+add_code('''import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+from pathlib import Path
+import random
+import colorsys
+from dinodental.data.converter_yolo import ALL_FDI_LABELS, VIEW_FDI_LABELS, VIEW_CLASS_TO_FDI
+
+# -------------------------------------------------------------------------
+# 1. Configuration & Vibrant FDI Color Palette
+# -------------------------------------------------------------------------
+CONF_THRESHOLD = 0.15
+N_SAMPLES = 10
+RANDOM_SEED = 42
+
+FDI_COLORS = {}
+for i, fdi in enumerate(ALL_FDI_LABELS):
+    hue = (i * 0.618033988749895) % 1.0
+    r, g, b = colorsys.hsv_to_rgb(hue, 0.90, 0.95)
+    FDI_COLORS[fdi] = (int(b * 255), int(g * 255), int(r * 255))
+
+# -------------------------------------------------------------------------
+# 2. Select Images across View Test Sets
+# -------------------------------------------------------------------------
+VIEW_DIRS = [
+    ('lower_occlusal', Path('/kaggle/working/data/yolo_views/lower/images/test'), Path('/kaggle/working/data/yolo_views/lower/labels/test')),
+    ('upper_occlusal', Path('/kaggle/working/data/yolo_views/upper/images/test'), Path('/kaggle/working/data/yolo_views/upper/labels/test')),
+    ('frontal',        Path('/kaggle/working/data/yolo_views/front/images/test'), Path('/kaggle/working/data/yolo_views/front/labels/test')),
+    ('right_buccal',   Path('/kaggle/working/data/yolo_views/right/images/test'), Path('/kaggle/working/data/yolo_views/right/labels/test')),
+]
+
+all_items = []
+for view_name, img_dir, lbl_dir in VIEW_DIRS:
+    if img_dir.exists():
+        for p in img_dir.glob('*.*'):
+            if p.suffix.lower() in ['.jpg', '.jpeg', '.png']:
+                all_items.append((view_name, p, lbl_dir / f"{p.stem}.txt"))
+
+if not all_items:
+    fallback_img = Path('/kaggle/working/data/yolo_unified/images/val')
+    fallback_lbl = Path('/kaggle/working/data/yolo_unified/labels/val')
+    if fallback_img.exists():
+        for p in fallback_img.glob('*.*'):
+            if p.suffix.lower() in ['.jpg', '.jpeg', '.png']:
+                all_items.append(('lower_occlusal', p, fallback_lbl / f"{p.stem}.txt"))
+
+print(f"[*] Found {len(all_items)} candidate images across test sets.")
+if RANDOM_SEED is not None:
+    random.seed(RANDOM_SEED)
+selected_items = random.sample(all_items, min(N_SAMPLES, len(all_items)))
+
+# -------------------------------------------------------------------------
+# 3. Drawing Helpers
+# -------------------------------------------------------------------------
+def draw_large_fdi_badge(img, text, pt, bg_color, text_color=(255, 255, 255), scale=0.85, thick=2):
+    (tw, th), bl = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+    x, y = pt
+    H, W = img.shape[:2]
+    x = max(6, min(x, W - tw - 10))
+    y = max(th + 10, min(y, H - 8))
+    cv2.rectangle(img, (x - 3, y - th - 7), (x + tw + 7, y + 5), (0, 0, 0), -1)
+    cv2.rectangle(img, (x - 1, y - th - 5), (x + tw + 5, y + 3), bg_color, -1)
+    cv2.putText(img, text, (x + 2, y - 1), cv2.FONT_HERSHEY_SIMPLEX, scale, text_color, thick, cv2.LINE_AA)
+
+def load_ground_truth(label_path, img_w, img_h, view_name):
+    if not label_path.exists():
+        return [], []
+    boxes, fdis = [], []
+    v_key = 'lower' if 'lower' in view_name else ('upper' if 'upper' in view_name else ('front' if 'front' in view_name else 'right'))
+    cls_map = VIEW_CLASS_TO_FDI.get(v_key, {})
+    with open(label_path, 'r', encoding='utf-8') as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) >= 5:
+                cls_id = int(float(parts[0]))
+                xc, yc, w, h = map(float, parts[1:5])
+                x1 = int((xc - w / 2) * img_w)
+                y1 = int((yc - h / 2) * img_h)
+                x2 = int((xc + w / 2) * img_w)
+                y2 = int((yc + h / 2) * img_h)
+                boxes.append([x1, y1, x2, y2])
+                fdi = cls_map.get(cls_id, cls_id)
+                fdis.append(fdi)
+    return boxes, fdis
+
+# -------------------------------------------------------------------------
+# 4. Render 3-Panel Side-by-Side Plots
+# -------------------------------------------------------------------------
+for idx, (view_name, img_path, lbl_path) in enumerate(selected_items):
+    img_bgr = cv2.imread(str(img_path))
+    H, W = img_bgr.shape[:2]
+
+    raw_vis = img_bgr.copy()
+    gt_vis = img_bgr.copy()
+    pred_vis = img_bgr.copy()
+
+    # Ground Truth Panel
+    gt_boxes, gt_fdis = load_ground_truth(lbl_path, W, H, view_name)
+    for box, fdi in zip(gt_boxes, gt_fdis):
+        x1, y1, x2, y2 = box
+        color = FDI_COLORS.get(fdi, (0, 255, 0))
+        cv2.rectangle(gt_vis, (x1, y1), (x2, y2), color, 3)
+        draw_large_fdi_badge(gt_vis, f"#{fdi}", (x1, y1), bg_color=color, scale=0.85, thick=2)
+
+    # Model Predictions Panel
+    pred_res = detector.predict(img_bgr, view_label=view_name)
+    for det in pred_res.detections:
+        if det.score < CONF_THRESHOLD or det.fdi is None:
+            continue
+        x1, y1, x2, y2 = [int(v) for v in det.bbox]
+        color = FDI_COLORS.get(det.fdi, (0, 255, 0))
+        cv2.rectangle(pred_vis, (x1, y1), (x2, y2), color, 3)
+        draw_large_fdi_badge(pred_vis, f"#{det.fdi} ({int(det.score * 100)}%)", (x1, y1), bg_color=color, scale=0.85, thick=2)
+
+    raw_rgb = cv2.cvtColor(raw_vis, cv2.COLOR_BGR2RGB)
+    gt_rgb = cv2.cvtColor(gt_vis, cv2.COLOR_BGR2RGB)
+    pred_rgb = cv2.cvtColor(pred_vis, cv2.COLOR_BGR2RGB)
+
+    fig, axes = plt.subplots(1, 3, figsize=(32, 10))
+    axes[0].imshow(raw_rgb)
+    axes[0].set_title("RAW PATIENT PHOTO", fontsize=16, weight="bold", pad=12)
+    axes[0].axis("off")
+
+    axes[1].imshow(gt_rgb)
+    axes[1].set_title(f"GROUND TRUTH ({len(gt_boxes)} Teeth Annotations)", fontsize=16, weight="bold", pad=12, color="navy")
+    axes[1].axis("off")
+
+    n_pred = sum(1 for d in pred_res.detections if d.score >= CONF_THRESHOLD)
+    axes[2].imshow(pred_rgb)
+    axes[2].set_title(f"4-VIEW YOLO26n PREDICTIONS ({n_pred} Teeth @ Conf >= {CONF_THRESHOLD:.2f})", fontsize=16, weight="bold", pad=12, color="darkgreen")
+    axes[2].axis("off")
+
+    plt.suptitle(f"[{idx+1}/{len(selected_items)}] View: {view_name.upper()} | Patient: {img_path.name}", fontsize=20, weight="bold", y=0.98)
+    plt.tight_layout()
+    plt.show()
+''')
+
+# Cell 19 & 20
+add_md('## 9. Extract Tooth ROIs for Downstream Dental Fault Detection')
 add_code('''!python scripts/extract_tooth_rois.py \\
     --data-dir "{RAW_DATA_DIR}" \\
     --out-dir /kaggle/working/tooth_rois \\
-    --target-size 224 \\
-    --padding 0.15
-
-print('✅ Tooth ROIs exported successfully for downstream fault detection!')
+    --patch-size 224 \\
+    --context-pad 0.20
 ''')
 
 nb_data = {
@@ -355,16 +447,14 @@ nb_data = {
     'nbformat_minor': 4
 }
 
-# Save in repo
-repo_path = Path('dinodent_kaggle_yolo26n_4views.ipynb')
-with open(repo_path, 'w', encoding='utf-8') as f:
+# 1. Save to DinoDental repo
+p1 = Path('dinodent_kaggle_yolo26n_4views.ipynb')
+with open(p1, 'w', encoding='utf-8') as f:
     json.dump(nb_data, f, indent=2)
+print('Saved', p1)
 
-print('Successfully updated', repo_path)
-
-# Also save directly in user's Downloads directory for one-click Kaggle upload
-downloads_path = Path(r'C:\Users\AHMED BASSUNI\Downloads\dinodent_kaggle_yolo26n_4views.ipynb')
-with open(downloads_path, 'w', encoding='utf-8') as f:
+# 2. Save to Downloads folder
+p2 = Path(r'c:\Users\AHMED BASSUNI\Downloads\dinodent_kaggle_yolo26n_4views.ipynb')
+with open(p2, 'w', encoding='utf-8') as f:
     json.dump(nb_data, f, indent=2)
-
-print('Successfully exported to Downloads:', downloads_path)
+print('Saved', p2)

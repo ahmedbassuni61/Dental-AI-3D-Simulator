@@ -43,9 +43,7 @@ def parse_args():
     parser.add_argument("--workers", type=int, default=4, help="Dataloader workers")
     parser.add_argument("--project", type=str, default="runs/yolo26n_views", help="Save directory")
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
-    parser.add_argument("--patience", type=int, default=5, help="Early stopping patience epochs (default: 5)")
     parser.add_argument("--sync-hf", action="store_true", help="Sync best checkpoints to Hugging Face Hub (yolo26n_views/ subfolder)")
-
     parser.add_argument("--repo-id", type=str, default="ahmedbassuni61/DinoDental", help="Hugging Face repo ID")
     return parser.parse_args()
 
@@ -104,9 +102,7 @@ def train_single_view(
         scale=0.15,
         shear=2.0,
         flipud=0.0,  # Never flip vertically: preserves upper vs lower arch spatial priors
-        fliplr=0.0,  # Never flip horizontally: preserves left vs right FDI quadrant notation
-        patience=args.patience,
-
+        fliplr=0.5,  # Horizontal reflection
         hsv_h=0.015,
         hsv_s=0.2,
         hsv_v=0.2,

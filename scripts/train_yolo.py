@@ -77,9 +77,8 @@ def main():
         translate=0.08,
         scale=0.15,
         shear=2.0,
-        flipud=0.0,  # Never flip vertically: preserves upper vs lower arch
-        fliplr=0.0,  # Never flip horizontally: preserves left vs right FDI quadrant notation
-
+        flipud=0.0,  # Never flip vertically (upper vs lower arch must not be inverted)
+        fliplr=0.5,
         hsv_h=0.015,
         hsv_s=0.2,
         hsv_v=0.2,
