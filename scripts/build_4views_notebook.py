@@ -20,15 +20,15 @@ def add_code(text):
     })
 
 # Cell 0
-add_md('''# DinoDental: 4-View YOLO26n + Light HQ-SAM FDI Benchmark on Kaggle
-### SegmentAnyTooth-Aligned Architecture: 4 Independent View Detectors & Clinical Class Subsets
+add_md('''# DinoDental: Shared-Encoder View-Specific YOLO26m FDI Benchmark on Kaggle
+### Two-Stage Dental Transfer Learning: Inheriting 0.9356 mAP Base + 16-Class View Adaptations
 
-This notebook implements the complete **4-View YOLO26 Nano (`yolo26n`)** pipeline on **2x Tesla T4 GPUs**:
-1. **View-Specific Models**: Independent detectors for `Front` (16 classes), `Upper` (16 classes), `Lower` (16 classes), and `Right` (24 classes, accounting for contralateral anterior teeth visible across the midline).
-2. **Light HQ-SAM (`vit_tiny`)**: High-fidelity promptable segmentation using ViT-Tiny.
-3. **80/10/10 Split**: 800 Train / 100 Val / 100 Test patient-disjoint split across 1,000 IOP-Compass patients.
-4. **Hugging Face Isolated Sync**: Checkpoints sync to `ahmedbassuni61/DinoDental` under the separate subfolder `yolo26n_views/`, strictly preserving the root `best.pt`.
-5. **Interactive & Comparative Viewers**: Live widget prediction + 3-panel side-by-side comparison (Raw | Ground Truth | Predictions).
+This notebook implements the complete **Shared-Encoder YOLO26 Medium (`yolo26m`)** pipeline on **2x Tesla T4 GPUs**:
+1. **Shared Dental Backbone**: Directly inherits your SOTA **0.9356 mAP** dental checkpoint (`best.pt`) pre-trained across all 4,000 images on the full IOP-Compass cohort.
+2. **View-Specific Transfer Learning**: End-to-end fine-tuning for `Front` (16 classes), `Upper` (16 classes), and `Lower` (16 classes) with `patience=10`, `epochs=50`, `lr0=0.005`, and `batch=32`.
+3. **Sub-10s Dataset Preparation**: Instant 0-byte symlink conversion with `--skip-lateral` and `--workers 4`.
+4. **Hugging Face Isolated Sync**: Checkpoints sync to `ahmedbassuni61/DinoDental` under the separate subfolder `yolo26m_views/`, strictly preserving the root `best.pt`.
+5. **Promptable Light HQ-SAM & Interactive UI**: 3-panel comparative analysis and live upload testing.
 ''')
 
 # Cell 1 & 2
@@ -154,46 +154,59 @@ add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
 ''')
 
 # Cell 11 & 12
-add_md('''## 6. Distributed 2-GPU YOLO26n Training (DDP) with Isolated Hugging Face Sync
-Trains Front, Upper, and Lower models sequentially on Dual T4 GPUs using native DDP (`device=[0, 1]`).
-Checkpoints are automatically synchronized to Hugging Face under the **`yolo26n_views/`** subfolder, **never overwriting root `best.pt`**.
+add_md('''## 6. Distributed 2-GPU Training: Shared-Encoder YOLO26m with Early Stopping
+Downloads your 0.9356 mAP SOTA dental checkpoint (`best.pt`) once as the shared backbone, then fine-tunes Front, Upper, and Lower models sequentially on Dual T4 GPUs using native DDP (`device=[0, 1]`) with `patience=10` and `lr0=0.005`.
+Checkpoints are automatically synchronized to Hugging Face under the **`yolo26m_views/`** subfolder, **never overwriting root `best.pt`**.
 ''')
 add_code('''import sys
+from pathlib import Path
+
 # Refresh code
 !git -C /kaggle/working/DinoDental pull origin feat/iop-compass-yolo11-sam -q
 for mod in list(sys.modules.keys()):
     if 'dinodental' in mod:
         del sys.modules[mod]
 
+from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 from dinodental.utils import HuggingFaceSync
 
-# Lateral (right/left) skipped for speed: trains front, upper, lower only
+# 1. Download shared dental encoder base (0.9356 mAP SOTA checkpoint)
+print("[*] Downloading shared dental encoder from Hugging Face (best.pt)...")
+SHARED_BASE_WEIGHTS = hf_hub_download(
+    repo_id='ahmedbassuni61/DinoDental',
+    filename='best.pt',
+)
+print(f"[✓] Shared dental backbone ready: {SHARED_BASE_WEIGHTS}")
+
+# 2. Sequential fine-tuning of view models
 VIEWS = ["front", "upper", "lower"]
-PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
+PROJECT_DIR = '/kaggle/working/work_dirs/yolo26m_views'
 
 for view in VIEWS:
-    print(f"\\n{'='*70}\\n[*] Launching Distributed Training: YOLO26n [{view.upper()}]\\n{'='*70}")
+    print(f"\\n{'='*70}\\n[*] Fine-Tuning YOLO26m View Detector from Shared Base: [{view.upper()}]\\n{'='*70}")
     
-    model = YOLO('yolo26n.pt')
+    model = YOLO(SHARED_BASE_WEIGHTS)
     dataset_yaml = f"/kaggle/working/data/yolo_views/{view}/data.yaml"
-    RUN_NAME = f"yolo26n_{view}"
+    RUN_NAME = f"yolo26m_{view}"
     RUN_DIR = f"{PROJECT_DIR}/{view}"
     
-    # Configure Hugging Face Sync saving in separate 'yolo26n_views' folder
+    # Configure Hugging Face Sync saving in separate 'yolo26m_views' folder
     hf_sync = HuggingFaceSync(
         run_dir=RUN_DIR,
         repo_id='ahmedbassuni61/DinoDental',
         secret_key='Hugging_face',
-        runs_prefix='yolo26n_views',  # Isolated subfolder on Hugging Face!
-        save_to_run_folder=True,      # Saves to yolo26n_views/<RUN_NAME>/best.pt
+        runs_prefix='yolo26m_views',  # Isolated subfolder on Hugging Face!
+        save_to_run_folder=True,      # Saves to yolo26m_views/<RUN_NAME>/best.pt
         update_overall_best=False,    # NEVER overwrite root best.pt!
     )
     hf_sync.attach(model)
     
     results = model.train(
         data=dataset_yaml,
-        epochs=100,
+        epochs=50,
+        patience=10,
+        lr0=0.005,
         imgsz=640,
         batch=32,
         device=[0, 1],
@@ -217,7 +230,7 @@ for view in VIEWS:
     
     save_dir = getattr(results, "save_dir", None) or getattr(model.trainer, "save_dir", RUN_DIR)
     print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
-    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26n_views/{RUN_NAME}")
+    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26m_views/{RUN_NAME}")
 ''')
 
 # Cell 13 & 14
@@ -226,9 +239,11 @@ You can also launch view training directly from the command line:
 ''')
 add_code('''# !python scripts/train_view_models.py \\
 #     --view front \\
-#     --model yolo26n.pt \\
+#     --model yolo26m.pt \\
 #     --configs-dir configs/yolo_views \\
-#     --epochs 100 \\
+#     --epochs 50 \\
+#     --patience 10 \\
+#     --lr0 0.005 \\
 #     --batch 32 \\
 #     --device 0,1 \\
 #     --sync-hf \\
@@ -250,10 +265,10 @@ from dinodental.models.sam_segmenter import SamToothSegmenter
 from dinodental.models.tooth_pipeline import ToothFdiPipeline
 from dinodental.utils.visualization import overlay_tooth_predictions
 
-# 1. Load trained YOLO26n Detectors
+# 1. Load trained YOLO26m Detectors
 view_weights = {}
 for v in ['front', 'upper', 'lower']:
-    local_best = Path(f'/kaggle/working/work_dirs/yolo26n_views/{v}/weights/best.pt')
+    local_best = Path(f'/kaggle/working/work_dirs/yolo26m_views/{v}/weights/best.pt')
     if local_best.exists():
         view_weights[v] = str(local_best)
 
@@ -261,10 +276,10 @@ if view_weights:
     print(f"[*] Using locally trained checkpoints for: {list(view_weights.keys())}")
     detector = YoloToothDetector(weights=view_weights, device=0, conf=0.10)
 else:
-    print("[*] Loading checkpoints from Hugging Face subfolder ('yolo26n_views')...")
+    print("[*] Loading checkpoints from Hugging Face subfolder ('yolo26m_views')...")
     detector = YoloToothDetector.from_hf_views(
         repo_id='ahmedbassuni61/DinoDental',
-        subfolder='yolo26n_views',
+        subfolder='yolo26m_views',
         device=0,
         conf=0.10,
     )
@@ -272,13 +287,13 @@ else:
 # 2. Load Light HQ-SAM ViT-Tiny (with fallback)
 segmenter = SamToothSegmenter(weights='vit_tiny', device=0, sam_batch_size=10)
 pipeline = ToothFdiPipeline(detector=detector, segmenter=segmenter)
-print("4-View YOLO26n + Light HQ-SAM pipeline initialized!")
+print("Shared-Encoder YOLO26m + Light HQ-SAM pipeline initialized!")
 
 # 3. Interactive UI Controls
 uploader = widgets.FileUpload(accept='image/*', multiple=False, description='Upload Picture', button_style='primary', icon='upload')
 conf_slider = widgets.FloatSlider(value=0.12, min=0.05, max=0.60, step=0.02, description='Min Conf:')
 view_dropdown = widgets.Dropdown(
-    options=['lower_occlusal', 'upper_occlusal', 'frontal', 'right_buccal', 'left_buccal'],
+    options=['lower_occlusal', 'upper_occlusal', 'frontal'],
     value='lower_occlusal',
     description='Arch View:'
 )
@@ -471,7 +486,7 @@ for idx, (view_name, img_path, lbl_path) in enumerate(selected_items):
 
     n_pred = sum(1 for d in pred_res.detections if d.score >= CONF_THRESHOLD)
     axes[2].imshow(pred_rgb)
-    axes[2].set_title(f"4-VIEW YOLO26n PREDICTIONS ({n_pred} Teeth @ Conf >= {CONF_THRESHOLD:.2f})", fontsize=16, weight="bold", pad=12, color="darkgreen")
+    axes[2].set_title(f"SHARED-ENCODER YOLO26m PREDICTIONS ({n_pred} Teeth @ Conf >= {CONF_THRESHOLD:.2f})", fontsize=16, weight="bold", pad=12, color="darkgreen")
     axes[2].axis("off")
 
     plt.suptitle(f"[{idx+1}/{len(selected_items)}] View: {view_name.upper()} | Patient: {img_path.name}", fontsize=20, weight="bold", y=0.98)

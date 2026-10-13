@@ -36,14 +36,16 @@ def parse_args():
                         help="View to train ('all' runs all 4 sequentially)")
     parser.add_argument("--model", type=str, default="yolo26n.pt", help="Base model weights (default: yolo26n.pt)")
     parser.add_argument("--configs-dir", type=str, default="configs/yolo_views", help="Directory containing view YAMLs")
-    parser.add_argument("--epochs", type=int, default=100, help="Number of training epochs")
+    parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs (default: 50)")
+    parser.add_argument("--patience", type=int, default=10, help="Early stopping patience epochs (default: 10)")
+    parser.add_argument("--lr0", type=float, default=0.005, help="Initial learning rate for fine-tuning (default: 0.005)")
     parser.add_argument("--batch", type=int, default=32, help="Batch size across all GPUs")
     parser.add_argument("--imgsz", type=int, default=640, help="Input image size")
     parser.add_argument("--device", type=str, default="0", help="GPU device(s), e.g. '0' or '0,1' or 'cpu'")
     parser.add_argument("--workers", type=int, default=4, help="Dataloader workers")
-    parser.add_argument("--project", type=str, default="runs/yolo26n_views", help="Save directory")
+    parser.add_argument("--project", type=str, default="runs/yolo26m_views", help="Save directory")
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
-    parser.add_argument("--sync-hf", action="store_true", help="Sync best checkpoints to Hugging Face Hub (yolo26n_views/ subfolder)")
+    parser.add_argument("--sync-hf", action="store_true", help="Sync best checkpoints to Hugging Face Hub (yolo26m_views/ subfolder)")
     parser.add_argument("--repo-id", type=str, default="ahmedbassuni61/DinoDental", help="Hugging Face repo ID")
     return parser.parse_args()
 
@@ -75,8 +77,8 @@ def train_single_view(
             hf_sync = HuggingFaceSync(
                 run_dir=run_dir,
                 repo_id=args.repo_id,
-                run_name=f"yolo26n_{view_name}",
-                runs_prefix="yolo26n_views",
+                run_name=f"yolo26m_{view_name}",
+                runs_prefix="yolo26m_views",
                 save_to_run_folder=True,
                 update_overall_best=False,  # Strictly PROTECT root best.pt!
             )
@@ -87,6 +89,8 @@ def train_single_view(
     results = model.train(
         data=str(config_path),
         epochs=args.epochs,
+        patience=args.patience,
+        lr0=args.lr0,
         batch=args.batch,
         imgsz=args.imgsz,
         device=device,
