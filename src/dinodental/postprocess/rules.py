@@ -139,6 +139,38 @@ def resolve_spatial_overlap(
     return [masks[i] for i in keep], [fdis[i] for i in keep], [scores[i] for i in keep]
 
 
+def filter_by_view_validity(
+    masks: list[np.ndarray],
+    fdis: list[int | None],
+    scores: list[float],
+    view_label: str = "frontal",
+) -> tuple[list[np.ndarray], list[int | None], list[float]]:
+    """Filters out any FDI tooth code that is anatomically impossible for the specified view."""
+    from ..data.converter_yolo import VIEW_FDI_LABELS, MIRROR_FDI
+
+    v_key = str(view_label).lower()
+    if "upper" in v_key:
+        allowed = VIEW_FDI_LABELS.get("upper", [])
+    elif "lower" in v_key:
+        allowed = VIEW_FDI_LABELS.get("lower", [])
+    elif "front" in v_key:
+        allowed = VIEW_FDI_LABELS.get("front", [])
+    elif "right" in v_key:
+        allowed = VIEW_FDI_LABELS.get("right", [])
+    elif "left" in v_key:
+        right_fdis = VIEW_FDI_LABELS.get("right", [])
+        allowed = [MIRROR_FDI.get(f, f) for f in right_fdis]
+    else:
+        return masks, fdis, scores
+
+    if not allowed:
+        return masks, fdis, scores
+
+    allowed_set = set(allowed)
+    keep = [i for i, fdi in enumerate(fdis) if fdi is None or fdi in allowed_set]
+    return [masks[i] for i in keep], [fdis[i] for i in keep], [scores[i] for i in keep]
+
+
 def postprocess_instances(
     masks: list[np.ndarray],
     fdis: list[int | None],
@@ -163,21 +195,27 @@ def postprocess_instances(
     cleaned_fdis = [fdis[i] for i in valid_idx]
     cleaned_scores = [scores[i] for i in valid_idx]
 
-    # 2. Resolve duplicate FDI labels (same tooth number predicted multiple times)
+    # 2. Restrict to anatomically valid FDI codes for this clinical view
+    cleaned_masks, cleaned_fdis, cleaned_scores = filter_by_view_validity(
+        cleaned_masks, cleaned_fdis, cleaned_scores, view_label=view_label
+    )
+
+    # 3. Resolve duplicate FDI labels (same tooth number predicted multiple times)
     clean_masks, clean_fdis, clean_scores = resolve_duplicate_fdis(
         cleaned_masks, cleaned_fdis, cleaned_scores
     )
 
-    # 3. Resolve physical spatial overlaps (two different tooth numbers competing for the same physical tooth)
+    # 4. Resolve physical spatial overlaps (two different tooth numbers competing for the same physical tooth)
     clean_masks, clean_fdis, clean_scores = resolve_spatial_overlap(
         clean_masks, clean_fdis, clean_scores, iou_threshold=0.45
     )
 
-    # 4. Build composite FDI raster
+    # 5. Build composite FDI raster
     raster = np.zeros((h, w), dtype=np.uint8)
     for m, fdi in zip(clean_masks, clean_fdis):
         if fdi is not None and m.any():
             raster[m] = int(fdi)
 
     return clean_masks, clean_fdis, clean_scores, raster
+
 

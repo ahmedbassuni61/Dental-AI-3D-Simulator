@@ -21,11 +21,11 @@ ALL_FDI_LABELS = [
 FDI_TO_CLASS = {fdi: i for i, fdi in enumerate(ALL_FDI_LABELS)}
 CLASS_TO_FDI = {i: fdi for i, fdi in enumerate(ALL_FDI_LABELS)}
 
-# Canonical view-specific 16-class subsets matching SegmentAnyTooth clinical anatomy:
+# Canonical view-specific class subsets matching SegmentAnyTooth clinical anatomy:
 # - Upper: 16 maxillary permanent teeth (Quadrants 1 & 2)
 # - Lower: 16 mandibular permanent teeth (Quadrants 4 & 3)
 # - Front: 16 anterior and premolar teeth visible from frontal smile view
-# - Right: 16 right-quadrant teeth (Left view uses right model with mirror reflection & class remapping)
+# - Right/Lateral: 24 teeth (16 right quadrant teeth + 8 contralateral anterior/premolar teeth wrapping around arch)
 VIEW_FDI_LABELS: dict[str, list[int]] = {
     "upper": [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28],
     "upper_occlusal": [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28],
@@ -33,9 +33,24 @@ VIEW_FDI_LABELS: dict[str, list[int]] = {
     "lower_occlusal": [48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38],
     "front": [14, 13, 12, 11, 21, 22, 23, 24, 44, 43, 42, 41, 31, 32, 33, 34],
     "frontal": [14, 13, 12, 11, 21, 22, 23, 24, 44, 43, 42, 41, 31, 32, 33, 34],
-    "right": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
-    "lateral": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
-    "right_buccal": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
+    "right": [
+        18, 17, 16, 15, 14, 13, 12, 11,
+        48, 47, 46, 45, 44, 43, 42, 41,
+        21, 22, 23, 24,
+        31, 32, 33, 34,
+    ],
+    "lateral": [
+        18, 17, 16, 15, 14, 13, 12, 11,
+        48, 47, 46, 45, 44, 43, 42, 41,
+        21, 22, 23, 24,
+        31, 32, 33, 34,
+    ],
+    "right_buccal": [
+        18, 17, 16, 15, 14, 13, 12, 11,
+        48, 47, 46, 45, 44, 43, 42, 41,
+        21, 22, 23, 24,
+        31, 32, 33, 34,
+    ],
 }
 
 VIEW_FDI_TO_CLASS: dict[str, dict[int, int]] = {

@@ -35,18 +35,19 @@ class TestViewModels(unittest.TestCase):
         self.assertTrue(train_set.isdisjoint(test_set))
         self.assertTrue(val_set.isdisjoint(test_set))
 
-    def test_view_16_class_mappings(self):
-        """Verify every view has exactly 16 FDI classes and consistent bi-directional mapping."""
-        for v in ("upper", "lower", "front", "right"):
+    def test_view_class_mappings(self):
+        """Verify view FDI subsets and consistent bi-directional mapping (16 for upper/lower/front, 24 for lateral)."""
+        expected_counts = {"upper": 16, "lower": 16, "front": 16, "right": 24}
+        for v, expected_n in expected_counts.items():
             fdis = VIEW_FDI_LABELS[v]
-            self.assertEqual(len(fdis), 16, f"View {v} must have exactly 16 FDI classes")
-            self.assertEqual(len(set(fdis)), 16, f"View {v} classes must be unique")
+            self.assertEqual(len(fdis), expected_n, f"View {v} must have exactly {expected_n} FDI classes")
+            self.assertEqual(len(set(fdis)), expected_n, f"View {v} classes must be unique")
 
             # Check bijection
             fdi_to_cls = VIEW_FDI_TO_CLASS[v]
             cls_to_fdi = VIEW_CLASS_TO_FDI[v]
-            self.assertEqual(len(fdi_to_cls), 16)
-            self.assertEqual(len(cls_to_fdi), 16)
+            self.assertEqual(len(fdi_to_cls), expected_n)
+            self.assertEqual(len(cls_to_fdi), expected_n)
             for fdi, idx in fdi_to_cls.items():
                 self.assertEqual(cls_to_fdi[idx], fdi)
 
@@ -77,6 +78,38 @@ class TestViewModels(unittest.TestCase):
             # Bidirectional inverse check
             self.assertEqual(MIRROR_FDI[fdi_left], fdi_right)
 
+    def test_view_validity_filtering(self):
+        """Verify that impossible FDI teeth are pruned for specific views."""
+        from dinodental.postprocess.rules import filter_by_view_validity
+
+        dummy_mask = np.ones((50, 50), dtype=bool)
+        # In lower occlusal view, upper teeth 11 and 26 are anatomically impossible!
+        fdis = [41, 42, 11, 26, 31]
+        masks = [dummy_mask] * len(fdis)
+        scores = [0.9] * len(fdis)
+
+        clean_m, clean_f, clean_s = filter_by_view_validity(
+            masks, fdis, scores, view_label="lower_occlusal"
+        )
+        self.assertEqual(clean_f, [41, 42, 31])  # 11 and 26 must be pruned!
+
+        # In upper occlusal view, lower teeth 31 and 42 are anatomically impossible!
+        clean_m, clean_f, clean_s = filter_by_view_validity(
+            masks, fdis, scores, view_label="upper_occlusal"
+        )
+        self.assertEqual(clean_f, [11, 26])  # 41, 42, 31 must be pruned!
+
+        # In left buccal view, contralateral anterior teeth 11 and 41 are allowed,
+        # but contralateral posterior molar 16 is anatomically impossible!
+        left_fdis = [21, 26, 11, 41, 16]
+        left_masks = [dummy_mask] * len(left_fdis)
+        left_scores = [0.9] * len(left_fdis)
+        clean_m, clean_f, clean_s = filter_by_view_validity(
+            left_masks, left_fdis, left_scores, view_label="left_buccal"
+        )
+        self.assertEqual(clean_f, [21, 26, 11, 41])  # 16 must be pruned, 11 & 41 preserved!
+
 
 if __name__ == "__main__":
     unittest.main()
+

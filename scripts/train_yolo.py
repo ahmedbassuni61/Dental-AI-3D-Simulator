@@ -78,7 +78,7 @@ def main():
         scale=0.15,
         shear=2.0,
         flipud=0.0,  # Never flip vertically (upper vs lower arch must not be inverted)
-        fliplr=0.5,
+        fliplr=0.0,  # Never flip horizontally (left vs right quadrants must not be inverted)
         hsv_h=0.015,
         hsv_s=0.2,
         hsv_v=0.2,

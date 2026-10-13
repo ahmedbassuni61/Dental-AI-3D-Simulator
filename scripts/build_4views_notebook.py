@@ -21,10 +21,10 @@ def add_code(text):
 
 # Cell 0
 add_md('''# DinoDental: 4-View YOLO26n + Light HQ-SAM FDI Benchmark on Kaggle
-### SegmentAnyTooth-Aligned Architecture: 4 Independent View Detectors & 16-Class Subsets
+### SegmentAnyTooth-Aligned Architecture: 4 Independent View Detectors & Clinical Class Subsets
 
 This notebook implements the complete **4-View YOLO26 Nano (`yolo26n`)** pipeline on **2x Tesla T4 GPUs**:
-1. **View-Specific Models**: Independent detectors for `Front` (16 classes), `Upper` (16 classes), `Lower` (16 classes), and `Right` (16 classes, left-mirrored).
+1. **View-Specific Models**: Independent detectors for `Front` (16 classes), `Upper` (16 classes), `Lower` (16 classes), and `Right` (24 classes, accounting for contralateral anterior teeth visible across the midline).
 2. **Light HQ-SAM (`vit_tiny`)**: High-fidelity promptable segmentation using ViT-Tiny.
 3. **80/10/10 Split**: 800 Train / 100 Val / 100 Test patient-disjoint split across 1,000 IOP-Compass patients.
 4. **Hugging Face Isolated Sync**: Checkpoints sync to `ahmedbassuni61/DinoDental` under the separate subfolder `yolo26n_views/`, strictly preserving the root `best.pt`.
@@ -46,14 +46,46 @@ add_md('## 2. Clone DinoDental Repository')
 add_code('''import os, shutil, sys
 from pathlib import Path
 
-# Clone DinoDental repository
-if not os.path.exists('/kaggle/working/DinoDental'):
-    !git clone -b feat/iop-compass-yolo11-sam https://github.com/ahmedbassuni61/DinoDental.git /kaggle/working/DinoDental
+# Retrieve GitHub key from Kaggle Secrets (or environment variable)
+github_key = None
+try:
+    from kaggle_secrets import UserSecretsClient
+    user_secrets = UserSecretsClient()
+    github_key = user_secrets.get_secret("Github_key")
+except Exception:
+    github_key = os.environ.get("Github_key", None)
 
-os.chdir('/kaggle/working/DinoDental')
-if '/kaggle/working/DinoDental/src' not in sys.path:
-    sys.path.insert(0, '/kaggle/working/DinoDental/src')
+REPO_DIR = Path('/kaggle/working/DinoDental')
+clone_url = f"https://{github_key}@github.com/ahmedbassuni61/DinoDental.git" if github_key else "https://github.com/ahmedbassuni61/DinoDental.git"
+
+# 1. Clean up any corrupted previous clone
+if REPO_DIR.exists() and not (REPO_DIR / 'scripts' / 'prepare_dataset.py').exists():
+    print('Removing corrupted repo directory...')
+    shutil.rmtree(REPO_DIR, ignore_errors=True)
+
+# 2. Clone or pull latest updates
+if not REPO_DIR.exists():
+    print('Cloning DinoDental repository (branch: feat/iop-compass-yolo11-sam)...')
+    !git clone -b feat/iop-compass-yolo11-sam {clone_url} /kaggle/working/DinoDental
+else:
+    print('Updating DinoDental repository to latest commit...')
+    !git -C /kaggle/working/DinoDental remote set-url origin {clone_url}
+    !git -C /kaggle/working/DinoDental fetch origin
+    !git -C /kaggle/working/DinoDental checkout feat/iop-compass-yolo11-sam
+    !git -C /kaggle/working/DinoDental pull origin feat/iop-compass-yolo11-sam
+
+# 3. Enter repository and bootstrap sys.path
+%cd /kaggle/working/DinoDental
+src_path = str(REPO_DIR / 'src')
+repo_path = str(REPO_DIR)
+if src_path not in sys.path:
+    sys.path.insert(0, src_path)
+if repo_path not in sys.path:
+    sys.path.insert(0, repo_path)
+
 print("Working directory:", os.getcwd())
+assert (REPO_DIR / 'scripts' / 'prepare_dataset.py').exists(), 'Repo clone failed: scripts/prepare_dataset.py not found!'
+print("DinoDental repo verified and ready!")
 ''')
 
 # Cell 5 & 6
@@ -85,7 +117,7 @@ print("Raw data directory:", RAW_DATA_DIR)
 
 # Cell 9 & 10
 add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits & 4 View-Specific Subsets
-Exports 4 independent datasets into `data/yolo_views/{front, upper, lower, right}` with 16 classes each.
+Exports 4 independent datasets into `data/yolo_views/{front, upper, lower, right}` (Front/Upper/Lower: 16 classes, Right/Lateral: 24 classes including contralateral anterior teeth).
 ''')
 add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
 
@@ -155,7 +187,7 @@ for view in VIEWS:
         scale=0.15,
         shear=2.0,
         flipud=0.0,  # Zero vertical flips: preserve upper vs lower arch anatomy
-        fliplr=0.5,  # Horizontal reflection
+        fliplr=0.0,  # Zero horizontal flips: preserve left vs right quadrant FDI labels
         hsv_h=0.015,
         hsv_s=0.2,
         hsv_v=0.2,

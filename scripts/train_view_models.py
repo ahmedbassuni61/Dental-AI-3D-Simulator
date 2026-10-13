@@ -102,7 +102,7 @@ def train_single_view(
         scale=0.15,
         shear=2.0,
         flipud=0.0,  # Never flip vertically: preserves upper vs lower arch spatial priors
-        fliplr=0.5,  # Horizontal reflection
+        fliplr=0.0,  # Never flip horizontally: preserves left vs right quadrant FDI labels
         hsv_h=0.015,
         hsv_s=0.2,
         hsv_v=0.2,
