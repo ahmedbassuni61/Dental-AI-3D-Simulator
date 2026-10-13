@@ -25,10 +25,10 @@ add_md('''# DinoDental: Shared-Encoder View-Specific YOLO26m FDI Benchmark on Ka
 
 This notebook implements the complete **Shared-Encoder YOLO26 Medium (`yolo26m`)** pipeline on **2x Tesla T4 GPUs**:
 1. **Shared Dental Backbone**: Directly inherits your SOTA **0.9356 mAP** dental checkpoint (`best.pt`) pre-trained across all 4,000 images on the full IOP-Compass cohort.
-2. **View-Specific Transfer Learning**: End-to-end fine-tuning for `Front` (16 classes), `Upper` (16 classes), and `Lower` (16 classes) with `patience=10`, `epochs=50`, `lr0=0.005`, and `batch=32`.
+2. **View-Specific Transfer Learning**: End-to-end fine-tuning for `Front` (full 32 permanent teeth, capturing all teeth revealed by cheek retractors), `Upper` (16 maxillary classes), and `Lower` (16 mandibular classes) with `patience=10`, `epochs=50`, `lr0=0.005`, and `batch=32`.
 3. **Sub-10s Dataset Preparation**: Instant 0-byte symlink conversion with `--skip-lateral` and `--workers 4`.
 4. **Hugging Face Isolated Sync**: Checkpoints sync to `ahmedbassuni61/DinoDental` under the separate subfolder `yolo26m_views/`, strictly preserving the root `best.pt`.
-5. **Promptable Light HQ-SAM & Interactive UI**: 3-panel comparative analysis and live upload testing.
+5. **Promptable SAM-B (`sam_b.pt`) & Interactive UI**: 3-panel comparative analysis and live upload testing.
 ''')
 
 # Cell 1 & 2
@@ -90,8 +90,8 @@ print("DinoDental repo verified and ready!")
 
 # Cell 5 & 6
 add_md('## 3. Zero-Headache Environment Setup')
-add_code('''# Install Ultralytics, Hugging Face Hub, and Light HQ-SAM
-!pip install -q ultralytics huggingface_hub segment-anything-hq
+add_code('''# Install Ultralytics and Hugging Face Hub
+!pip install -q ultralytics huggingface_hub
 !pip install -q pycocotools scipy pandas ipywidgets
 ''')
 
@@ -135,7 +135,7 @@ if patient_dirs:
 
 # Cell 9 & 10
 add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits (Front, Upper, Lower)
-Prepares 3 independent datasets into `data/yolo_views/{front, upper, lower}` (16 classes each).
+Prepares 3 independent datasets into `data/yolo_views/{front, upper, lower}` (Front: full 32 permanent teeth; Upper & Lower: 16 classes each).
 Right & Left lateral views are skipped for speed (`--skip-lateral` uses pure 0-byte symlinks, finishing in seconds).
 ''')
 add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
@@ -284,10 +284,10 @@ else:
         conf=0.10,
     )
 
-# 2. Load Light HQ-SAM ViT-Tiny (with fallback)
-segmenter = SamToothSegmenter(weights='vit_tiny', device=0, sam_batch_size=10)
+# 2. Load Promptable SAM Base (sam_b.pt)
+segmenter = SamToothSegmenter(weights='sam_b.pt', device=0, sam_batch_size=10)
 pipeline = ToothFdiPipeline(detector=detector, segmenter=segmenter)
-print("Shared-Encoder YOLO26m + Light HQ-SAM pipeline initialized!")
+print("Shared-Encoder YOLO26m + SAM-B pipeline initialized!")
 
 # 3. Interactive UI Controls
 uploader = widgets.FileUpload(accept='image/*', multiple=False, description='Upload Picture', button_style='primary', icon='upload')

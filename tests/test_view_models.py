@@ -36,8 +36,8 @@ class TestViewModels(unittest.TestCase):
         self.assertTrue(val_set.isdisjoint(test_set))
 
     def test_view_class_mappings(self):
-        """Verify view FDI subsets and consistent bi-directional mapping (16 for upper/lower/front, 24 for lateral)."""
-        expected_counts = {"upper": 16, "lower": 16, "front": 16, "right": 24}
+        """Verify view FDI subsets and consistent bi-directional mapping (16 for upper/lower, 32 for front, 24 for lateral)."""
+        expected_counts = {"upper": 16, "lower": 16, "front": 32, "right": 24}
         for v, expected_n in expected_counts.items():
             fdis = VIEW_FDI_LABELS[v]
             self.assertEqual(len(fdis), expected_n, f"View {v} must have exactly {expected_n} FDI classes")
