@@ -41,6 +41,7 @@ def parse_args():
     parser.add_argument("--n-train", type=int, default=800, help="Number of train patients (default: 800 for 80% split)")
     parser.add_argument("--n-val", type=int, default=100, help="Number of validation patients (default: 100 for 10% split)")
     parser.add_argument("--n-test", type=int, default=100, help="Number of test patients (default: 100 for 10% split)")
+    parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads for image processing (default: 4)")
     parser.add_argument("--max-patients", type=int, default=None, help="Optional maximum number of patients to convert (e.g. 10)")
     return parser.parse_args()
 
@@ -106,9 +107,7 @@ def main():
     run_unified = args.view_mode in ("unified", "both")
     run_views = args.view_mode in ("views", "both")
 
-    # Process all selected patients
-    print(f"[*] Converting to YOLO format (mode: {args.view_mode}, task: {args.task})...")
-    for pkey in tqdm(patient_keys, desc="Converting patients"):
+    def process_patient(pkey: str):
         prec = manifest.patients[pkey]
         split_name = splits.get_split_name(pkey)
 
@@ -129,7 +128,7 @@ def main():
                     is_segmentation=is_seg,
                 )
 
-            # 2. View-specific 16-class export (front, upper, lower, right + left-mirror)
+            # 2. View-specific export (front, upper, lower, right + left-mirror)
             if run_views:
                 views_base = out_dir if args.view_mode == "views" else (out_dir.parent / "yolo_views")
 
@@ -181,6 +180,16 @@ def main():
                         mirror_horizontal=True,
                         fdi_map=VIEW_FDI_TO_CLASS["right"],
                     )
+
+    # Process all selected patients (multi-threaded across CPU cores)
+    print(f"[*] Converting to YOLO format (mode: {args.view_mode}, task: {args.task}, workers: {args.workers})...")
+    if args.workers and args.workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            list(tqdm(pool.map(process_patient, patient_keys), total=len(patient_keys), desc="Converting patients"))
+    else:
+        for pkey in tqdm(patient_keys, desc="Converting patients"):
+            process_patient(pkey)
 
     # Write out YOLO dataset config data.yaml for unified
     if run_unified:

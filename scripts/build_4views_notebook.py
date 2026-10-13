@@ -147,6 +147,7 @@ add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
     --n-train 800 \\
     --n-val 100 \\
     --n-test 100 \\
+    --workers 4 \\
     --seed 42
 ''')
 
