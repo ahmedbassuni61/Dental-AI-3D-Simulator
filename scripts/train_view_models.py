@@ -36,16 +36,16 @@ def parse_args():
                         help="View to train ('all' runs all 4 sequentially)")
     parser.add_argument("--model", type=str, default="yolo26n.pt", help="Base model weights (default: yolo26n.pt)")
     parser.add_argument("--configs-dir", type=str, default="configs/yolo_views", help="Directory containing view YAMLs")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs (default: 50)")
-    parser.add_argument("--patience", type=int, default=10, help="Early stopping patience epochs (default: 10)")
-    parser.add_argument("--lr0", type=float, default=0.005, help="Initial learning rate for fine-tuning (default: 0.005)")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of training epochs (default: 100)")
+    parser.add_argument("--patience", type=int, default=15, help="Early stopping patience epochs (default: 15)")
+    parser.add_argument("--lr0", type=float, default=None, help="Initial learning rate (default: YOLO auto-default)")
     parser.add_argument("--batch", type=int, default=32, help="Batch size across all GPUs")
     parser.add_argument("--imgsz", type=int, default=640, help="Input image size")
     parser.add_argument("--device", type=str, default="0", help="GPU device(s), e.g. '0' or '0,1' or 'cpu'")
     parser.add_argument("--workers", type=int, default=4, help="Dataloader workers")
-    parser.add_argument("--project", type=str, default="runs/yolo26m_views", help="Save directory")
+    parser.add_argument("--project", type=str, default=None, help="Save directory (default: runs/<model>_views)")
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
-    parser.add_argument("--sync-hf", action="store_true", help="Sync best checkpoints to Hugging Face Hub (yolo26m_views/ subfolder)")
+    parser.add_argument("--sync-hf", action="store_true", help="Sync best checkpoints to Hugging Face Hub (<model>_views/ subfolder)")
     parser.add_argument("--repo-id", type=str, default="ahmedbassuni61/DinoDental", help="Hugging Face repo ID")
     return parser.parse_args()
 
@@ -56,29 +56,32 @@ def train_single_view(
     args: argparse.Namespace,
     device: int | list[int] | str,
 ):
+    model_tag = Path(args.model).stem
+    project_dir = args.project or f"runs/{model_tag}_views"
+    run_dir = Path(project_dir) / view_name
+
     print("=" * 70)
-    print(f"      Training YOLO26n View-Specific Detector: [{view_name.upper()}]")
+    print(f"      Training {model_tag.upper()} View-Specific Detector: [{view_name.upper()}]")
     print("=" * 70)
     print(f"Config:      {config_path}")
     print(f"Base model:  {args.model}")
     print(f"Epochs:      {args.epochs}")
     print(f"Batch size:  {args.batch}")
     print(f"Device:      {args.device}")
-    print(f"Project:     {args.project}/{view_name}")
+    print(f"Project:     {project_dir}/{view_name}")
     print("=" * 70)
 
     model = YOLO(args.model)
-    run_dir = Path(args.project) / view_name
 
-    # Hugging Face synchronization strictly in yolo26n_views/ subfolder
+    # Hugging Face synchronization strictly in <model>_views/ subfolder
     hf_sync = None
     if args.sync_hf:
         try:
             hf_sync = HuggingFaceSync(
                 run_dir=run_dir,
                 repo_id=args.repo_id,
-                run_name=f"yolo26m_{view_name}",
-                runs_prefix="yolo26m_views",
+                run_name=f"{model_tag}_{view_name}",
+                runs_prefix=f"{model_tag}_views",
                 save_to_run_folder=True,
                 update_overall_best=False,  # Strictly PROTECT root best.pt!
             )
@@ -86,18 +89,23 @@ def train_single_view(
         except Exception as e:
             print(f"[!] Warning: Could not initialize HF sync for view '{view_name}': {e}")
 
-    results = model.train(
+    train_kwargs = dict(
         data=str(config_path),
         epochs=args.epochs,
         patience=args.patience,
-        lr0=args.lr0,
         batch=args.batch,
         imgsz=args.imgsz,
         device=device,
         workers=args.workers,
-        project=args.project,
+        project=project_dir,
         name=view_name,
         resume=args.resume,
+    )
+    if args.lr0 is not None:
+        train_kwargs["lr0"] = args.lr0
+
+    results = model.train(
+        **train_kwargs,
         # Medical intraoral photo augmentations
         mosaic=0.5,
         mixup=0.1,
