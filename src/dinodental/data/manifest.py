@@ -25,10 +25,16 @@ class DatasetManifest:
 def build_manifest(root: Path, config: DatasetConfig | None = None) -> DatasetManifest:
     """Scan root directory and collect all patient records."""
     root = Path(root)
+    patient_dirs = sorted([p for p in root.glob("Patient_*") if p.is_dir()])
+    if not patient_dirs and root.exists():
+        sub_patients = sorted([p for p in root.rglob("Patient_*") if p.is_dir()])
+        if sub_patients:
+            root = sub_patients[0].parent
+            patient_dirs = sorted([p for p in root.glob("Patient_*") if p.is_dir()])
+
     manifest = DatasetManifest(root=root)
 
     from tqdm import tqdm
-    patient_dirs = sorted([p for p in root.glob("Patient_*") if p.is_dir()])
 
     for pdir in tqdm(patient_dirs, desc="Scanning patients"):
         prec = discover_patient(pdir, config=config)

@@ -96,23 +96,41 @@ add_code('''# Install Ultralytics, Hugging Face Hub, and Light HQ-SAM
 ''')
 
 # Cell 7 & 8
-add_md('## 4. Dataset Acquisition (Google Drive or Kaggle Input)')
+add_md('## 4. Dataset Acquisition (Kaggle Input or Google Drive)')
 add_code('''from pathlib import Path
 
-# Path to attached Kaggle Dataset or local working directory
-RAW_DATA_DIR = Path('/kaggle/input/iop-compass/IOP-Compass')
-if not RAW_DATA_DIR.exists():
-    RAW_DATA_DIR = Path('/kaggle/input/iop-compass')
-if not RAW_DATA_DIR.exists():
-    RAW_DATA_DIR = Path('/kaggle/working/IOP-Compass')
-    if not RAW_DATA_DIR.exists():
-        print("[*] Downloading dataset via gdown...")
-        !pip install -q gdown
-        # Download IOP-Compass ZIP (replace with your Drive ID or Kaggle dataset)
-        # !gdown --id YOUR_DRIVE_ID -O /kaggle/working/iop_compass.zip
-        # !unzip -q /kaggle/working/iop_compass.zip -d /kaggle/working/IOP-Compass
+# Paths to attached Kaggle Dataset
+KAGGLE_PATH_1 = Path('/kaggle/input/datasets/ahmedbassuni/iop-compass-teeth-dataset/IOP-Compass')
+KAGGLE_PATH_2 = Path('/kaggle/input/iop-compass-teeth-dataset/IOP-Compass')
+KAGGLE_PATH_3 = Path('/kaggle/input/iop-compass/IOP-Compass')
 
-print("Raw data directory:", RAW_DATA_DIR)
+if KAGGLE_PATH_1.exists():
+    RAW_DATA_DIR = KAGGLE_PATH_1
+elif KAGGLE_PATH_2.exists():
+    RAW_DATA_DIR = KAGGLE_PATH_2
+elif KAGGLE_PATH_3.exists():
+    RAW_DATA_DIR = KAGGLE_PATH_3
+else:
+    # Auto-detect any Patient_* folder anywhere in /kaggle/input or /kaggle/working
+    found_kaggle = sorted(list(Path('/kaggle/input').rglob('Patient_*'))) if Path('/kaggle/input').exists() else []
+    found_working = sorted(list(Path('/kaggle/working').rglob('Patient_*'))) if Path('/kaggle/working').exists() else []
+    if found_kaggle:
+        RAW_DATA_DIR = found_kaggle[0].parent
+    elif found_working:
+        RAW_DATA_DIR = found_working[0].parent
+    else:
+        RAW_DATA_DIR = Path('/kaggle/working/IOP-Compass')
+
+print(f"[*] Raw data directory: {RAW_DATA_DIR}")
+
+# Audit available patient directories
+patient_dirs = sorted(
+    [p for p in RAW_DATA_DIR.glob('Patient_*') if p.is_dir()],
+    key=lambda x: int(x.name.split('_')[-1]) if x.name.split('_')[-1].isdigit() else str(x.name)
+)
+print(f"Total patient folders available: {len(patient_dirs)}")
+if patient_dirs:
+    print(f"Sample: {patient_dirs[0].name} ... {patient_dirs[-1].name}")
 ''')
 
 # Cell 9 & 10

@@ -65,6 +65,18 @@ def main():
     out_dir = Path(args.output_dir).resolve()
     cfg_path = Path(args.config).resolve()
 
+    # Auto-resolve nested directories or Kaggle input if raw_dir doesn't contain Patient_*
+    if not list(raw_dir.glob("Patient_*")):
+        nested = sorted(list(raw_dir.rglob("Patient_*")))
+        if nested:
+            raw_dir = nested[0].parent
+            print(f"[*] Auto-detected nested IOP-Compass folder at: {raw_dir}")
+        elif Path("/kaggle/input").exists():
+            kaggle_found = sorted(list(Path("/kaggle/input").rglob("Patient_*")))
+            if kaggle_found:
+                raw_dir = kaggle_found[0].parent
+                print(f"[*] Auto-detected IOP-Compass dataset in Kaggle input: {raw_dir}")
+
     config = load_dataset_config(cfg_path) if cfg_path.exists() else None
 
     print(f"[*] Scanning IOP-Compass patients in: {raw_dir}")
