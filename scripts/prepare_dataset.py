@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""CLI utility to prepare IOP-Compass dataset into patient-disjoint YOLO format."""
+"""CLI utility to prepare IOP-Compass dataset into patient-disjoint YOLO format (unified or 4-view)."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 import sys
+import yaml
 
 # Ensure dinodental package can be imported regardless of execution cwd or PYTHONPATH
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +18,12 @@ if str(REPO_ROOT) not in sys.path:
 from tqdm import tqdm
 
 from dinodental.data.adapter import load_dataset_config, discover_patient
-from dinodental.data.converter_yolo import export_image_to_yolo
+from dinodental.data.converter_yolo import (
+    ALL_FDI_LABELS,
+    VIEW_FDI_LABELS,
+    VIEW_FDI_TO_CLASS,
+    export_image_to_yolo,
+)
 from dinodental.data.manifest import build_manifest
 from dinodental.data.splits import create_patient_splits
 
@@ -26,15 +32,31 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Convert IOP-Compass dataset to YOLO format")
     parser.add_argument("--raw-dir", type=str, required=True, help="Directory containing Patient_* folders")
     parser.add_argument("--output-dir", type=str, default="data/yolo_unified", help="Output directory for YOLO dataset")
+    parser.add_argument("--view-mode", choices=["unified", "views", "both"], default="unified",
+                        help="unified (32 classes), views (4 separate 16-class sets: front, upper, lower, right), or both")
     parser.add_argument("--config", type=str, default="configs/dataset_iop_compass.yaml", help="Dataset config path")
     parser.add_argument("--task", choices=["detect", "segment"], default="detect", help="detect (bboxes) or segment (polygons)")
     parser.add_argument("--views", nargs="*", default=None, help="Optional subset of views to convert")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for patient splits")
-    parser.add_argument("--n-train", type=int, default=700, help="Number of train patients")
-    parser.add_argument("--n-val", type=int, default=200, help="Number of validation patients")
-    parser.add_argument("--n-test", type=int, default=100, help="Number of test patients")
+    parser.add_argument("--n-train", type=int, default=800, help="Number of train patients (default: 800 for 80% split)")
+    parser.add_argument("--n-val", type=int, default=100, help="Number of validation patients (default: 100 for 10% split)")
+    parser.add_argument("--n-test", type=int, default=100, help="Number of test patients (default: 100 for 10% split)")
     parser.add_argument("--max-patients", type=int, default=None, help="Optional maximum number of patients to convert (e.g. 10)")
     return parser.parse_args()
+
+
+def export_view_yaml(out_view_dir: Path, view_key: str):
+    """Write view-specific data.yaml with 16 classes."""
+    fdis = VIEW_FDI_LABELS[view_key]
+    yaml_data = {
+        "path": str(out_view_dir),
+        "train": "images/train",
+        "val": "images/val",
+        "test": "images/test",
+        "names": {i: str(fdi) for i, fdi in enumerate(fdis)},
+    }
+    with open(out_view_dir / "data.yaml", "w", encoding="utf-8") as f:
+        yaml.safe_dump(yaml_data, f, sort_keys=False)
 
 
 def main():
@@ -58,7 +80,7 @@ def main():
         patient_keys = patient_keys[:args.max_patients]
         print(f"[*] Limiting conversion to first {len(patient_keys)} patients (--max-patients {args.max_patients}).")
 
-    # Patient-disjoint splits
+    # Patient-disjoint splits (defaults to 800 Train / 100 Val / 100 Test)
     splits = create_patient_splits(
         patient_keys,
         seed=args.seed,
@@ -69,14 +91,14 @@ def main():
     print(f"[+] Splits: Train={len(splits.train_patients)}, Val={len(splits.val_patients)}, Test={len(splits.test_patients)}")
 
     is_seg = (args.task == "segment")
+    run_unified = args.view_mode in ("unified", "both")
+    run_views = args.view_mode in ("views", "both")
 
     # Process all selected patients
-    print(f"[*] Converting to YOLO format ({args.task})...")
+    print(f"[*] Converting to YOLO format (mode: {args.view_mode}, task: {args.task})...")
     for pkey in tqdm(patient_keys, desc="Converting patients"):
         prec = manifest.patients[pkey]
         split_name = splits.get_split_name(pkey)
-        img_dir = out_dir / "images" / split_name
-        lbl_dir = out_dir / "labels" / split_name
 
         for view_label, im_rec in prec.images.items():
             if args.views and view_label not in args.views:
@@ -84,29 +106,94 @@ def main():
             if not im_rec.is_complete:
                 continue
 
-            export_image_to_yolo(
-                rec=im_rec,
-                images_dir=img_dir,
-                labels_dir=lbl_dir,
-                is_segmentation=is_seg,
-            )
+            # 1. Unified 32-class export
+            if run_unified:
+                img_dir = out_dir / "images" / split_name
+                lbl_dir = out_dir / "labels" / split_name
+                export_image_to_yolo(
+                    rec=im_rec,
+                    images_dir=img_dir,
+                    labels_dir=lbl_dir,
+                    is_segmentation=is_seg,
+                )
 
-    # Write out YOLO dataset config data.yaml
-    import yaml
-    from dinodental.data.converter_yolo import ALL_FDI_LABELS
-    dataset_yaml = out_dir / "data.yaml"
-    yaml_data = {
-        "path": str(out_dir),
-        "train": "images/train",
-        "val": "images/val",
-        "test": "images/test",
-        "names": {i: str(fdi) for i, fdi in enumerate(ALL_FDI_LABELS)},
-    }
-    with open(dataset_yaml, "w", encoding="utf-8") as f:
-        yaml.safe_dump(yaml_data, f, sort_keys=False)
+            # 2. View-specific 16-class export (front, upper, lower, right + left-mirror)
+            if run_views:
+                views_base = out_dir if args.view_mode == "views" else (out_dir.parent / "yolo_views")
 
-    print(f"[+] Dataset successfully created at: {out_dir}")
-    print(f"[+] YOLO data config written to: {dataset_yaml}")
+                # Map clinical view label to canonical 4-view key
+                if view_label in ("frontal", "front", "Center"):
+                    v_key = "front"
+                    export_image_to_yolo(
+                        rec=im_rec,
+                        images_dir=views_base / v_key / "images" / split_name,
+                        labels_dir=views_base / v_key / "labels" / split_name,
+                        is_segmentation=is_seg,
+                        fdi_map=VIEW_FDI_TO_CLASS["front"],
+                    )
+                elif view_label in ("upper_occlusal", "upper", "Upper"):
+                    v_key = "upper"
+                    export_image_to_yolo(
+                        rec=im_rec,
+                        images_dir=views_base / v_key / "images" / split_name,
+                        labels_dir=views_base / v_key / "labels" / split_name,
+                        is_segmentation=is_seg,
+                        fdi_map=VIEW_FDI_TO_CLASS["upper"],
+                    )
+                elif view_label in ("lower_occlusal", "lower", "Down"):
+                    v_key = "lower"
+                    export_image_to_yolo(
+                        rec=im_rec,
+                        images_dir=views_base / v_key / "images" / split_name,
+                        labels_dir=views_base / v_key / "labels" / split_name,
+                        is_segmentation=is_seg,
+                        fdi_map=VIEW_FDI_TO_CLASS["lower"],
+                    )
+                elif view_label in ("right_buccal", "right", "Right"):
+                    v_key = "right"
+                    export_image_to_yolo(
+                        rec=im_rec,
+                        images_dir=views_base / v_key / "images" / split_name,
+                        labels_dir=views_base / v_key / "labels" / split_name,
+                        is_segmentation=is_seg,
+                        fdi_map=VIEW_FDI_TO_CLASS["right"],
+                    )
+                elif view_label in ("left_buccal", "left", "Left"):
+                    # Left buccal view is horizontally mirrored and remapped to right buccal
+                    v_key = "right"
+                    export_image_to_yolo(
+                        rec=im_rec,
+                        images_dir=views_base / v_key / "images" / split_name,
+                        labels_dir=views_base / v_key / "labels" / split_name,
+                        is_segmentation=is_seg,
+                        mirror_horizontal=True,
+                        fdi_map=VIEW_FDI_TO_CLASS["right"],
+                    )
+
+    # Write out YOLO dataset config data.yaml for unified
+    if run_unified:
+        dataset_yaml = out_dir / "data.yaml"
+        yaml_data = {
+            "path": str(out_dir),
+            "train": "images/train",
+            "val": "images/val",
+            "test": "images/test",
+            "names": {i: str(fdi) for i, fdi in enumerate(ALL_FDI_LABELS)},
+        }
+        with open(dataset_yaml, "w", encoding="utf-8") as f:
+            yaml.safe_dump(yaml_data, f, sort_keys=False)
+        print(f"[+] Unified YOLO data config written to: {dataset_yaml}")
+
+    # Write out YOLO dataset config data.yaml for each view
+    if run_views:
+        views_base = out_dir if args.view_mode == "views" else (out_dir.parent / "yolo_views")
+        for v_key in ("front", "upper", "lower", "right"):
+            v_dir = views_base / v_key
+            v_dir.mkdir(parents=True, exist_ok=True)
+            export_view_yaml(v_dir, v_key)
+            print(f"[+] 16-Class YOLO data config written for {v_key}: {v_dir / 'data.yaml'}")
+
+    print(f"[+] Dataset preparation completed successfully.")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,8 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
-from ..data.converter_yolo import ALL_FDI_LABELS, CLASS_TO_FDI, MIRROR_FDI
+from ..data.converter_yolo import ALL_FDI_LABELS, CLASS_TO_FDI, MIRROR_FDI, VIEW_CLASS_TO_FDI
+
 
 
 @dataclass
@@ -69,6 +70,21 @@ class YoloToothDetector:
             for k, w in weights.items():
                 self._models[k] = YOLO(str(w))
 
+    @classmethod
+    def from_hf_views(
+        cls,
+        repo_id: str = "ahmedbassuni61/DinoDental",
+        subfolder: str = "yolo26n_views",
+        device: str | int = "cpu",
+        conf: float = 0.25,
+        iou: float = 0.7,
+        revision: str = "main",
+    ) -> YoloToothDetector:
+        """Convenience loader for the 4 view-specific YOLO26n models from Hugging Face."""
+        from ..utils.hf_hub import download_view_weights
+        weights = download_view_weights(repo_id=repo_id, subfolder=subfolder, revision=revision)
+        return cls(weights=weights, device=str(device), conf=conf, iou=iou)
+
     def _get_model(self, view_label: str) -> tuple[YOLO, bool]:
         """Returns the appropriate YOLO model and whether to mirror horizontally."""
         if "unified" in self._models:
@@ -115,16 +131,30 @@ class YoloToothDetector:
         scores = results.boxes.conf.cpu().numpy().reshape(-1)
         classes = results.boxes.cls.cpu().numpy().astype(int).reshape(-1)
 
-        names = results.names or CLASS_TO_FDI
+        # Standardize view key for class lookup
+        v_key = "front"
+        if view_label in ("upper_occlusal", "upper", "Upper"):
+            v_key = "upper"
+        elif view_label in ("lower_occlusal", "lower", "Down"):
+            v_key = "lower"
+        elif view_label in ("right_buccal", "right", "Right", "left_buccal", "left", "Left", "lateral"):
+            v_key = "right"
+
+        names = results.names or VIEW_CLASS_TO_FDI.get(v_key, CLASS_TO_FDI)
 
         for box, score, cls_id in zip(boxes, scores, classes):
             # Parse FDI from class name or class ID
             cls_name = names.get(cls_id, str(cls_id))
+            fdi = None
             try:
-                # Class name could be '17' or 'tooth_17' or index
+                # Class name could be '17' or 'tooth_17'
                 fdi = int(str(cls_name)[-2:])
             except (ValueError, TypeError):
-                fdi = CLASS_TO_FDI.get(cls_id, None)
+                pass
+
+            if fdi is None or fdi < 11 or fdi > 48:
+                v_map = VIEW_CLASS_TO_FDI.get(v_key, CLASS_TO_FDI)
+                fdi = v_map.get(cls_id, None)
 
             # Mirror coordinates and remap FDI if mirrored
             if should_mirror:
@@ -143,3 +173,4 @@ class YoloToothDetector:
             )
 
         return ToothDetectionResult(detections=detections, image_shape=(h, w))
+

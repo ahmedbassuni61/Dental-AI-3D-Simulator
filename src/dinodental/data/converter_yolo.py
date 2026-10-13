@@ -21,6 +21,33 @@ ALL_FDI_LABELS = [
 FDI_TO_CLASS = {fdi: i for i, fdi in enumerate(ALL_FDI_LABELS)}
 CLASS_TO_FDI = {i: fdi for i, fdi in enumerate(ALL_FDI_LABELS)}
 
+# Canonical view-specific 16-class subsets matching SegmentAnyTooth clinical anatomy:
+# - Upper: 16 maxillary permanent teeth (Quadrants 1 & 2)
+# - Lower: 16 mandibular permanent teeth (Quadrants 4 & 3)
+# - Front: 16 anterior and premolar teeth visible from frontal smile view
+# - Right: 16 right-quadrant teeth (Left view uses right model with mirror reflection & class remapping)
+VIEW_FDI_LABELS: dict[str, list[int]] = {
+    "upper": [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28],
+    "upper_occlusal": [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28],
+    "lower": [48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38],
+    "lower_occlusal": [48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38],
+    "front": [14, 13, 12, 11, 21, 22, 23, 24, 44, 43, 42, 41, 31, 32, 33, 34],
+    "frontal": [14, 13, 12, 11, 21, 22, 23, 24, 44, 43, 42, 41, 31, 32, 33, 34],
+    "right": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
+    "lateral": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
+    "right_buccal": [18, 17, 16, 15, 14, 13, 12, 11, 48, 47, 46, 45, 44, 43, 42, 41],
+}
+
+VIEW_FDI_TO_CLASS: dict[str, dict[int, int]] = {
+    view: {fdi: idx for idx, fdi in enumerate(fdis)}
+    for view, fdis in VIEW_FDI_LABELS.items()
+}
+
+VIEW_CLASS_TO_FDI: dict[str, dict[int, int]] = {
+    view: {idx: fdi for idx, fdi in enumerate(fdis)}
+    for view, fdis in VIEW_FDI_LABELS.items()
+}
+
 # FDI remapping under horizontal reflection (bilateral mirror symmetry)
 # 1x <-> 2x, 3x <-> 4x
 MIRROR_FDI = {
@@ -29,6 +56,7 @@ MIRROR_FDI = {
     31: 41, 32: 42, 33: 43, 34: 44, 35: 45, 36: 46, 37: 47, 38: 48,
     41: 31, 42: 32, 43: 33, 44: 34, 45: 35, 46: 36, 47: 37, 48: 38,
 }
+
 
 
 def tooth_to_yolo_bbox(

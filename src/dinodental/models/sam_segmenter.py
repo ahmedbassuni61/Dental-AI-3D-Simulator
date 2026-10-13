@@ -1,4 +1,4 @@
-"""Promptable SAM segmenter wrapper for box-prompted tooth mask extraction."""
+"""Promptable SAM segmenter wrapper supporting Light HQ-SAM (ViT-Tiny) and Ultralytics SAM."""
 
 from __future__ import annotations
 
@@ -7,31 +7,141 @@ from typing import Any
 
 import cv2
 import numpy as np
+import torch
 
 
 class SamToothSegmenter:
-    """Tooth instance segmenter prompted by YOLO bounding boxes."""
+    """Tooth instance segmenter prompted by YOLO bounding boxes.
+
+    Supports:
+    1. Light HQ-SAM ViT-Tiny ('segmentanytooth_vit_tiny.pt', 'vit_tiny', or 'sam_hq_vit_tiny.pt')
+    2. Ultralytics SAM ('sam_b.pt', 'mobile_sam.pt', 'sam2.pt')
+    3. Morphology/contour heuristic fallback
+    """
 
     def __init__(
         self,
         weights: str | Path | None = None,
-        device: str = "cpu",
+        device: str | int = "cpu",
+        sam_batch_size: int = 10,
     ):
-        self.device = device
+        self.device = str(device)
         self.weights = weights
+        self.sam_batch_size = sam_batch_size
         self._sam = None
+        self._predictor = None
+        self._mode = "none"  # 'hq_tiny', 'ultralytics', or 'fallback'
         self._is_loaded = False
 
     def _load(self):
-        if not self._is_loaded:
-            if self.weights is not None:
+        if self._is_loaded:
+            return
+
+        if self.weights is not None:
+            w_str = str(self.weights).lower()
+
+            # 1. Try Light HQ-SAM ViT-Tiny
+            if "vit_tiny" in w_str or "segmentanytooth" in w_str or "hq" in w_str:
+                try:
+                    from segment_anything_hq import sam_model_registry
+                    from segment_anything_hq.modeling import Sam
+                    from segment_anything_hq.utils.transforms import ResizeLongestSide
+
+                    ckpt_path = str(self.weights)
+                    model_type = "vit_tiny"
+                    sam = sam_model_registry[model_type](checkpoint=ckpt_path)
+                    target_dev = "cuda" if "cuda" in self.device or self.device in ("0", "1") else "cpu"
+                    if target_dev == "cuda" and not torch.cuda.is_available():
+                        target_dev = "cpu"
+                    sam = sam.to(target_dev)
+                    sam.eval()
+                    self._sam = sam
+                    self._mode = "hq_tiny"
+                    print(f"[+] Loaded Light HQ-SAM ({model_type}) on {target_dev}.")
+                except Exception as e:
+                    print(f"[!] Notice: Could not load via segment_anything_hq ({e}). Trying Ultralytics SAM...")
+
+            # 2. Try Ultralytics SAM (sam_b.pt, mobile_sam.pt, etc.)
+            if self._sam is None:
                 try:
                     from ultralytics import SAM
                     self._sam = SAM(str(self.weights))
+                    self._mode = "ultralytics"
+                    print(f"[+] Loaded Ultralytics SAM ({self.weights}) on {self.device}.")
                 except Exception as e:
                     print(f"[!] Warning: Could not initialize SAM ({self.weights}): {e}")
                     self._sam = None
-            self._is_loaded = True
+                    self._mode = "fallback"
+        else:
+            self._mode = "fallback"
+
+        self._is_loaded = True
+
+    @torch.no_grad()
+    def _segment_hq_tiny(
+        self,
+        image_bgr: np.ndarray,
+        boxes: np.ndarray,
+    ) -> list[np.ndarray]:
+        """Segment using Light HQ-SAM predictor with batching."""
+        from segment_anything_hq.utils.transforms import ResizeLongestSide
+
+        h, w = image_bgr.shape[:2]
+        rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        target_dev = next(self._sam.parameters()).device
+
+        # Resize image for encoder
+        transform = ResizeLongestSide(self._sam.image_encoder.img_size)
+        input_image = transform.apply_image(rgb)
+        input_image_torch = torch.as_tensor(input_image, device=target_dev)
+        input_image_torch = input_image_torch.permute(2, 0, 1).contiguous()[None, :, :, :]
+
+        # Image embedding
+        original_size = (h, w)
+        input_size = tuple(input_image_torch.shape[-2:])
+        features = self._sam.image_encoder(self._sam.preprocess(input_image_torch))
+
+        # Batch box prediction
+        batch_boxes = np.split(boxes, range(self.sam_batch_size, len(boxes), self.sam_batch_size))
+        all_masks: list[np.ndarray] = []
+
+        for b_box in batch_boxes:
+            if len(b_box) == 0:
+                continue
+            box_tensor = torch.as_tensor(b_box, dtype=torch.float32, device=target_dev)
+            box_transformed = transform.apply_boxes_torch(box_tensor, original_size)
+
+            # Prompt sparse embeddings
+            sparse_embeddings, dense_embeddings = self._sam.prompt_encoder(
+                points=None,
+                boxes=box_transformed,
+                masks=None,
+            )
+
+            # Predict masks
+            low_res_masks, iou_predictions = self._sam.mask_decoder(
+                image_embeddings=features,
+                image_pe=self._sam.prompt_encoder.get_dense_pe(),
+                sparse_prompt_embeddings=sparse_embeddings,
+                dense_prompt_embeddings=dense_embeddings,
+                multimask_output=False,
+                hq_token_only=False,
+            )
+
+            upscaled = self._sam.postprocess_masks(
+                low_res_masks,
+                input_size=input_size,
+                original_size=original_size,
+            )
+            bin_masks = (upscaled > self._sam.mask_threshold).squeeze(1).cpu().numpy()
+
+            if bin_masks.ndim == 2:
+                all_masks.append(bin_masks)
+            else:
+                for m in bin_masks:
+                    all_masks.append(m)
+
+        return all_masks
 
     def segment(
         self,
@@ -48,7 +158,17 @@ class SamToothSegmenter:
         boxes = np.array(boxes_xyxy, dtype=np.float32).reshape(-1, 4)
         masks: list[np.ndarray] = []
 
-        if self._sam is not None:
+        # Branch 1: Light HQ-SAM
+        if self._mode == "hq_tiny" and self._sam is not None:
+            try:
+                masks = self._segment_hq_tiny(image_bgr, boxes)
+                if len(masks) == len(boxes):
+                    return masks
+            except Exception as e:
+                print(f"[!] Warning: HQ-SAM execution error ({e}), falling back...")
+
+        # Branch 2: Ultralytics SAM
+        if self._sam is not None and self._mode == "ultralytics":
             try:
                 results = self._sam.predict(
                     image_bgr,
@@ -59,7 +179,6 @@ class SamToothSegmenter:
                 if results.masks is not None:
                     raw_masks = results.masks.data.cpu().numpy()
                     for m in raw_masks:
-                        # Resize to original image dimensions if needed
                         if m.shape[:2] != (h, w):
                             m = cv2.resize(m.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
                         masks.append(m > 0.5)
@@ -68,7 +187,7 @@ class SamToothSegmenter:
             except Exception:
                 pass
 
-        # Robust GrabCut / morphology heuristic fallback if SAM model unavailable
+        # Branch 3: Heuristic fallback
         for box in boxes:
             x1, y1, x2, y2 = [int(round(v)) for v in box]
             x1 = max(0, min(w - 1, x1))
@@ -76,8 +195,6 @@ class SamToothSegmenter:
             y1 = max(0, min(h - 1, y1))
             y2 = max(y1 + 1, min(h, y2))
 
-            mask = np.zeros((h, w), dtype=bool)
-            # Create an elliptical / rounded mask inside the bounding box
             bw = x2 - x1
             bh = y2 - y1
             center = (x1 + bw // 2, y1 + bh // 2)

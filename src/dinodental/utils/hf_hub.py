@@ -606,11 +606,42 @@ results[0].show()
 
     def on_train_end(self, trainer=None):
         """Called directly by Ultralytics trainer when full training concludes."""
-        if trainer is not None:
-            rank = getattr(trainer, "rank", -1)
-            if rank not in (-1, 0):
-                return
-            if hasattr(trainer, "save_dir") and trainer.save_dir:
-                self.run_dir = Path(trainer.save_dir)
-
         self.check_and_upload()
+
+
+def download_view_weights(
+    repo_id: str = "ahmedbassuni61/DinoDental",
+    subfolder: str = "yolo26n_views",
+    views: tuple[str, ...] = ("front", "upper", "lower", "right"),
+    revision: str = "main",
+) -> dict[str, str]:
+    """Download the 4 view-specific YOLO checkpoints from Hugging Face subfolder.
+
+    Returns a dict mapping view name ('front', 'upper', 'lower', 'right') to
+    the local cached weight path.
+    """
+    from huggingface_hub import hf_hub_download
+
+    weights_by_view: dict[str, str] = {}
+    for v in views:
+        # Look for standard subfolder naming conventions
+        candidates = [
+            f"{subfolder}/best_{v}.pt",
+            f"{subfolder}/{v}/best.pt",
+            f"{subfolder}/{v}.pt",
+        ]
+        found_path = None
+        for filename in candidates:
+            try:
+                found_path = hf_hub_download(repo_id=repo_id, filename=filename, revision=revision)
+                break
+            except Exception:
+                continue
+
+        if found_path is not None:
+            weights_by_view[v] = found_path
+        else:
+            print(f"[!] Notice: View weights for '{v}' not yet in '{repo_id}/{subfolder}'.")
+
+    return weights_by_view
+
