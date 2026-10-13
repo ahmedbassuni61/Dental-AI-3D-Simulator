@@ -168,7 +168,8 @@ def export_image_to_yolo(
 
     if mirror_horizontal:
         stem += "_mirrored"
-        out_img_path = images_dir / f"{stem}.png"
+        ext = rec.image_path.suffix.lower() if rec.image_path.suffix else ".png"
+        out_img_path = images_dir / f"{stem}{ext}"
         im = cv2.imread(str(rec.image_path))
         if im is None:
             return False
@@ -196,7 +197,12 @@ def export_image_to_yolo(
                 )
             )
         instances = mirrored_instances
-        cv2.imwrite(str(out_img_path), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if ext in (".jpg", ".jpeg"):
+            cv2.imwrite(str(out_img_path), im, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        elif ext == ".png":
+            cv2.imwrite(str(out_img_path), im, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+        else:
+            cv2.imwrite(str(out_img_path), im)
     else:
         out_img_path = images_dir / f"{stem}{rec.image_path.suffix}"
         # Fast path: read dimensions from image header without pixel decoding
