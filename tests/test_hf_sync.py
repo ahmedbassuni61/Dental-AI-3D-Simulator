@@ -113,6 +113,38 @@ class TestHuggingFaceSyncHierarchy(unittest.TestCase):
         uploaded_paths = [call.kwargs.get("path_in_repo") for call in sync.api.upload_file.call_args_list]
         self.assertIn("runs/run_callback_test/best.pt", uploaded_paths)
 
+    @patch("dinodental.utils.hf_hub.HuggingFaceSync._init_repo")
+    @patch("dinodental.utils.hf_hub.HuggingFaceSync._resolve_token", return_value="dummy_token")
+    def test_fitness_improvement_uploads_even_if_map50_lower(self, mock_tok, mock_init):
+        sync = HuggingFaceSync(
+            run_dir=self.run_dir,
+            run_name="run_fitness_test",
+            repo_id="test/repo",
+            update_overall_best=False,
+        )
+        sync.api = MagicMock()
+
+        # Epoch 1: High mAP50 (0.8820), moderate mAP50-95 (0.7000) -> Fitness: 0.7182
+        df1 = pd.DataFrame([{"epoch": 1, "metrics/mAP50(B)": 0.8820, "metrics/mAP50-95(B)": 0.7000}])
+        df1.to_csv(self.run_dir / "results.csv", index=False)
+        self.assertTrue(sync.check_and_upload())
+        self.assertEqual(sync.last_uploaded_epoch, 1)
+
+        sync.api.upload_file.reset_mock()
+
+        # Epoch 2: Slightly lower mAP50 (0.8810), but much higher mAP50-95 (0.7600) -> Fitness: 0.7721 (Better overall model!)
+        df2 = pd.DataFrame([
+            {"epoch": 1, "metrics/mAP50(B)": 0.8820, "metrics/mAP50-95(B)": 0.7000},
+            {"epoch": 2, "metrics/mAP50(B)": 0.8810, "metrics/mAP50-95(B)": 0.7600},
+        ])
+        df2.to_csv(self.run_dir / "results.csv", index=False)
+
+        # Must upload because YOLO fitness improved!
+        self.assertTrue(sync.check_and_upload())
+        self.assertEqual(sync.last_uploaded_epoch, 2)
+        uploaded_paths = [call.kwargs.get("path_in_repo") for call in sync.api.upload_file.call_args_list]
+        self.assertIn("runs/run_fitness_test/best.pt", uploaded_paths)
+
 
 if __name__ == "__main__":
     unittest.main()

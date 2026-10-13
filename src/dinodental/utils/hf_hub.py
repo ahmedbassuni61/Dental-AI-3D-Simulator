@@ -58,7 +58,9 @@ class HuggingFaceSync:
 
         # Track best score for this specific run (starts at -1.0 so run best is always tracked)
         self.run_best_map50 = -1.0
+        self.run_best_fitness = -1.0
         self.last_uploaded_epoch = -1
+        self.last_best_mtime = 0.0
 
         # Track overall champion score across all runs
         if overall_best_map50 is not None:
@@ -311,10 +313,28 @@ class HuggingFaceSync:
                 map50_col = map50_candidates[0]
                 current_map50 = float(df.iloc[-1][map50_col])
 
-                if current_map50 > self.run_best_map50 and latest_epoch != self.last_uploaded_epoch:
+                # Locate mAP50-95 column to compute official YOLO fitness: fitness = 0.1 * mAP50 + 0.9 * mAP50-95
+                map50_95_candidates = [c for c in df.columns if "mAP50-95(B)" in c or "mAP50-95" in c or "metrics/mAP50-95" in c]
+                current_map50_95 = float(df.iloc[-1][map50_95_candidates[0]]) if map50_95_candidates else 0.0
+
+                # Official Ultralytics fitness metric
+                current_fitness = 0.1 * current_map50 + 0.9 * current_map50_95
+
+                # Detect if YOLO updated best.pt on disk or fitness / mAP50 improved
+                best_mtime = best_weight.stat().st_mtime if best_weight.exists() else 0.0
+                file_mtime_updated = best_mtime > getattr(self, "last_best_mtime", 0.0)
+                fitness_improved = current_fitness > getattr(self, "run_best_fitness", -1.0)
+                map50_improved = current_map50 > self.run_best_map50
+
+                is_new_best = (fitness_improved or map50_improved or file_mtime_updated)
+
+                if is_new_best and latest_epoch != self.last_uploaded_epoch:
                     prev_run_best = self.run_best_map50
-                    self.run_best_map50 = current_map50
+                    prev_fitness = getattr(self, "run_best_fitness", -1.0)
+                    self.run_best_fitness = max(prev_fitness, current_fitness)
+                    self.run_best_map50 = max(self.run_best_map50, current_map50)
                     self.last_uploaded_epoch = latest_epoch
+                    self.last_best_mtime = best_mtime
 
                     time.sleep(1.0)
                     results_png = active_dir / "results.png"
@@ -326,11 +346,15 @@ class HuggingFaceSync:
                         dest_weight = f"{self.run_folder}/best.pt"
                         dest_csv = f"{self.run_folder}/results.csv"
                         dest_png = f"{self.run_folder}/results.png"
-                        run_commit = f"[{self.run_name}] Epoch {latest_epoch}: Run best mAP50 = {current_map50:.4f}"
+                        run_commit = (
+                            f"[{self.run_name}] Epoch {latest_epoch}: Best model "
+                            f"(Fitness: {current_fitness:.4f}, mAP50: {current_map50:.4f}, mAP50-95: {current_map50_95:.4f})"
+                        )
 
                         print(
-                            f"\n[HF Run Best Update] Epoch {latest_epoch}: Run best mAP50 = {current_map50:.4f} "
-                            f"(previous: {max(prev_run_best, 0.0):.4f}). Uploading to '{self.run_folder}/'..."
+                            f"\n[HF Run Best Update] Epoch {latest_epoch}: Best model updated "
+                            f"(Fitness: {current_fitness:.4f}, mAP50: {current_map50:.4f}, mAP50-95: {current_map50_95:.4f}). "
+                            f"Uploading to '{self.run_folder}/'..."
                         )
 
                         self.api.upload_file(
@@ -437,9 +461,12 @@ class HuggingFaceSync:
             r_candidates = [c for c in row.index if "recall" in c.lower()]
             r_val = float(row[r_candidates[0]]) if r_candidates else 0.0
 
+            fitness = 0.1 * map50 + 0.9 * map50_95
+
             content = f"""# Experiment Run: `{self.run_name}`
 
-- **Run Best mAP@50**: **{map50:.4f}** (Epoch {epoch})
+- **YOLO Fitness Score**: **{fitness:.4f}** (0.1×mAP50 + 0.9×mAP50-95)
+- **mAP@50**: **{map50:.4f}** (Epoch {epoch})
 - **mAP@50-95**: {map50_95:.4f}
 - **Precision**: {p_val:.4f}
 - **Recall**: {r_val:.4f}
