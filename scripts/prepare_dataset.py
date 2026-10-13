@@ -42,6 +42,7 @@ def parse_args():
     parser.add_argument("--n-val", type=int, default=100, help="Number of validation patients (default: 100 for 10% split)")
     parser.add_argument("--n-test", type=int, default=100, help="Number of test patients (default: 100 for 10% split)")
     parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads for image processing (default: 4)")
+    parser.add_argument("--skip-lateral", action="store_true", help="Skip left and right lateral views for maximum speed (pure symlinks)")
     parser.add_argument("--max-patients", type=int, default=None, help="Optional maximum number of patients to convert (e.g. 10)")
     return parser.parse_args()
 
@@ -112,6 +113,8 @@ def main():
         split_name = splits.get_split_name(pkey)
 
         for view_label, im_rec in prec.images.items():
+            if args.skip_lateral and view_label in ("left_buccal", "right_buccal", "Left", "Right", "left", "right"):
+                continue
             if args.views and view_label not in args.views:
                 continue
             if not im_rec.is_complete:
@@ -208,11 +211,12 @@ def main():
     # Write out YOLO dataset config data.yaml for each view
     if run_views:
         views_base = out_dir if args.view_mode == "views" else (out_dir.parent / "yolo_views")
-        for v_key in ("front", "upper", "lower", "right"):
+        views_to_export = ("front", "upper", "lower") if args.skip_lateral else ("front", "upper", "lower", "right")
+        for v_key in views_to_export:
             v_dir = views_base / v_key
             v_dir.mkdir(parents=True, exist_ok=True)
             export_view_yaml(v_dir, v_key)
-            print(f"[+] 16-Class YOLO data config written for {v_key}: {v_dir / 'data.yaml'}")
+            print(f"[+] YOLO data config written for {v_key}: {v_dir / 'data.yaml'}")
 
     print(f"[+] Dataset preparation completed successfully.")
 

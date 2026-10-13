@@ -134,8 +134,9 @@ if patient_dirs:
 ''')
 
 # Cell 9 & 10
-add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits & 4 View-Specific Subsets
-Exports 4 independent datasets into `data/yolo_views/{front, upper, lower, right}` (Front/Upper/Lower: 16 classes, Right/Lateral: 24 classes including contralateral anterior teeth).
+add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits (Front, Upper, Lower)
+Prepares 3 independent datasets into `data/yolo_views/{front, upper, lower}` (16 classes each).
+Right & Left lateral views are skipped for speed (`--skip-lateral` uses pure 0-byte symlinks, finishing in seconds).
 ''')
 add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
 
@@ -148,12 +149,13 @@ add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
     --n-val 100 \\
     --n-test 100 \\
     --workers 4 \\
+    --skip-lateral \\
     --seed 42
 ''')
 
 # Cell 11 & 12
 add_md('''## 6. Distributed 2-GPU YOLO26n Training (DDP) with Isolated Hugging Face Sync
-Trains Front, Upper, Lower, and Right models sequentially on Dual T4 GPUs using native DDP (`device=[0, 1]`).
+Trains Front, Upper, and Lower models sequentially on Dual T4 GPUs using native DDP (`device=[0, 1]`).
 Checkpoints are automatically synchronized to Hugging Face under the **`yolo26n_views/`** subfolder, **never overwriting root `best.pt`**.
 ''')
 add_code('''import sys
@@ -166,7 +168,8 @@ for mod in list(sys.modules.keys()):
 from ultralytics import YOLO
 from dinodental.utils import HuggingFaceSync
 
-VIEWS = ["front", "upper", "lower", "right"]
+# Lateral (right/left) skipped for speed: trains front, upper, lower only
+VIEWS = ["front", "upper", "lower"]
 PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
 
 for view in VIEWS:
@@ -222,7 +225,7 @@ add_md('''### Method 2: CLI launch via `scripts/train_view_models.py` (Alternati
 You can also launch view training directly from the command line:
 ''')
 add_code('''# !python scripts/train_view_models.py \\
-#     --view all \\
+#     --view front \\
 #     --model yolo26n.pt \\
 #     --configs-dir configs/yolo_views \\
 #     --epochs 100 \\
@@ -233,7 +236,7 @@ add_code('''# !python scripts/train_view_models.py \\
 ''')
 
 # Cell 15 & 16
-add_md('## 7. Interactive UI: Upload Picture & Test 4-View Pipeline with Light HQ-SAM')
+add_md('## 7. Interactive UI: Upload Picture & Test Pipeline with Light HQ-SAM')
 add_code('''import ipywidgets as widgets
 from IPython.display import display, clear_output
 import cv2
@@ -247,18 +250,18 @@ from dinodental.models.sam_segmenter import SamToothSegmenter
 from dinodental.models.tooth_pipeline import ToothFdiPipeline
 from dinodental.utils.visualization import overlay_tooth_predictions
 
-# 1. Load trained 4-View YOLO26n Detectors
+# 1. Load trained YOLO26n Detectors
 view_weights = {}
-for v in ['front', 'upper', 'lower', 'right']:
+for v in ['front', 'upper', 'lower']:
     local_best = Path(f'/kaggle/working/work_dirs/yolo26n_views/{v}/weights/best.pt')
     if local_best.exists():
         view_weights[v] = str(local_best)
 
-if len(view_weights) == 4:
-    print("[*] Using locally trained 4-View YOLO26n checkpoints.")
+if view_weights:
+    print(f"[*] Using locally trained checkpoints for: {list(view_weights.keys())}")
     detector = YoloToothDetector(weights=view_weights, device=0, conf=0.10)
 else:
-    print("[*] Loading 4-View YOLO26n checkpoints from Hugging Face subfolder ('yolo26n_views')...")
+    print("[*] Loading checkpoints from Hugging Face subfolder ('yolo26n_views')...")
     detector = YoloToothDetector.from_hf_views(
         repo_id='ahmedbassuni61/DinoDental',
         subfolder='yolo26n_views',
@@ -360,10 +363,14 @@ for i, fdi in enumerate(ALL_FDI_LABELS):
 # 2. Select Images across View Test Sets
 # -------------------------------------------------------------------------
 VIEW_DIRS = [
-    ('lower_occlusal', Path('/kaggle/working/data/yolo_views/lower/images/test'), Path('/kaggle/working/data/yolo_views/lower/labels/test')),
-    ('upper_occlusal', Path('/kaggle/working/data/yolo_views/upper/images/test'), Path('/kaggle/working/data/yolo_views/upper/labels/test')),
-    ('frontal',        Path('/kaggle/working/data/yolo_views/front/images/test'), Path('/kaggle/working/data/yolo_views/front/labels/test')),
-    ('right_buccal',   Path('/kaggle/working/data/yolo_views/right/images/test'), Path('/kaggle/working/data/yolo_views/right/labels/test')),
+    (v, img_dir, lbl_dir)
+    for v, img_dir, lbl_dir in [
+        ('lower_occlusal', Path('/kaggle/working/data/yolo_views/lower/images/test'), Path('/kaggle/working/data/yolo_views/lower/labels/test')),
+        ('upper_occlusal', Path('/kaggle/working/data/yolo_views/upper/images/test'), Path('/kaggle/working/data/yolo_views/upper/labels/test')),
+        ('frontal',        Path('/kaggle/working/data/yolo_views/front/images/test'), Path('/kaggle/working/data/yolo_views/front/labels/test')),
+        ('right_buccal',   Path('/kaggle/working/data/yolo_views/right/images/test'), Path('/kaggle/working/data/yolo_views/right/labels/test')),
+    ]
+    if img_dir.exists()
 ]
 
 all_items = []
