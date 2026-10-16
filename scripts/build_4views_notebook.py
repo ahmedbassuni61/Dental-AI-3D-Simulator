@@ -233,46 +233,86 @@ Evaluates the best saved weights on the holdout **100 test patients** (`split='t
 ''')
 
 add_code('''import pandas as pd
+import torch
 from pathlib import Path
 from ultralytics import YOLO
+from huggingface_hub import hf_hub_download
 
-# Evaluate Front, Upper, and Lower view detectors
+# Views to evaluate
 VIEWS = ["front", "upper", "lower"]
-PROJECT_DIR = "/kaggle/working/work_dirs/yolo26m_views" if Path("/kaggle/working/work_dirs/yolo26m_views").exists() else "/kaggle/working/work_dirs/yolo26n_views"
+# Preferred model family to evaluate ('yolo26m_views' or 'yolo26n_views')
+MODEL_FAMILY = "yolo26m_views" if Path("/kaggle/working/work_dirs/yolo26m_views").exists() else "yolo26n_views"
+REPO_ID = "ahmedbassuni61/DinoDental"
+
+def resolve_best_weights(view: str, family: str) -> str | None:
+    \"\"\"Finds weights locally (exact or rglob) or auto-downloads from Hugging Face if session was restarted.\"\"\"
+    # 1. Exact path under work_dirs
+    for candidate in [
+        Path(f"/kaggle/working/work_dirs/{family}/{view}/weights/best.pt"),
+        Path(f"/kaggle/working/work_dirs/yolo26m_views/{view}/weights/best.pt"),
+        Path(f"/kaggle/working/work_dirs/yolo26n_views/{view}/weights/best.pt"),
+    ]:
+        if candidate.exists():
+            print(f"[+] Found local checkpoint: {candidate}")
+            return str(candidate)
+
+    # 2. Search anywhere in /kaggle/working for matching best.pt (handles auto-incremented front2, front3)
+    found = list(Path("/kaggle/working").rglob(f"*{view}*/weights/best.pt"))
+    if found:
+        found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        print(f"[+] Located local checkpoint via search: {found[0]}")
+        return str(found[0])
+
+    # 3. Fallback: Automatically download champion from Hugging Face Hub
+    for prefix in [family, "yolo26m_views", "yolo26n_views"]:
+        try:
+            hf_path = hf_hub_download(
+                repo_id=REPO_ID,
+                filename=f"{prefix}/{view}/best.pt",
+            )
+            if hf_path and Path(hf_path).exists():
+                print(f"[+] Auto-downloaded champion from Hugging Face: {prefix}/{view}/best.pt")
+                return str(hf_path)
+        except Exception:
+            continue
+
+    return None
 
 test_records = []
 
 for view in VIEWS:
-    best_weights = Path(f"{PROJECT_DIR}/{view}/weights/best.pt")
-    data_yaml = f"/kaggle/working/data/yolo_views/{view}/data.yaml"
-    
-    if not best_weights.exists():
-        print(f"[!] Notice: {best_weights} not found. Skipping {view}.")
+    data_yaml = Path(f"/kaggle/working/data/yolo_views/{view}/data.yaml")
+    if not data_yaml.exists():
+        print(f"[!] {data_yaml} not found! Please run the dataset preparation cell (Cell 10: prepare_dataset.py) first.")
         continue
-        
-    print(f"\\n{'='*70}\\n[*] Evaluating [{view.upper()}] on Unseen Test Patients (split='test')...\\n{'='*70}")
-    
-    # 1. Load the champion weights from training
-    model = YOLO(str(best_weights))
-    
-    # 2. Run official validation against the hold-out test set
+
+    weights_path = resolve_best_weights(view, MODEL_FAMILY)
+    if not weights_path:
+        print(f"[!] Could not find weights for [{view.upper()}] locally or on Hugging Face. Skipping.")
+        continue
+
+    print(f"\\n{'='*70}\\n[*] Evaluating [{view.upper()}] on 100 Unseen Test Patients (split='test')...\\n{'='*70}")
+
+    # Load model and run test evaluation
+    model = YOLO(weights_path)
+    device_val = [0, 1] if torch.cuda.device_count() > 1 else 0
     metrics = model.val(
-        data=data_yaml,
-        split='test',     # Strictly evaluates images/test
+        data=str(data_yaml),
+        split="test",     # Strictly evaluates images/test
         imgsz=640,
         batch=32,
-        device=[0, 1],    # Dual GPUs
+        device=device_val,
         plots=True,
-        project=f"{PROJECT_DIR}/{view}",
-        name='test_eval',
+        project=f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}",
+        name="test_eval",
     )
-    
+
     mp = float(metrics.box.mp)
     mr = float(metrics.box.mr)
     map50 = float(metrics.box.map50)
     map50_95 = float(metrics.box.map)
     fitness = 0.1 * map50 + 0.9 * map50_95
-    
+
     test_records.append({
         "View": view.upper(),
         "Test Images": metrics.box.n,
@@ -283,34 +323,33 @@ for view in VIEWS:
         "Fitness": f"{fitness:.4f}",
     })
 
-# 3. Print clean markdown summary table
-df_test = pd.DataFrame(test_records)
-print("\\n" + "="*70)
-print("OFFICIAL TEST COHORT BENCHMARK RESULTS (100 Patients / Zero Leakage)")
-print("="*70)
-print(df_test.to_markdown(index=False))
+if test_records:
+    df_test = pd.DataFrame(test_records)
+    print("\\n" + "="*70)
+    print(f"OFFICIAL TEST COHORT BENCHMARK RESULTS ({MODEL_FAMILY} - 100 Patients / Zero Leakage)")
+    print("="*70)
+    print(df_test.to_markdown(index=False))
 
-# 4. Optional: Sync test evaluation plots & metrics to Hugging Face
-try:
-    from huggingface_hub import HfApi
-    from dinodental.utils.hf_hub import HuggingFaceSync
-    hf_sync = HuggingFaceSync(run_dir=PROJECT_DIR, repo_id='ahmedbassuni61/DinoDental')
-    if hf_sync.token:
-        api = HfApi(token=hf_sync.token)
-        folder_prefix = Path(PROJECT_DIR).name
-        for view in VIEWS:
-            eval_dir = Path(f"{PROJECT_DIR}/{view}/test_eval")
-            if eval_dir.exists():
-                api.upload_folder(
-                    folder_path=str(eval_dir),
-                    path_in_repo=f"{folder_prefix}/{folder_prefix}_{view}/test_eval",
-                    repo_id='ahmedbassuni61/DinoDental',
-                    repo_type='model',
-                    commit_message=f"[{view.upper()}] Upload holdout test evaluation metrics and curves",
-                )
-        print("[+] Test evaluation metrics and plots successfully synced to Hugging Face!")
-except Exception as e:
-    print(f"[!] HF upload notice: {e}")
+    # Optional: Sync test evaluation plots & metrics to Hugging Face
+    try:
+        from huggingface_hub import HfApi
+        from dinodental.utils.hf_hub import HuggingFaceSync
+        hf_sync = HuggingFaceSync(run_dir=f"/kaggle/working/work_dirs/{MODEL_FAMILY}", repo_id=REPO_ID)
+        if hf_sync.token:
+            api = HfApi(token=hf_sync.token)
+            for view in VIEWS:
+                eval_dir = Path(f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}/test_eval")
+                if eval_dir.exists():
+                    api.upload_folder(
+                        folder_path=str(eval_dir),
+                        path_in_repo=f"{MODEL_FAMILY}/{view}/test_eval",
+                        repo_id=REPO_ID,
+                        repo_type="model",
+                        commit_message=f"[{view.upper()}] Upload holdout test evaluation metrics and curves",
+                    )
+            print("[+] Test evaluation metrics and plots successfully synced to Hugging Face!")
+    except Exception as e:
+        print(f"[!] HF upload notice: {e}")
 ''')
 
 # Cell 13 & 14
