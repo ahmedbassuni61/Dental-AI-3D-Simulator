@@ -313,9 +313,13 @@ for view in VIEWS:
     map50_95 = float(metrics.box.map)
     fitness = 0.1 * map50 + 0.9 * map50_95
 
+    num_imgs = len(metrics.nt_per_image) if getattr(metrics, "nt_per_image", None) is not None else 100
+    num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
+
     test_records.append({
         "View": view.upper(),
-        "Test Images": metrics.box.n,
+        "Test Images": num_imgs,
+        "Instances": num_instances,
         "Precision": f"{mp:.4f}",
         "Recall": f"{mr:.4f}",
         "mAP50": f"{map50:.4f}",
