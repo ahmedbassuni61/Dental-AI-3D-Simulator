@@ -284,9 +284,11 @@ for view in VIEWS:
     
     save_dir = getattr(results, "save_dir", None) or getattr(model.trainer, "save_dir", RUN_DIR)
     print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
-    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26m_views/{RUN_NAME}")
 
-    # Finalize W&B logger (flushes all epoch metrics, uploads diagnostic plots, summary & model artifact)
+    # Finalize Hugging Face sync (uploads final complete results.csv, updated README card, and champion best.pt)
+    hf_sync.finish_training(save_dir=save_dir)
+
+    # Finalize W&B logger (flushes all epoch metrics, uploads summary)
     best_weight_file = Path(save_dir) / "weights" / "best.pt"
     wandb_logger.finish_training(weights_path=best_weight_file)
 ''')

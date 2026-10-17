@@ -496,6 +496,7 @@ class HuggingFaceSync:
     def _upload_run_readme(self, row, epoch: int, map50: float):
         """Uploads a run-specific markdown overview to runs/<run_name>/README.md."""
         try:
+            import tempfile
             map50_95_candidates = [c for c in row.index if "mAP50-95" in c]
             map50_95 = float(row[map50_95_candidates[0]]) if map50_95_candidates else 0.0
 
@@ -507,29 +508,37 @@ class HuggingFaceSync:
 
             fitness = 0.1 * map50 + 0.9 * map50_95
 
-            content = f"""# Experiment Run: `{self.run_name}`
+            lines = [
+                f"# YOLO26m FDI Tooth Detector: `{self.run_name}` View",
+                "",
+                f"- **Model Family**: `YOLO26m`",
+                f"- **Arch View**: `{self.run_name.upper()}`",
+                f"- **Champion Epoch**: **{epoch}**",
+                f"- **Composite Fitness**: **{fitness:.4f}**",
+                "",
+                "### Validation Benchmark Summary",
+                "",
+                "| Metric | Score | Percentage |",
+                "| :--- | :---: | :---: |",
+                f"| **Precision** | `{p_val:.4f}` | **{p_val * 100:.1f}%** |",
+                f"| **Recall** | `{r_val:.4f}` | **{r_val * 100:.1f}%** |",
+                f"| **mAP@50** | `{map50:.4f}` | **{map50 * 100:.1f}%** |",
+                f"| **mAP@50-95** | `{map50_95:.4f}` | **{map50_95 * 100:.1f}%** |",
+                f"| **Composite Fitness** | `{fitness:.4f}` | **{fitness * 100:.1f}%** |",
+                "",
+                "### How to Load This Checkpoint",
+                "",
+                "```python",
+                "from ultralytics import YOLO",
+                "from huggingface_hub import hf_hub_download",
+                "",
+                f'checkpoint_path = hf_hub_download(repo_id="{self.repo_id}", filename="{self.run_folder}/best.pt")',
+                "model = YOLO(checkpoint_path)",
+                "```",
+                "",
+            ]
+            content = "\n".join(lines)
 
-- **YOLO Fitness Score**: **{fitness:.4f}** (0.1×mAP50 + 0.9×mAP50-95)
-- **mAP@50**: **{map50:.4f}** (Epoch {epoch})
-- **mAP@50-95**: {map50_95:.4f}
-- **Precision**: {p_val:.4f}
-- **Recall**: {r_val:.4f}
-
-### Load This Run's Checkpoint
-
-```python
-from ultralytics import YOLO
-import huggingface_hub
-
-# Download run-specific checkpoint
-checkpoint_path = huggingface_hub.hf_hub_download(
-    repo_id="{self.repo_id}",
-    filename="{self.run_folder}/best.pt",
-    revision="{self.branch}",
-)
-model = YOLO(checkpoint_path)
-```
-"""
             with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".md", delete=False) as f:
                 f.write(content)
                 temp_path = f.name
@@ -540,7 +549,7 @@ model = YOLO(checkpoint_path)
                 repo_id=self.repo_id,
                 repo_type="model",
                 revision=self.branch,
-                commit_message=f"[{self.run_name}] Update run card (Epoch {epoch}, mAP50 {map50:.4f})",
+                commit_message=f"[{self.run_name}] Update run card (Epoch {epoch}, Fitness {fitness:.4f}, mAP50 {map50:.4f})",
             )
             try:
                 os.unlink(temp_path)
@@ -548,6 +557,82 @@ model = YOLO(checkpoint_path)
                 pass
         except Exception:
             pass
+
+    def finish_training(self, save_dir: Optional[str | Path] = None):
+        """Finalizes training synchronization, uploads final results.csv, README card, and champion weights."""
+        if save_dir:
+            self.run_dir = Path(save_dir)
+
+        # 1. Check if the final model state qualifies as a new champion
+        self.check_and_upload()
+
+        # 2. Always ensure the full final results.csv and updated README.md are pushed to Hugging Face
+        if not self.api:
+            if self.token:
+                try:
+                    from huggingface_hub import HfApi
+                    self.api = HfApi(token=self.token)
+                except Exception:
+                    return
+            else:
+                return
+
+        if not self.repo_id or not self.run_folder:
+            return
+
+        active_dir = self._get_active_run_dir()
+        csv_path = active_dir / "results.csv"
+        results_png = active_dir / "results.png"
+
+        if not csv_path.exists():
+            return
+
+        try:
+            import pandas as pd
+            df = pd.read_csv(csv_path)
+            if df.empty:
+                return
+            df.columns = [c.strip() for c in df.columns]
+            epoch_col = "epoch" if "epoch" in df.columns else df.columns[0]
+            latest_epoch = int(df.iloc[-1][epoch_col])
+
+            map50_cols = [c for c in df.columns if "mAP50(B)" in c or c == "mAP50" or "metrics/mAP50" in c]
+            map95_cols = [c for c in df.columns if "mAP50-95(B)" in c or "mAP50-95" in c or "metrics/mAP50-95" in c]
+
+            current_map50 = float(df.iloc[-1][map50_cols[0]]) if map50_cols else 0.0
+            current_map95 = float(df.iloc[-1][map95_cols[0]]) if map95_cols else 0.0
+            current_fitness = 0.1 * current_map50 + 0.9 * current_map95
+
+            # Upload final complete results.csv
+            self.api.upload_file(
+                path_or_fileobj=str(csv_path),
+                path_in_repo=f"{self.run_folder}/results.csv",
+                repo_id=self.repo_id,
+                repo_type="model",
+                revision=self.branch,
+                commit_message=f"[{self.run_name}] Final results.csv (Epoch {latest_epoch}, Fitness: {current_fitness:.4f}, mAP50: {current_map50:.4f})",
+            )
+
+            # Upload final updated README.md card
+            self._upload_run_readme(df.iloc[-1], latest_epoch, current_map50)
+
+            # Upload results.png if available
+            if results_png.exists():
+                try:
+                    self.api.upload_file(
+                        path_or_fileobj=str(results_png),
+                        path_in_repo=f"{self.run_folder}/results.png",
+                        repo_id=self.repo_id,
+                        repo_type="model",
+                        revision=self.branch,
+                        commit_message=f"[{self.run_name}] Final metric curves (Epoch {latest_epoch})",
+                    )
+                except Exception:
+                    pass
+
+            print(f"[+] Hugging Face final sync complete for [{self.run_name.upper()}]: https://huggingface.co/{self.repo_id}/tree/{self.branch}/{self.run_folder}")
+        except Exception as e:
+            print(f"[!] HF final sync notice: {e}")
 
     def _upload_overall_readme(self, row, epoch: int, map50: float):
         """Uploads the repository root README.md for the overall champion model."""
