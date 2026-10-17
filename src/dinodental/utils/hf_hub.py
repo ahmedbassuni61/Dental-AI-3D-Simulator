@@ -34,6 +34,7 @@ class HuggingFaceSync:
         update_overall_best: bool = True,
         overall_best_map50: Optional[float] = None,
         branch: str = "main",
+        ignore_remote_best: bool = False,
         **kwargs,
     ):
         self.run_dir = Path(run_dir)
@@ -45,6 +46,7 @@ class HuggingFaceSync:
         self.runs_prefix = runs_prefix.strip("/")
         self.update_overall_best = update_overall_best
         self.branch = branch
+        self.ignore_remote_best = ignore_remote_best
 
         # Run-specific folder in repository (e.g., 'runs/yolo26m_teeth_fdi_full_cohort-2')
         if save_to_run_folder:
@@ -56,9 +58,15 @@ class HuggingFaceSync:
         self.api = None
         self.repo_id = repo_id
 
-        # Track best score for this specific run (starts at -1.0 so run best is always tracked)
-        self.run_best_map50 = -1.0
-        self.run_best_fitness = -1.0
+        # Track best score for this specific destination folder (initialized from remote if exists)
+        if not ignore_remote_best and self.run_folder:
+            remote_fitness, remote_map50 = self._fetch_remote_folder_best(self.run_folder)
+            self.run_best_fitness = remote_fitness
+            self.run_best_map50 = remote_map50
+        else:
+            self.run_best_fitness = -1.0
+            self.run_best_map50 = -1.0
+
         self.last_uploaded_epoch = -1
         self.last_best_mtime = 0.0
 
@@ -188,6 +196,47 @@ class HuggingFaceSync:
         except Exception:
             pass
         return 0.0
+
+    def _fetch_remote_folder_best(self, folder: str) -> tuple[float, float]:
+        """Retrieves the highest existing fitness and mAP50 from remote folder/results.csv on Hugging Face.
+
+        Returns (best_fitness, best_map50). Defaults to (-1.0, -1.0) if no remote results exist.
+        """
+        if not self.repo_id or not folder:
+            return -1.0, -1.0
+        try:
+            import pandas as pd
+            csv_path = f"{folder.strip('/')}/results.csv"
+            url = f"https://huggingface.co/{self.repo_id}/raw/{self.branch}/{csv_path}"
+            req = urllib.request.Request(url, headers={"User-Agent": "DinoDental-Sync"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                content = resp.read().decode("utf-8")
+                df = pd.read_csv(io.StringIO(content))
+                if df.empty:
+                    return -1.0, -1.0
+                df.columns = [c.strip() for c in df.columns]
+                map50_candidates = [c for c in df.columns if "mAP50(B)" in c or c == "mAP50" or "metrics/mAP50" in c]
+                map95_candidates = [c for c in df.columns if "mAP50-95(B)" in c or "mAP50-95" in c or "metrics/mAP50-95" in c]
+
+                if not map50_candidates:
+                    return -1.0, -1.0
+
+                m50_series = df[map50_candidates[0]].astype(float)
+                best_map50 = float(m50_series.max())
+
+                if map95_candidates:
+                    m95_series = df[map95_candidates[0]].astype(float)
+                    fitness_series = 0.1 * m50_series + 0.9 * m95_series
+                    best_fitness = float(fitness_series.max())
+                else:
+                    best_fitness = best_map50
+
+                print(f"[HF Remote Guard] Found existing champion in '{csv_path}': Peak mAP50 = {best_map50:.4f}, Fitness = {best_fitness:.4f}")
+                print(f"[*] New checkpoints will ONLY replace remote 'best.pt' if they beat this score.")
+                return best_fitness, best_map50
+        except Exception:
+            pass
+        return -1.0, -1.0
 
     def _get_active_run_dir(self) -> Path:
         """Finds the latest active run directory matching pattern (handles auto-incremented folders like -2, -3)."""
@@ -320,13 +369,11 @@ class HuggingFaceSync:
                 # Official Ultralytics fitness metric
                 current_fitness = 0.1 * current_map50 + 0.9 * current_map50_95
 
-                # Detect if YOLO updated best.pt on disk or fitness / mAP50 improved
-                best_mtime = best_weight.stat().st_mtime if best_weight.exists() else 0.0
-                file_mtime_updated = best_mtime > getattr(self, "last_best_mtime", 0.0)
-                fitness_improved = current_fitness > getattr(self, "run_best_fitness", -1.0)
-                map50_improved = current_map50 > self.run_best_map50
+                # Detect if fitness or mAP50 improved over the champion record
+                fitness_improved = (current_fitness - getattr(self, "run_best_fitness", -1.0)) > 1e-4
+                map50_improved = (current_map50 - self.run_best_map50) > 1e-4
 
-                is_new_best = (fitness_improved or map50_improved or file_mtime_updated)
+                is_new_best = (fitness_improved or map50_improved)
 
                 if is_new_best and latest_epoch != self.last_uploaded_epoch:
                     prev_run_best = self.run_best_map50
@@ -334,7 +381,7 @@ class HuggingFaceSync:
                     self.run_best_fitness = max(prev_fitness, current_fitness)
                     self.run_best_map50 = max(self.run_best_map50, current_map50)
                     self.last_uploaded_epoch = latest_epoch
-                    self.last_best_mtime = best_mtime
+                    self.last_best_mtime = best_weight.stat().st_mtime if best_weight.exists() else 0.0
 
                     time.sleep(1.0)
                     results_png = active_dir / "results.png"
