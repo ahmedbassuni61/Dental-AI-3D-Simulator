@@ -533,29 +533,42 @@ from dinodental.models.sam_segmenter import SamToothSegmenter
 from dinodental.models.tooth_pipeline import ToothFdiPipeline
 from dinodental.utils.visualization import overlay_tooth_predictions
 
-# 1. Load trained YOLO26n Detectors
+# 1. Load trained YOLO26m Detectors (uses local weights if available from training, otherwise loads from Hugging Face)
 view_weights = {}
 for v in ['front', 'upper', 'lower']:
-    local_best = Path(f'/kaggle/working/work_dirs/yolo26n_views/{v}/weights/best.pt')
+    local_best = Path(f'/kaggle/working/work_dirs/yolo26m_views/{v}/weights/best.pt')
     if local_best.exists():
         view_weights[v] = str(local_best)
 
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
 if view_weights:
     print(f"[*] Using locally trained checkpoints for: {list(view_weights.keys())}")
-    detector = YoloToothDetector(weights=view_weights, device=0, conf=0.10)
+    detector = YoloToothDetector(weights=view_weights, device=device, conf=0.10)
 else:
-    print("[*] Loading checkpoints from Hugging Face subfolder ('yolo26n_views')...")
+    print("[*] Loading checkpoints from Hugging Face subfolder ('yolo26m_views')...")
     detector = YoloToothDetector.from_hf_views(
         repo_id='ahmedbassuni61/DinoDental',
-        subfolder='yolo26n_views',
-        device=0,
+        subfolder='yolo26m_views',
+        device=device,
         conf=0.10,
     )
+    if len(detector._models) < 3:
+        print("[*] Falling back to champion 'yolo26n_views' for missing views...")
+        fallback_detector = YoloToothDetector.from_hf_views(
+            repo_id='ahmedbassuni61/DinoDental',
+            subfolder='yolo26n_views',
+            device=device,
+            conf=0.10,
+        )
+        for k, m in fallback_detector._models.items():
+            if k not in detector._models:
+                detector._models[k] = m
 
 # 2. Load Promptable SAM Base (sam_b.pt)
-segmenter = SamToothSegmenter(weights='sam_b.pt', device=0, sam_batch_size=10)
+segmenter = SamToothSegmenter(weights='sam_b.pt', device=device, sam_batch_size=10)
 pipeline = ToothFdiPipeline(detector=detector, segmenter=segmenter)
-print("4-View YOLO26n (From Scratch) + SAM-B pipeline initialized!")
+print("4-View YOLO26m + SAM-B pipeline initialized!")
 
 # 3. Interactive UI Controls
 uploader = widgets.FileUpload(accept='image/*', multiple=False, description='Upload Picture', button_style='primary', icon='upload')
