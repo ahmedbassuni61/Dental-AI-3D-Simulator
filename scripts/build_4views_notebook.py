@@ -168,7 +168,7 @@ for mod in list(sys.modules.keys()):
         del sys.modules[mod]
 
 from ultralytics import YOLO
-from dinodental.utils import HuggingFaceSync
+from dinodental.utils import HuggingFaceSync, WandbDentalLogger
 
 # -------------------------------------------------------------
 # Weights & Biases (W&B) Auto-Connection
@@ -224,20 +224,22 @@ for view in VIEWS:
     RUN_NAME = f"yolo26m_{view}"
     RUN_DIR = f"{PROJECT_DIR}/{view}"
 
-    # Initialize W&B run per view if connected
-    if wandb_enabled:
-        try:
-            import wandb
-            wandb.init(
-                project="DinoDental",
-                name=RUN_NAME,
-                group="yolo26m_views",
-                tags=[view, "yolo26m", "teeth_fdi"],
-                config={"view": view, "imgsz": 1024, "batch": 16, "epochs": 200, "model": "yolo26m.pt", "patience": 15},
-                reinit=True,
-            )
-        except Exception as e:
-            print(f"[!] W&B init notice: {e}")
+    # Initialize W&B Live Sync Logger (streams loss, mAP, precision, recall, and all plots)
+    wandb_logger = WandbDentalLogger(
+        run_dir=RUN_DIR,
+        view_name=view,
+        project="DinoDental",
+        group="yolo26m_views",
+        config={
+            "view": view,
+            "imgsz": 1024,
+            "batch": 16,
+            "epochs": 200,
+            "model": "yolo26m.pt",
+            "patience": 15,
+        },
+        enabled=wandb_enabled,
+    ).start_watcher()
     
     # Fresh YOLO26m medium detector initialized from scratch
     model = YOLO('yolo26m.pt')
@@ -266,6 +268,7 @@ for view in VIEWS:
         name=view,
         save=True,
         save_period=10,
+        plots=True,
         mosaic=0.5,
         mixup=0.1,
         degrees=10.0,
@@ -283,14 +286,9 @@ for view in VIEWS:
     print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
     print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26m_views/{RUN_NAME}")
 
-    # Cleanly finish W&B run for this view
-    if wandb_enabled:
-        try:
-            import wandb
-            if wandb.run:
-                wandb.finish()
-        except Exception:
-            pass
+    # Finalize W&B logger (flushes all epoch metrics, uploads diagnostic plots, summary & model artifact)
+    best_weight_file = Path(save_dir) / "weights" / "best.pt"
+    wandb_logger.finish_training(weights_path=best_weight_file)
 ''')
 
 # Cell 12.1 & 12.2: Evaluate on Hold-out Test Set
@@ -308,6 +306,7 @@ import torch
 from pathlib import Path
 from ultralytics import YOLO
 from huggingface_hub import hf_hub_download, HfApi
+from dinodental.utils import log_test_benchmark_to_wandb
 
 # Views to evaluate
 VIEWS = ["front", "upper", "lower"]
@@ -433,6 +432,18 @@ try:
             "Fitness": f"{fitness:.4f}",
         })
 
+        # Log holdout test metrics and FDI tooth breakdown charts to Weights & Biases
+        try:
+            log_test_benchmark_to_wandb(
+                view=view,
+                metrics=metrics,
+                test_images=num_imgs,
+                project=REPO_ID.split('/')[-1] if '/' in REPO_ID else "DinoDental",
+                group=MODEL_FAMILY,
+            )
+        except Exception as e:
+            print(f"[!] W&B test log notice: {e}")
+
     if test_records:
         df_test = pd.DataFrame(test_records)
         print("\\n" + "="*70)
@@ -445,6 +456,22 @@ try:
             f.write(f"# Official YOLO26m Test Cohort Benchmark Results\\n\\n")
             f.write(f"Evaluated on 100 hold-out test patients with zero data leakage.\\n\\n")
             f.write(df_test.to_markdown(index=False) + "\\n")
+
+        # Log summary benchmark table to W&B
+        if os.environ.get("WANDB_API_KEY"):
+            try:
+                import wandb
+                wandb.init(
+                    project=REPO_ID.split('/')[-1] if '/' in REPO_ID else "DinoDental",
+                    name="test_benchmark_summary",
+                    group=MODEL_FAMILY,
+                    tags=["benchmark_summary", "all_views"],
+                    reinit=True,
+                )
+                wandb.log({"tables/test_benchmark_comparison": wandb.Table(dataframe=df_test)})
+                wandb.finish()
+            except Exception:
+                pass
 finally:
     sys.stdout = orig_stdout
     tee.close()
