@@ -90,8 +90,8 @@ print("DinoDental repo verified and ready!")
 
 # Cell 5 & 6
 add_md('## 3. Zero-Headache Environment Setup')
-add_code('''# Install Ultralytics and Hugging Face Hub
-!pip install -q ultralytics huggingface_hub
+add_code('''# Install Ultralytics, Hugging Face Hub, and Weights & Biases
+!pip install -q ultralytics huggingface_hub wandb
 !pip install -q pycocotools scipy pandas ipywidgets
 ''')
 
@@ -158,7 +158,7 @@ add_md('''## 6. Distributed 2-GPU Training: YOLO26n from Scratch with Early Stop
 Trains Front (32 teeth), Upper (16 teeth), and Lower (16 teeth) view models from scratch using fresh `yolo26n.pt` architecture on Dual T4 GPUs with native DDP (`device=[0, 1]`).
 Zero old weights are loaded. Checkpoints are automatically synchronized to Hugging Face under the **`yolo26n_views/`** subfolder, **never overwriting root `best.pt`**.
 ''')
-add_code('''import sys
+add_code('''import os, sys
 from pathlib import Path
 
 # Refresh code
@@ -170,6 +170,44 @@ for mod in list(sys.modules.keys()):
 from ultralytics import YOLO
 from dinodental.utils import HuggingFaceSync
 
+# -------------------------------------------------------------
+# Weights & Biases (W&B) Auto-Connection
+# -------------------------------------------------------------
+wandb_key = None
+try:
+    from kaggle_secrets import UserSecretsClient
+    user_secrets = UserSecretsClient()
+    for k in ["WANDB_API_KEY", "wandb_api_key", "wandb_key", "WANDB_KEY"]:
+        try:
+            wandb_key = user_secrets.get_secret(k)
+            if wandb_key:
+                break
+        except Exception:
+            continue
+except Exception:
+    wandb_key = os.environ.get("WANDB_API_KEY", None)
+
+wandb_enabled = False
+if wandb_key:
+    try:
+        import wandb
+        os.environ["WANDB_API_KEY"] = wandb_key.strip()
+        wandb.login(key=wandb_key.strip())
+        import ultralytics
+        ultralytics.settings(wandb=True)
+        wandb_enabled = True
+        print("[+] Weights & Biases (W&B) automatically connected! Project: DinoDental")
+    except Exception as e:
+        print(f"[!] W&B login notice: {e}")
+        import ultralytics
+        ultralytics.settings(wandb=False)
+        os.environ["WANDB_MODE"] = "disabled"
+else:
+    import ultralytics
+    ultralytics.settings(wandb=False)
+    os.environ["WANDB_MODE"] = "disabled"
+    print("[*] WANDB_API_KEY secret not found in Kaggle Secrets. Training will proceed without W&B.")
+
 # Sequential training of view models from scratch (NO old weights)
 VIEWS = ["front", "upper", "lower"]
 PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
@@ -177,11 +215,27 @@ PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
 for view in VIEWS:
     print(f"\\n{'='*70}\\n[*] Training YOLO26n View Detector from Scratch: [{view.upper()}]\\n{'='*70}")
     
+    RUN_NAME = f"yolo26n_{view}"
+    RUN_DIR = f"{PROJECT_DIR}/{view}"
+
+    # Initialize W&B run per view if connected
+    if wandb_enabled:
+        try:
+            import wandb
+            wandb.init(
+                project="DinoDental",
+                name=RUN_NAME,
+                group="yolo26n_views",
+                tags=[view, "yolo26n", "teeth_fdi"],
+                config={"view": view, "imgsz": 640, "batch": 32, "epochs": 100, "model": "yolo26n.pt"},
+                reinit=True,
+            )
+        except Exception as e:
+            print(f"[!] W&B init notice: {e}")
+    
     # Fresh YOLO26n nano detector initialized from scratch
     model = YOLO('yolo26n.pt')
     dataset_yaml = f"/kaggle/working/data/yolo_views/{view}/data.yaml"
-    RUN_NAME = f"yolo26n_{view}"
-    RUN_DIR = f"{PROJECT_DIR}/{view}"
     
     # Configure Hugging Face Sync saving in separate 'yolo26n_views' folder
     hf_sync = HuggingFaceSync(
@@ -222,6 +276,15 @@ for view in VIEWS:
     save_dir = getattr(results, "save_dir", None) or getattr(model.trainer, "save_dir", RUN_DIR)
     print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
     print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26n_views/{RUN_NAME}")
+
+    # Cleanly finish W&B run for this view
+    if wandb_enabled:
+        try:
+            import wandb
+            if wandb.run:
+                wandb.finish()
+        except Exception:
+            pass
 ''')
 
 # Cell 12.1 & 12.2: Evaluate on Hold-out Test Set
