@@ -250,10 +250,20 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = OUTPUT_DIR / "test_benchmark_results.log"
 MD_FILE = OUTPUT_DIR / "test_benchmark_results.md"
 
+import logging
+from ultralytics.utils import LOGGER
+
+# 1. Attach FileHandler directly to Ultralytics LOGGER so evaluation tables are captured
+fh = logging.FileHandler(str(LOG_FILE), mode="w", encoding="utf-8")
+fh.setLevel(logging.INFO)
+fh.setFormatter(logging.Formatter("%(message)s"))
+LOGGER.addHandler(fh)
+
+# 2. Tee sys.stdout so print() statements are also appended
 class DualOutput:
     \"\"\"Simultaneously prints to interactive console and records to log file.\"\"\"
     def __init__(self, filename, original_stdout):
-        self.file = open(filename, "w", encoding="utf-8")
+        self.file = open(filename, "a", encoding="utf-8")
         self.stdout = original_stdout
 
     def write(self, text):
@@ -369,6 +379,8 @@ try:
 finally:
     sys.stdout = orig_stdout
     tee.close()
+    LOGGER.removeHandler(fh)
+    fh.close()
 
 print(f"\\n[+] Detailed benchmark log saved locally to: {LOG_FILE}")
 print(f"[+] Markdown report saved locally to: {MD_FILE}")
