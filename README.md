@@ -68,7 +68,7 @@ DinoDental/
 │   ├── train_yolo.py                  # Single & multi-GPU DDP training CLI
 │   ├── evaluate_pipeline.py           # Full test set benchmark evaluation
 │   └── extract_tooth_rois.py          # Crop tooth ROIs for fault analysis
-├── dinodent_kaggle_iop_compass.ipynb  # Turnkey 2x T4 GPU distributed Kaggle notebook
+├── yolo-sam2.ipynb                    # Turnkey 2x T4 GPU distributed Kaggle notebook (YOLO26m + SAM + W&B)
 ├── tests/                             # Complete unit test suite (12 tests)
 └── requirements.txt                   # Clean pip dependencies
 ```

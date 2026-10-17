@@ -208,14 +208,14 @@ else:
     os.environ["WANDB_MODE"] = "disabled"
     print("[*] WANDB_API_KEY secret not found in Kaggle Secrets. Training will proceed without W&B.")
 
-# Sequential training of view models from scratch (NO old weights)
+# Sequential training of all view models from scratch (YOLO26m)
 VIEWS = ["front", "upper", "lower"]
-PROJECT_DIR = '/kaggle/working/work_dirs/yolo26n_views'
+PROJECT_DIR = '/kaggle/working/work_dirs/yolo26m_views'
 
 for view in VIEWS:
-    print(f"\\n{'='*70}\\n[*] Training YOLO26n View Detector from Scratch: [{view.upper()}]\\n{'='*70}")
+    print(f"\\n{'='*70}\\n[*] Training YOLO26m View Detector from Scratch: [{view.upper()}]\\n{'='*70}")
     
-    RUN_NAME = f"yolo26n_{view}"
+    RUN_NAME = f"yolo26m_{view}"
     RUN_DIR = f"{PROJECT_DIR}/{view}"
 
     # Initialize W&B run per view if connected
@@ -225,32 +225,32 @@ for view in VIEWS:
             wandb.init(
                 project="DinoDental",
                 name=RUN_NAME,
-                group="yolo26n_views",
-                tags=[view, "yolo26n", "teeth_fdi"],
-                config={"view": view, "imgsz": 640, "batch": 32, "epochs": 100, "model": "yolo26n.pt"},
+                group="yolo26m_views",
+                tags=[view, "yolo26m", "teeth_fdi"],
+                config={"view": view, "imgsz": 640, "batch": 32, "epochs": 200, "model": "yolo26m.pt", "patience": 15},
                 reinit=True,
             )
         except Exception as e:
             print(f"[!] W&B init notice: {e}")
     
-    # Fresh YOLO26n nano detector initialized from scratch
-    model = YOLO('yolo26n.pt')
+    # Fresh YOLO26m medium detector initialized from scratch
+    model = YOLO('yolo26m.pt')
     dataset_yaml = f"/kaggle/working/data/yolo_views/{view}/data.yaml"
     
-    # Configure Hugging Face Sync saving in separate 'yolo26n_views' folder
+    # Configure Hugging Face Sync saving in separate 'yolo26m_views' folder
     hf_sync = HuggingFaceSync(
         run_dir=RUN_DIR,
         repo_id='ahmedbassuni61/DinoDental',
         secret_key='Hugging_face',
-        runs_prefix='yolo26n_views',  # Isolated subfolder on Hugging Face!
-        save_to_run_folder=True,      # Saves to yolo26n_views/<RUN_NAME>/best.pt
+        runs_prefix='yolo26m_views',  # Isolated subfolder on Hugging Face!
+        save_to_run_folder=True,      # Saves to yolo26m_views/<RUN_NAME>/best.pt
         update_overall_best=False,    # NEVER overwrite root best.pt!
     )
     hf_sync.attach(model)
     
     results = model.train(
         data=dataset_yaml,
-        epochs=100,
+        epochs=200,
         patience=15,
         imgsz=640,
         batch=32,
@@ -263,7 +263,7 @@ for view in VIEWS:
         mosaic=0.5,
         mixup=0.1,
         degrees=10.0,
-        translate=0.08,
+        translate=0.2,
         scale=0.15,
         shear=2.0,
         flipud=0.0,  # Zero vertical flips: preserve upper vs lower arch anatomy
@@ -275,7 +275,7 @@ for view in VIEWS:
     
     save_dir = getattr(results, "save_dir", None) or getattr(model.trainer, "save_dir", RUN_DIR)
     print(f"Completed [{view.upper()}]. Best weights saved to: {save_dir}")
-    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26n_views/{RUN_NAME}")
+    print(f"Synced to Hugging Face: https://huggingface.co/{hf_sync.repo_id}/tree/main/yolo26m_views/{RUN_NAME}")
 
     # Cleanly finish W&B run for this view
     if wandb_enabled:
@@ -864,14 +864,14 @@ nb_data = {
 }
 
 # 1. Save to DinoDental repo
-for nb_name in ['dinodent_kaggle_yolo26n_4views.ipynb', 'dinodent_kaggle_yolo26n_from_scratch.ipynb']:
+for nb_name in ['yolo-sam2.ipynb']:
     p = Path(nb_name)
     with open(p, 'w', encoding='utf-8') as f:
         json.dump(nb_data, f, indent=2)
     print('Saved', p)
 
 # 2. Save to Downloads folder
-for nb_name in ['dinodent_kaggle_yolo26n_4views.ipynb', 'dinodent_kaggle_yolo26n_from_scratch.ipynb']:
+for nb_name in ['yolo-sam2.ipynb']:
     p = Path(r'c:\Users\AHMED BASSUNI\Downloads') / nb_name
     with open(p, 'w', encoding='utf-8') as f:
         json.dump(nb_data, f, indent=2)
