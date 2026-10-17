@@ -268,7 +268,7 @@ for view in VIEWS:
         name=view,
         save=True,
         save_period=10,
-        plots=True,
+        plots=False,  # Zero media plots computed or uploaded
         mosaic=0.5,
         mixup=0.1,
         degrees=10.0,
@@ -346,31 +346,32 @@ class DualOutput:
         self.file.close()
 
 def resolve_best_weights(view: str) -> str | None:
-    \"\"\"Finds YOLO26m weights locally or auto-downloads from Hugging Face.\"\"\"
-    # 1. Exact local path
-    local_path = Path(f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}/weights/best.pt")
-    if local_path.exists():
-        print(f"[+] Found local checkpoint: {local_path}")
-        return str(local_path)
-
-    # 2. Search anywhere in /kaggle/working (handles front2, etc.)
-    found = list(Path("/kaggle/working").rglob(f"*26m*{view}*/weights/best.pt"))
-    if found:
-        found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        print(f"[+] Located local checkpoint via search: {found[0]}")
-        return str(found[0])
-
-    # 3. Fallback: Automatically download champion from Hugging Face Hub
+    """Always loads champion weights directly from Hugging Face Hub."""
+    # Download champion directly from Hugging Face Hub
     try:
         hf_path = hf_hub_download(
             repo_id=REPO_ID,
             filename=f"{MODEL_FAMILY}/{view}/best.pt",
+            force_download=True,
         )
         if hf_path and Path(hf_path).exists():
-            print(f"[+] Auto-downloaded champion from Hugging Face: {MODEL_FAMILY}/{view}/best.pt")
+            print(f"[+] Loaded champion from Hugging Face: {MODEL_FAMILY}/{view}/best.pt")
             return str(hf_path)
     except Exception as e:
-        print(f"[!] HF download error for {view}: {e}")
+        print(f"[!] HF download error for {MODEL_FAMILY}/{view}: {e}")
+
+    # Fallback to yolo26n_views champion if yolo26m_views is unavailable
+    if MODEL_FAMILY != "yolo26n_views":
+        try:
+            fallback_path = hf_hub_download(
+                repo_id=REPO_ID,
+                filename=f"yolo26n_views/{view}/best.pt",
+            )
+            if fallback_path and Path(fallback_path).exists():
+                print(f"[+] Loaded champion from Hugging Face fallback: yolo26n_views/{view}/best.pt")
+                return str(fallback_path)
+        except Exception:
+            pass
 
     return None
 

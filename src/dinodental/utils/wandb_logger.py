@@ -1,22 +1,20 @@
 """Weights & Biases (W&B) experiment logging utilities for DinoDental.
 
-Streams live training loss curves, precision, recall, mAP, and fitness metrics directly
+Streams live numerical training loss curves, precision, recall, mAP, and fitness metrics directly
 from Ultralytics results.csv across both single-GPU and multi-GPU DDP runs.
-Automatically captures diagnostic visual plots (confusion matrices, PR/F1 curves,
-validation batch predictions) and logs per-tooth FDI evaluation breakdowns.
+Zero media/image computing or uploading: purely lightweight, fast, and metric-focused.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 
 class WandbDentalLogger:
-    """Monitors Ultralytics YOLO training and synchronizes all metrics and graphs to Weights & Biases."""
+    """Monitors Ultralytics YOLO training and synchronizes numerical metric curves and summary to W&B."""
 
     def __init__(
         self,
@@ -39,7 +37,6 @@ class WandbDentalLogger:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._logged_epochs: Set[int] = set()
-        self._logged_plots: Set[str] = set()
         self._wb: Any = None
         self._run: Any = None
 
@@ -53,7 +50,6 @@ class WandbDentalLogger:
             self._wb = wandb
 
             run_name = f"yolo26m_{self.view_name}"
-            # Check if active run exists with the same name, or initialize a new one
             if wandb.run is None:
                 self._run = wandb.init(
                     project=self.project,
@@ -84,7 +80,7 @@ class WandbDentalLogger:
         return self.run_dir
 
     def sync_step(self):
-        """Reads results.csv and logs any new epoch metrics and newly generated plot images to W&B."""
+        """Reads results.csv and logs any new epoch metrics to W&B (pure numeric, zero media)."""
         if not self.enabled or not self._wb or not getattr(self._wb, "run", None):
             return
 
@@ -129,35 +125,6 @@ class WandbDentalLogger:
             except Exception:
                 pass
 
-        # Check and log visual plots as interactive W&B Images
-        diagnostic_plots = [
-            "results.png",
-            "confusion_matrix.png",
-            "confusion_matrix_normalized.png",
-            "F1_curve.png",
-            "PR_curve.png",
-            "P_curve.png",
-            "R_curve.png",
-            "labels.png",
-            "labels_correlogram.png",
-            "val_batch0_labels.jpg",
-            "val_batch0_pred.jpg",
-            "val_batch1_labels.jpg",
-            "val_batch1_pred.jpg",
-            "val_batch2_labels.jpg",
-            "val_batch2_pred.jpg",
-        ]
-
-        for plot_name in diagnostic_plots:
-            plot_file = active_dir / plot_name
-            if plot_file.exists() and plot_name not in self._logged_plots:
-                try:
-                    if plot_file.stat().st_size > 1000:
-                        self._wb.log({f"plots/{plot_file.stem}": self._wb.Image(str(plot_file))})
-                        self._logged_plots.add(plot_name)
-                except Exception:
-                    pass
-
     def start_watcher(self) -> WandbDentalLogger:
         """Starts background daemon thread polling results.csv during training."""
         if not self.enabled:
@@ -181,7 +148,7 @@ class WandbDentalLogger:
         return self
 
     def finish_training(self, weights_path: Optional[str | Path] = None):
-        """Finalizes training synchronization, updates summary metrics, logs model artifact, and finishes W&B run."""
+        """Finalizes training synchronization, updates summary metrics, and cleanly finishes W&B run."""
         if not self.enabled:
             return
 
@@ -189,7 +156,7 @@ class WandbDentalLogger:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)
 
-        # Final sweep across all files
+        # Final sweep across results.csv
         self.sync_step()
 
         if not self._wb or not getattr(self._wb, "run", None):
@@ -226,30 +193,15 @@ class WandbDentalLogger:
                         if r_cols:
                             self._wb.run.summary["best/recall"] = float(df.loc[best_idx, r_cols[0]])
 
-                    # Log entire progression dataframe as an interactive W&B Table
+                    # Log entire progression dataframe as an interactive numeric W&B Table
                     self._wb.log({"tables/training_metrics": self._wb.Table(dataframe=df)})
             except Exception as e:
                 print(f"[!] W&B final summary notice: {e}")
 
-        # Log best weights artifact if available
-        weight_to_log = Path(weights_path) if weights_path else (active_dir / "weights" / "best.pt")
-        if weight_to_log.exists():
-            try:
-                art = self._wb.Artifact(
-                    name=f"yolo26m_{self.view_name}_champion",
-                    type="model",
-                    description=f"Best YOLO26m FDI detector checkpoint for {self.view_name.upper()} arch view",
-                    metadata=dict(self._wb.run.summary),
-                )
-                art.add_file(str(weight_to_log))
-                self._wb.log_artifact(art, aliases=["best", "champion"])
-            except Exception as e:
-                print(f"[!] W&B model artifact notice: {e}")
-
         # Finish run cleanly
         try:
             self._wb.finish()
-            print(f"[+] W&B run yolo26m_{self.view_name} successfully finalized with all graphs and metrics!")
+            print(f"[+] W&B run yolo26m_{self.view_name} successfully finalized with numeric curves and metrics!")
         except Exception:
             pass
 
@@ -261,14 +213,13 @@ def log_test_benchmark_to_wandb(
     project: str = "DinoDental",
     group: str = "yolo26m_views",
 ):
-    """Logs test evaluation metrics and per-tooth FDI breakdown charts to Weights & Biases."""
+    """Logs test evaluation numeric metrics and per-tooth FDI breakdown table to Weights & Biases (no media)."""
     try:
         import wandb
         if not os.environ.get("WANDB_API_KEY"):
             return
 
         run_name = f"yolo26m_{view}"
-        # Attach or init run for test logging
         run = wandb.init(
             project=project,
             name=run_name,
@@ -285,7 +236,7 @@ def log_test_benchmark_to_wandb(
         fitness = 0.1 * map50 + 0.9 * map50_95
         num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
 
-        # Log summary test metrics
+        # Log numeric test metrics
         test_payload = {
             f"test/{view}/precision": mp,
             f"test/{view}/recall": mr,
@@ -298,11 +249,11 @@ def log_test_benchmark_to_wandb(
         wandb.log(test_payload)
 
         # Update run summary
-        run.summary[f"test_mAP50"] = map50
-        run.summary[f"test_mAP50_95"] = map50_95
-        run.summary[f"test_fitness"] = fitness
+        run.summary["test_mAP50"] = map50
+        run.summary["test_mAP50_95"] = map50_95
+        run.summary["test_fitness"] = fitness
 
-        # Per-Tooth FDI Metrics Table and Bar Chart
+        # Per-Tooth FDI Metrics Table (pure numeric table, no image media)
         if hasattr(metrics.box, "p") and metrics.box.p is not None:
             names = metrics.names
             table_data = []
@@ -318,18 +269,9 @@ def log_test_benchmark_to_wandb(
                 data=table_data,
                 columns=["Class", "FDI", "Instances", "Precision", "Recall", "mAP50", "mAP50-95"],
             )
-            bar_chart = wandb.plot.bar(
-                fdi_table,
-                "FDI",
-                "mAP50",
-                title=f"Holdout Test mAP50 by FDI Tooth [{view.upper()}] (100 Unseen Patients)",
-            )
-            wandb.log({
-                f"test_tables/{view}_per_tooth_fdi": fdi_table,
-                f"test_charts/{view}_mAP50_per_tooth": bar_chart,
-            })
+            wandb.log({f"test_tables/{view}_per_tooth_fdi": fdi_table})
 
         wandb.finish()
-        print(f"[+] Successfully logged [{view.upper()}] test benchmark results and per-tooth charts to W&B!")
+        print(f"[+] Successfully logged [{view.upper()}] test benchmark numeric results to W&B!")
     except Exception as e:
         print(f"[!] W&B test benchmark logging notice: {e}")
