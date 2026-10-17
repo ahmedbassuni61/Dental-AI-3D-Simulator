@@ -232,131 +232,165 @@ Evaluates the best saved weights on the holdout **100 test patients** (`split='t
 - **Benchmark Curves**: Generates PR curves, confusion matrices, and syncs test evaluation metrics to Hugging Face.
 ''')
 
-add_code('''import pandas as pd
+add_code('''import sys
+import io
+import pandas as pd
 import torch
 from pathlib import Path
 from ultralytics import YOLO
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, HfApi
 
 # Views to evaluate
 VIEWS = ["front", "upper", "lower"]
-# Preferred model family to evaluate ('yolo26m_views' or 'yolo26n_views')
-MODEL_FAMILY = "yolo26m_views" if Path("/kaggle/working/work_dirs/yolo26m_views").exists() else "yolo26n_views"
+MODEL_FAMILY = "yolo26m_views"
 REPO_ID = "ahmedbassuni61/DinoDental"
 
-def resolve_best_weights(view: str, family: str) -> str | None:
-    \"\"\"Finds weights locally (exact or rglob) or auto-downloads from Hugging Face if session was restarted.\"\"\"
-    # 1. Exact path under work_dirs
-    for candidate in [
-        Path(f"/kaggle/working/work_dirs/{family}/{view}/weights/best.pt"),
-        Path(f"/kaggle/working/work_dirs/yolo26m_views/{view}/weights/best.pt"),
-        Path(f"/kaggle/working/work_dirs/yolo26n_views/{view}/weights/best.pt"),
-    ]:
-        if candidate.exists():
-            print(f"[+] Found local checkpoint: {candidate}")
-            return str(candidate)
+OUTPUT_DIR = Path(f"/kaggle/working/work_dirs/{MODEL_FAMILY}")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = OUTPUT_DIR / "test_benchmark_results.log"
+MD_FILE = OUTPUT_DIR / "test_benchmark_results.md"
 
-    # 2. Search anywhere in /kaggle/working for matching best.pt (handles auto-incremented front2, front3)
-    found = list(Path("/kaggle/working").rglob(f"*{view}*/weights/best.pt"))
+class DualOutput:
+    \"\"\"Simultaneously prints to interactive console and records to log file.\"\"\"
+    def __init__(self, filename, original_stdout):
+        self.file = open(filename, "w", encoding="utf-8")
+        self.stdout = original_stdout
+
+    def write(self, text):
+        self.stdout.write(text)
+        self.file.write(text)
+
+    def flush(self):
+        self.stdout.flush()
+        self.file.flush()
+
+    def close(self):
+        self.file.close()
+
+def resolve_best_weights(view: str) -> str | None:
+    \"\"\"Finds YOLO26m weights locally or auto-downloads from Hugging Face.\"\"\"
+    # 1. Exact local path
+    local_path = Path(f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}/weights/best.pt")
+    if local_path.exists():
+        print(f"[+] Found local checkpoint: {local_path}")
+        return str(local_path)
+
+    # 2. Search anywhere in /kaggle/working (handles front2, etc.)
+    found = list(Path("/kaggle/working").rglob(f"*26m*{view}*/weights/best.pt"))
     if found:
         found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         print(f"[+] Located local checkpoint via search: {found[0]}")
         return str(found[0])
 
     # 3. Fallback: Automatically download champion from Hugging Face Hub
-    for prefix in [family, "yolo26m_views", "yolo26n_views"]:
-        try:
-            hf_path = hf_hub_download(
-                repo_id=REPO_ID,
-                filename=f"{prefix}/{view}/best.pt",
-            )
-            if hf_path and Path(hf_path).exists():
-                print(f"[+] Auto-downloaded champion from Hugging Face: {prefix}/{view}/best.pt")
-                return str(hf_path)
-        except Exception:
-            continue
+    try:
+        hf_path = hf_hub_download(
+            repo_id=REPO_ID,
+            filename=f"{MODEL_FAMILY}/{view}/best.pt",
+        )
+        if hf_path and Path(hf_path).exists():
+            print(f"[+] Auto-downloaded champion from Hugging Face: {MODEL_FAMILY}/{view}/best.pt")
+            return str(hf_path)
+    except Exception as e:
+        print(f"[!] HF download error for {view}: {e}")
 
     return None
 
 test_records = []
 
-for view in VIEWS:
-    data_yaml = Path(f"/kaggle/working/data/yolo_views/{view}/data.yaml")
-    if not data_yaml.exists():
-        print(f"[!] {data_yaml} not found! Please run the dataset preparation cell (Cell 10: prepare_dataset.py) first.")
-        continue
+# Start capturing console output to log file
+orig_stdout = sys.stdout
+tee = DualOutput(LOG_FILE, orig_stdout)
+sys.stdout = tee
 
-    weights_path = resolve_best_weights(view, MODEL_FAMILY)
-    if not weights_path:
-        print(f"[!] Could not find weights for [{view.upper()}] locally or on Hugging Face. Skipping.")
-        continue
+try:
+    for view in VIEWS:
+        data_yaml = Path(f"/kaggle/working/data/yolo_views/{view}/data.yaml")
+        if not data_yaml.exists():
+            print(f"[!] {data_yaml} not found! Please run Cell 10 (prepare_dataset.py) first.")
+            continue
 
-    print(f"\\n{'='*70}\\n[*] Evaluating [{view.upper()}] on 100 Unseen Test Patients (split='test')...\\n{'='*70}")
+        weights_path = resolve_best_weights(view)
+        if not weights_path:
+            print(f"[!] Could not locate weights for [{view.upper()}]. Skipping.")
+            continue
 
-    # Load model and run test evaluation
-    model = YOLO(weights_path)
-    device_val = [0, 1] if torch.cuda.device_count() > 1 else 0
-    metrics = model.val(
-        data=str(data_yaml),
-        split="test",     # Strictly evaluates images/test
-        imgsz=640,
-        batch=32,
-        device=device_val,
-        plots=True,
-        project=f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}",
-        name="test_eval",
-    )
+        print(f"\\n{'='*70}\\n[*] Evaluating YOLO26m [{view.upper()}] on 100 Unseen Test Patients (split='test')...\\n{'='*70}")
 
-    mp = float(metrics.box.mp)
-    mr = float(metrics.box.mr)
-    map50 = float(metrics.box.map50)
-    map50_95 = float(metrics.box.map)
-    fitness = 0.1 * map50 + 0.9 * map50_95
+        # Load model and run test evaluation with plots=False (no heavy graph/prediction saving)
+        model = YOLO(weights_path)
+        device_val = [0, 1] if torch.cuda.device_count() > 1 else 0
+        metrics = model.val(
+            data=str(data_yaml),
+            split="test",
+            imgsz=640,
+            batch=32,
+            device=device_val,
+            plots=False,      # Turn off all metric graphs and prediction image exports
+            project=f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}",
+            name="test_eval",
+        )
 
-    num_imgs = len(list((Path(data_yaml).parent / "images" / "test").glob("*.*"))) if (Path(data_yaml).parent / "images" / "test").exists() else 100
-    num_classes = len(metrics.nt_per_class) if getattr(metrics, "nt_per_class", None) is not None else (32 if view == "front" else 16)
-    num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
+        mp = float(metrics.box.mp)
+        mr = float(metrics.box.mr)
+        map50 = float(metrics.box.map50)
+        map50_95 = float(metrics.box.map)
+        fitness = 0.1 * map50 + 0.9 * map50_95
 
-    test_records.append({
-        "Model": "YOLO26m",
-        "View": view.upper(),
-        "Classes": num_classes,
-        "Test Images": num_imgs,
-        "Instances": num_instances,
-        "Precision": f"{mp:.4f}",
-        "Recall": f"{mr:.4f}",
-        "mAP50": f"{map50:.4f}",
-        "mAP50-95": f"{map50_95:.4f}",
-        "Fitness": f"{fitness:.4f}",
-    })
+        num_imgs = len(list((Path(data_yaml).parent / "images" / "test").glob("*.*"))) if (Path(data_yaml).parent / "images" / "test").exists() else 100
+        num_classes = len(metrics.nt_per_class) if getattr(metrics, "nt_per_class", None) is not None else (32 if view == "front" else 16)
+        num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
 
-if test_records:
-    df_test = pd.DataFrame(test_records)
-    print("\\n" + "="*70)
-    print(f"OFFICIAL TEST COHORT BENCHMARK RESULTS ({MODEL_FAMILY} - 100 Patients / Zero Leakage)")
-    print("="*70)
-    print(df_test.to_markdown(index=False))
+        test_records.append({
+            "Model": "YOLO26m",
+            "View": view.upper(),
+            "Classes": num_classes,
+            "Test Images": num_imgs,
+            "Instances": num_instances,
+            "Precision": f"{mp:.4f}",
+            "Recall": f"{mr:.4f}",
+            "mAP50": f"{map50:.4f}",
+            "mAP50-95": f"{map50_95:.4f}",
+            "Fitness": f"{fitness:.4f}",
+        })
 
-    # Optional: Sync test evaluation plots & metrics to Hugging Face
-    try:
-        from huggingface_hub import HfApi
-        from dinodental.utils.hf_hub import HuggingFaceSync
-        hf_sync = HuggingFaceSync(run_dir=f"/kaggle/working/work_dirs/{MODEL_FAMILY}", repo_id=REPO_ID)
-        if hf_sync.token:
-            api = HfApi(token=hf_sync.token)
-            for view in VIEWS:
-                eval_dir = Path(f"/kaggle/working/work_dirs/{MODEL_FAMILY}/{view}/test_eval")
-                if eval_dir.exists():
-                    api.upload_folder(
-                        folder_path=str(eval_dir),
-                        path_in_repo=f"{MODEL_FAMILY}/{view}/test_eval",
-                        repo_id=REPO_ID,
-                        repo_type="model",
-                        commit_message=f"[{view.upper()}] Upload holdout test evaluation metrics and curves",
-                    )
-            print("[+] Test evaluation metrics and plots successfully synced to Hugging Face!")
-    except Exception as e:
-        print(f"[!] HF upload notice: {e}")
+    if test_records:
+        df_test = pd.DataFrame(test_records)
+        print("\\n" + "="*70)
+        print(f"OFFICIAL TEST COHORT BENCHMARK RESULTS ({MODEL_FAMILY} - 100 Patients / Zero Leakage)")
+        print("="*70)
+        print(df_test.to_markdown(index=False))
+
+        # Save structured Markdown report
+        with open(MD_FILE, "w", encoding="utf-8") as f:
+            f.write(f"# Official YOLO26m Test Cohort Benchmark Results\\n\\n")
+            f.write(f"Evaluated on 100 hold-out test patients with zero data leakage.\\n\\n")
+            f.write(df_test.to_markdown(index=False) + "\\n")
+finally:
+    sys.stdout = orig_stdout
+    tee.close()
+
+print(f"\\n[+] Detailed benchmark log saved locally to: {LOG_FILE}")
+print(f"[+] Markdown report saved locally to: {MD_FILE}")
+
+# Upload log file and markdown report to Hugging Face
+try:
+    from dinodental.utils.hf_hub import HuggingFaceSync
+    hf_sync = HuggingFaceSync(run_dir=OUTPUT_DIR, repo_id=REPO_ID)
+    if hf_sync.token:
+        api = HfApi(token=hf_sync.token)
+        for filepath in [LOG_FILE, MD_FILE]:
+            if filepath.exists():
+                api.upload_file(
+                    path_or_fileobj=str(filepath),
+                    path_in_repo=f"{MODEL_FAMILY}/{filepath.name}",
+                    repo_id=REPO_ID,
+                    repo_type="model",
+                    commit_message=f"Log official {MODEL_FAMILY} holdout test benchmark results",
+                )
+        print(f"[+] Successfully uploaded benchmark logs to Hugging Face: https://huggingface.co/{REPO_ID}/tree/main/{MODEL_FAMILY}")
+except Exception as e:
+    print(f"[!] HF upload notice: {e}")
 ''')
 
 # Cell 13 & 14
