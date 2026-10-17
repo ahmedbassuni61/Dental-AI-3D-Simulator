@@ -366,9 +366,10 @@ class HuggingFaceSync:
                 map50_95_candidates = [c for c in df.columns if "mAP50-95(B)" in c or "mAP50-95" in c or "metrics/mAP50-95" in c]
                 current_map50_95 = float(df.iloc[-1][map50_95_candidates[0]]) if map50_95_candidates else 0.0
 
-                # Official Ultralytics fitness metric
+                # Official Ultralytics fitness metric: 0.1 * mAP50 + 0.9 * mAP50-95
+                current_fitness = 0.1 * current_map50 + 0.9 * current_map50_95
+
                 # Strictly govern champion status by official Ultralytics composite Fitness:
-                # fitness = 0.1 * mAP50 + 0.9 * mAP50-95 (rewards both detection and tight boundary localization)
                 fitness_improved = (current_fitness - getattr(self, "run_best_fitness", -1.0)) > 1e-4
                 is_new_best = fitness_improved
 
