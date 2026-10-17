@@ -194,17 +194,23 @@ if wandb_key:
         os.environ["WANDB_API_KEY"] = wandb_key.strip()
         wandb.login(key=wandb_key.strip())
         import ultralytics
-        ultralytics.settings(wandb=True)
+        ultralytics.settings.update({"wandb": True})
         wandb_enabled = True
         print("[+] Weights & Biases (W&B) automatically connected! Project: DinoDental")
     except Exception as e:
         print(f"[!] W&B login notice: {e}")
-        import ultralytics
-        ultralytics.settings(wandb=False)
+        try:
+            import ultralytics
+            ultralytics.settings.update({"wandb": False})
+        except Exception:
+            pass
         os.environ["WANDB_MODE"] = "disabled"
 else:
-    import ultralytics
-    ultralytics.settings(wandb=False)
+    try:
+        import ultralytics
+        ultralytics.settings.update({"wandb": False})
+    except Exception:
+        pass
     os.environ["WANDB_MODE"] = "disabled"
     print("[*] WANDB_API_KEY secret not found in Kaggle Secrets. Training will proceed without W&B.")
 
@@ -227,7 +233,7 @@ for view in VIEWS:
                 name=RUN_NAME,
                 group="yolo26m_views",
                 tags=[view, "yolo26m", "teeth_fdi"],
-                config={"view": view, "imgsz": 640, "batch": 32, "epochs": 200, "model": "yolo26m.pt", "patience": 15},
+                config={"view": view, "imgsz": 1024, "batch": 16, "epochs": 200, "model": "yolo26m.pt", "patience": 15},
                 reinit=True,
             )
         except Exception as e:
@@ -252,8 +258,8 @@ for view in VIEWS:
         data=dataset_yaml,
         epochs=200,
         patience=15,
-        imgsz=640,
-        batch=32,
+        imgsz=1024,
+        batch=16,
         device=[0, 1],
         workers=4,
         project=PROJECT_DIR,
@@ -396,7 +402,7 @@ try:
         metrics = model.val(
             data=str(data_yaml),
             split="test",
-            imgsz=640,
+            imgsz=1024,
             batch=32,
             device=device_val,
             plots=False,      # Turn off all metric graphs and prediction image exports
