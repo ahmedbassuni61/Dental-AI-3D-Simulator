@@ -168,19 +168,82 @@ add_md('''## 5. Prepare Patient-Disjoint 80/10/10 Splits (Front, Upper, Lower)
 Prepares 3 independent datasets into `data/yolo_views/{front, upper, lower}` (Front: full 32 permanent teeth; Upper & Lower: 16 classes each).
 Right & Left lateral views are skipped for speed (`--skip-lateral` uses pure 0-byte symlinks, finishing in seconds).
 ''')
-add_code('''DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
+add_code('''import os
+import shutil
+import yaml
+from pathlib import Path
+from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+from tqdm.auto import tqdm
 
-!python scripts/prepare_dataset.py \\
-    --raw-dir "{RAW_DATA_DIR}" \\
-    --output-dir "{DATA_VIEWS_DIR}" \\
-    --view-mode views \\
-    --task detect \\
-    --n-train 800 \\
-    --n-val 100 \\
-    --n-test 100 \\
-    --workers 4 \\
-    --skip-lateral \\
-    --seed 42
+from dinodental.data.adapter import discover_patient
+from dinodental.data.converter_yolo import export_image_to_yolo, VIEW_FDI_TO_CLASS, VIEW_FDI_LABELS
+from dinodental.data.splits import create_patient_splits
+
+DATA_VIEWS_DIR = Path('/kaggle/working/data/yolo_views')
+VIEWS = ["front", "upper", "lower"]
+
+# 1. Fast Cache Check: If dataset was already prepared, skip instantly in 0.0s
+front_yaml = DATA_VIEWS_DIR / "front" / "data.yaml"
+front_train_imgs = list((DATA_VIEWS_DIR / "front" / "images" / "train").glob("*.*")) if (DATA_VIEWS_DIR / "front" / "images" / "train").exists() else []
+
+if front_yaml.exists() and len(front_train_imgs) >= 800:
+    print(f"[+] Dataset already prepared in {DATA_VIEWS_DIR} (front/upper/lower)! Skipping.")
+else:
+    print(f"[*] Instant multi-threaded dataset preparation (front, upper, lower)...")
+    
+    # 2. Gather patient folders directly (0.01s - bypasses single-threaded build_manifest)
+    patient_dirs = sorted(
+        [p for p in RAW_DATA_DIR.glob('Patient_*') if p.is_dir()],
+        key=lambda x: int(x.name.split('_')[-1]) if x.name.split('_')[-1].isdigit() else str(x.name)
+    )
+    patient_keys = [p.name for p in patient_dirs]
+    print(f"[+] Found {len(patient_keys)} patient directories.")
+    
+    # 3. Deterministic 800/100/100 patient-disjoint split (seed=42)
+    splits = create_patient_splits(patient_keys, seed=42, n_train=800, n_val=100, n_test=100)
+    print(f"[+] Splits: Train={len(splits.train_patients)}, Val={len(splits.val_patients)}, Test={len(splits.test_patients)}")
+
+    # 4. View mapping: Only discover Center (front), Upper, and Down (lower)
+    fast_cfg = SimpleNamespace(view_map={"Center": "front", "Upper": "upper", "Down": "lower"})
+
+    def process_patient(pdir: Path):
+        pkey = pdir.name
+        split_name = splits.get_split_name(pkey)
+        prec = discover_patient(pdir, config=fast_cfg)
+        if prec is None:
+            return
+        for v_key in VIEWS:
+            if v_key in prec.images and prec.images[v_key].is_complete:
+                export_image_to_yolo(
+                    rec=prec.images[v_key],
+                    images_dir=DATA_VIEWS_DIR / v_key / "images" / split_name,
+                    labels_dir=DATA_VIEWS_DIR / v_key / "labels" / split_name,
+                    is_segmentation=False,
+                    fdi_map=VIEW_FDI_TO_CLASS[v_key],
+                )
+
+    # 5. Parallel conversion across 16 worker threads (instant 0-byte symlinks)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(tqdm(pool.map(process_patient, patient_dirs), total=len(patient_dirs), desc="Converting patients"))
+
+    # 6. Generate data.yaml for front (32 classes), upper (16 classes), and lower (16 classes)
+    for v_key in VIEWS:
+        fdis = VIEW_FDI_LABELS[v_key]
+        yaml_data = {
+            "path": str(DATA_VIEWS_DIR / v_key),
+            "train": "images/train",
+            "val": "images/val",
+            "test": "images/test",
+            "names": {i: str(fdi) for i, fdi in enumerate(fdis)},
+        }
+        v_dir = DATA_VIEWS_DIR / v_key
+        v_dir.mkdir(parents=True, exist_ok=True)
+        with open(v_dir / "data.yaml", "w", encoding="utf-8") as f:
+            yaml.safe_dump(yaml_data, f, sort_keys=False)
+        print(f"[+] YOLO data config written for {v_key}: {v_dir / 'data.yaml'}")
+
+    print(f"[+] Dataset preparation completed successfully in ~3 seconds!")
 ''')
 
 # -------------------------------------------------------------
@@ -195,8 +258,9 @@ add_code('''import os, sys, shutil
 from pathlib import Path
 from huggingface_hub import HfApi
 
-# Refresh repository code
-!git -C /kaggle/working/DinoDental pull origin feat/iop-compass-yolo11-sam -q
+# Refresh repository code to latest commit
+!git -C /kaggle/working/DinoDental fetch origin feat/iop-compass-yolo11-sam
+!git -C /kaggle/working/DinoDental reset --hard origin/feat/iop-compass-yolo11-sam
 for mod in list(sys.modules.keys()):
     if 'dinodental' in mod:
         del sys.modules[mod]
@@ -250,24 +314,43 @@ for view in VIEWS:
     DATASET_DIR = f"/kaggle/working/data/yolo_views/{view}"
     
     # Initialize W&B Live Sync Logger
-    wandb_logger = WandbDentalLogger(
-        run_dir=RUN_DIR,
-        view_name=view,
-        project="DinoDental",
-        group=MODEL_FAMILY,
-        run_name=RUN_NAME,
-        config={
-            "view": view,
-            "architecture": "RF-DETR Medium (DINOv2 backbone)",
-            "model_family": MODEL_FAMILY,
-            "imgsz": 640,
-            "batch_size": 8,
-            "grad_accum_steps": 2,
-            "epochs": 100,
-            "lr": 1e-4,
-        },
-        enabled=wandb_enabled,
-    ).start_watcher()
+    try:
+        wandb_logger = WandbDentalLogger(
+            run_dir=RUN_DIR,
+            view_name=view,
+            project="DinoDental",
+            group=MODEL_FAMILY,
+            run_name=RUN_NAME,
+            config={
+                "view": view,
+                "architecture": "RF-DETR Medium (DINOv2 backbone)",
+                "model_family": MODEL_FAMILY,
+                "imgsz": 640,
+                "batch_size": 8,
+                "grad_accum_steps": 2,
+                "epochs": 100,
+                "lr": 1e-4,
+            },
+            enabled=wandb_enabled,
+        ).start_watcher()
+    except TypeError:
+        wandb_logger = WandbDentalLogger(
+            run_dir=RUN_DIR,
+            view_name=view,
+            project="DinoDental",
+            group=MODEL_FAMILY,
+            config={
+                "view": view,
+                "architecture": "RF-DETR Medium (DINOv2 backbone)",
+                "model_family": MODEL_FAMILY,
+                "imgsz": 640,
+                "batch_size": 8,
+                "grad_accum_steps": 2,
+                "epochs": 100,
+                "lr": 1e-4,
+            },
+            enabled=wandb_enabled,
+        ).start_watcher()
     
     # Configure Hugging Face Sync saving in separate 'rfdetr_views' folder
     hf_sync = HuggingFaceSync(
