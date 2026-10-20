@@ -22,6 +22,7 @@ class WandbDentalLogger:
         view_name: str,
         project: str = "DinoDental",
         group: str = "yolo26m_views",
+        run_name: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
         poll_interval: float = 3.0,
         enabled: bool = True,
@@ -30,6 +31,7 @@ class WandbDentalLogger:
         self.view_name = view_name
         self.project = project
         self.group = group
+        self.run_name = run_name
         self.config = config or {}
         self.poll_interval = poll_interval
         self.enabled = enabled
@@ -49,13 +51,14 @@ class WandbDentalLogger:
             import wandb
             self._wb = wandb
 
-            run_name = f"yolo26m_{self.view_name}"
+            prefix = self.group.split("_")[0] if self.group else "experiment"
+            run_name = self.run_name or f"{prefix}_{self.view_name}"
             if wandb.run is None:
                 self._run = wandb.init(
                     project=self.project,
                     name=run_name,
                     group=self.group,
-                    tags=[self.view_name, "yolo26m", "teeth_fdi"],
+                    tags=[self.view_name, prefix, "teeth_fdi"],
                     config=self.config,
                     reinit=True,
                 )
@@ -212,6 +215,7 @@ def log_test_benchmark_to_wandb(
     test_images: int = 100,
     project: str = "DinoDental",
     group: str = "yolo26m_views",
+    run_name: Optional[str] = None,
 ):
     """Logs test evaluation numeric metrics and per-tooth FDI breakdown table to Weights & Biases (no media)."""
     try:
@@ -219,22 +223,33 @@ def log_test_benchmark_to_wandb(
         if not os.environ.get("WANDB_API_KEY"):
             return
 
-        run_name = f"yolo26m_{view}"
+        prefix = group.split("_")[0] if group else "experiment"
+        resolved_run_name = run_name or f"{prefix}_{view}"
         run = wandb.init(
             project=project,
-            name=run_name,
+            name=resolved_run_name,
             group=group,
-            tags=[view, "test_benchmark", "unseen_patients"],
+            tags=[view, prefix, "test_benchmark", "unseen_patients"],
             reinit=True,
             resume="allow",
         )
 
-        mp = float(metrics.box.mp)
-        mr = float(metrics.box.mr)
-        map50 = float(metrics.box.map50)
-        map50_95 = float(metrics.box.map)
-        fitness = 0.1 * map50 + 0.9 * map50_95
-        num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
+        if isinstance(metrics, dict):
+            mp = float(metrics.get("precision", metrics.get("mp", 0.0)))
+            mr = float(metrics.get("recall", metrics.get("mr", 0.0)))
+            map50 = float(metrics.get("mAP50", metrics.get("map50", metrics.get("AP50", 0.0))))
+            map50_95 = float(metrics.get("mAP50-95", metrics.get("map", metrics.get("AP", 0.0))))
+            fitness = float(metrics.get("fitness", 0.1 * map50 + 0.9 * map50_95))
+            num_instances = int(metrics.get("instances", 0))
+            fdi_breakdown = metrics.get("per_tooth_fdi", None)
+        else:
+            mp = float(metrics.box.mp)
+            mr = float(metrics.box.mr)
+            map50 = float(metrics.box.map50)
+            map50_95 = float(metrics.box.map)
+            fitness = 0.1 * map50 + 0.9 * map50_95
+            num_instances = int(sum(metrics.nt_per_class)) if getattr(metrics, "nt_per_class", None) is not None else 0
+            fdi_breakdown = None
 
         # Log numeric test metrics
         test_payload = {
@@ -254,7 +269,7 @@ def log_test_benchmark_to_wandb(
         run.summary["test_fitness"] = fitness
 
         # Per-Tooth FDI Metrics Table (pure numeric table, no image media)
-        if hasattr(metrics.box, "p") and metrics.box.p is not None:
+        if hasattr(metrics, "box") and hasattr(metrics.box, "p") and metrics.box.p is not None:
             names = metrics.names
             table_data = []
             for c_idx, c_name in names.items():
@@ -267,6 +282,12 @@ def log_test_benchmark_to_wandb(
 
             fdi_table = wandb.Table(
                 data=table_data,
+                columns=["Class", "FDI", "Instances", "Precision", "Recall", "mAP50", "mAP50-95"],
+            )
+            wandb.log({f"test_tables/{view}_per_tooth_fdi": fdi_table})
+        elif isinstance(fdi_breakdown, list):
+            fdi_table = wandb.Table(
+                data=fdi_breakdown,
                 columns=["Class", "FDI", "Instances", "Precision", "Recall", "mAP50", "mAP50-95"],
             )
             wandb.log({f"test_tables/{view}_per_tooth_fdi": fdi_table})
