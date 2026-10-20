@@ -118,9 +118,27 @@ class WandbDentalLogger:
                                 except (ValueError, TypeError):
                                     pass
 
-                        # Compute composite fitness: 0.1 * mAP50 + 0.9 * mAP50-95
-                        m50 = log_dict.get("metrics/mAP50(B)", log_dict.get("metrics/mAP50", 0.0))
-                        m95 = log_dict.get("metrics/mAP50-95(B)", log_dict.get("metrics/mAP50-95", 0.0))
+                        # Compute composite fitness: 0.1 * mAP50 + 0.9 * mAP50-95 (supports YOLO & RF-DETR columns)
+                        m50 = 0.0
+                        for k, v in log_dict.items():
+                            kc = k.lower().replace(" ", "").replace("_", "").replace("-", "")
+                            if ("map50" in kc or "ap50" in kc) and "95" not in kc:
+                                try:
+                                    m50 = float(v)
+                                    break
+                                except (ValueError, TypeError):
+                                    pass
+
+                        m95 = 0.0
+                        for k, v in log_dict.items():
+                            kc = k.lower().replace(" ", "").replace("_", "").replace("-", "")
+                            if "map5095" in kc or "ap5095" in kc or (kc.endswith("map") and "50" not in kc) or (kc.endswith("ap") and "50" not in kc):
+                                try:
+                                    m95 = float(v)
+                                    break
+                                except (ValueError, TypeError):
+                                    pass
+
                         log_dict["metrics/fitness"] = 0.1 * m50 + 0.9 * m95
 
                         self._wb.log(log_dict, step=epoch)
@@ -175,10 +193,10 @@ class WandbDentalLogger:
                 if not df.empty:
                     df.columns = [c.strip() for c in df.columns]
                     epoch_col = "epoch" if "epoch" in df.columns else df.columns[0]
-                    map50_cols = [c for c in df.columns if "mAP50(B)" in c or "mAP50" in c]
-                    map95_cols = [c for c in df.columns if "mAP50-95(B)" in c or "mAP50-95" in c]
-                    p_cols = [c for c in df.columns if "precision" in c.lower()]
-                    r_cols = [c for c in df.columns if "recall" in c.lower()]
+                    map50_cols = [c for c in df.columns if ("map50" in c.lower().replace("_", "").replace("-", "") or "ap50" in c.lower().replace("_", "").replace("-", "")) and "95" not in c]
+                    map95_cols = [c for c in df.columns if "map5095" in c.lower().replace("_", "").replace("-", "") or "ap5095" in c.lower().replace("_", "").replace("-", "") or (c.lower().replace("_", "").replace("-", "").endswith("map") and "50" not in c)]
+                    p_cols = [c for c in df.columns if "precision" in c.lower() or c.lower().endswith("/p")]
+                    r_cols = [c for c in df.columns if "recall" in c.lower() or c.lower().endswith("/r")]
 
                     if map50_cols and map95_cols:
                         m50_series = df[map50_cols[0]].astype(float)
