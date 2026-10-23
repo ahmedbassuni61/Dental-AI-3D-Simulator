@@ -27,11 +27,17 @@ from .pipeline import (
     DentalCaseOutput,
     DinoDentalPipeline,
 )
+from .models.fault_encoder import (
+    assign_detected_faults_to_teeth,
+    attach_faults_to_instances,
+)
 
 __version__ = "0.4.0"
 
 __all__ = [
     "DinoDentalPipeline",
+    "assign_detected_faults_to_teeth",
+    "attach_faults_to_instances",
     "DentalCaseInput",
     "DentalCaseOutput",
     "DentalReport",
