@@ -1,35 +1,43 @@
-# 🦷 DinoDental: YOLO26 + SAM FDI Tooth Detection & Segmentation
+# 🦷 DinoDental: Modular Multi-Model Dental AI & Clinical Diagnostic Report Engine
 
-A unified clinical pipeline for multi-view intraoral photographs (IOPs), combining **Ultralytics YOLO26** for FDI-numbered tooth localization and **Segment Anything Model (SAM)** for high-precision tooth instance segmentation on the **IOP-Compass** benchmark.
+[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-28%20Passing-brightgreen.svg)]()
+[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-blue.svg)]()
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-orange.svg)]()
+[![HuggingFace](https://img.shields.io/badge/%F0%9F%A4%97%20Hub-DinoDental-yellow.svg)](https://huggingface.co/ahmedbassuni61/DinoDental)
+
+A clinical-grade, modular deep learning pipeline for multi-view intraoral photographs (IOPs) and dental diagnostics. Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into specialized modular networks:
+
+1. **View-Specific Tooth FDI Detection**: Ultralytics YOLO trained on view-specific FDI taxonomies:
+   - **Frontal View**: 32 FDI classes (full permanent dentition)
+   - **Upper Occlusal View**: 16 maxillary FDI classes (`18..11, 21..28`)
+   - **Lower Occlusal View**: 16 mandibular FDI classes (`48..41, 31..38`)
+2. **Sub-Millimeter Tooth Segmentation**: Promptable Segment Anything Model (SAM / MobileSAM / SAM-HQ) guided by YOLO bounding boxes.
+3. **Odontogram & Missing Teeth Analysis**: Automatic permanent dentition inventory tracking across all 4 quadrants (`Q1..Q4`) and third molar eruption assessment.
+4. **DINOv2 Per-Tooth Fault Classification**: Vision Transformer (ViT-S/14, ViT-B/14, ViT-L/14) classifying pathologies directly on cropped tooth instances:
+   - `caries`: Active dental decay and cavitation
+   - `restoration`: Composite resin and amalgam fillings
+   - `crown`: Full-coverage prosthetic crowns
+   - `abrasion`: Enamel wear, abfraction, and attrition
+   - `calculus`: Supragingival and subgingival tartar
+   - `fracture`: Enamel and tooth structure cracks
+5. **Arch Alignment & Crowding Analysis**: Rule-based crowding estimation and midline displacement assessment.
+6. **Clinical Diagnostic Report Assembly**: Automated synthesis of findings into comprehensive diagnostic imaging reports (Markdown, narrative text, and structured JSON).
 
 ---
 
-## 🚀 Why YOLO26 for Dental AI?
+## 🏛️ Pipeline Architecture
 
-Ultralytics YOLO26 brings major architectural breakthroughs that directly address classic challenges in dental image analysis:
-- **Native End-to-End NMS-Free Inference**: Employs a one-to-one detection head to output final detections directly without Non-Maximum Suppression (NMS), reducing inference latency and eliminating bounding-box suppression artifacts between tightly touching adjacent teeth.
-- **Small-Target-Aware Label Assignment (STAL)**: Specifically enhances gradient flow and assignment for small anatomical objects—critical for correctly detecting and enumerating mandibular incisors, premolars, and small third molars.
-- **Lighter Detection Head**: Removes Distribution Focal Loss (DFL) overhead for faster real-time throughput.
-- **MuSGD Optimizer & Progressive Loss**: Stable convergence on complex multi-view intraoral photography distributions.
-
----
-
-## 🌟 Key Features
-
-- **Standardized Multi-View Intraoral Photographs**: Built for the standard 5-view clinical orthodontic protocol:
-  - `frontal`: Frontal view (Center)
-  - `upper_occlusal`: Upper occlusal view
-  - `lower_occlusal`: Lower occlusal view
-  - `left_buccal` & `right_buccal`: Lateral buccal views (with bilateral mirror reflection & FDI remapping)
-- **32-Class FDI Permanent Dentition**: Learns the complete permanent tooth label space (FDI 11–18, 21–28, 31–38, 41–48).
-- **Dual Architecture Strategies**:
-  - **View-Specific YOLO26 Detectors**: Frontal, Upper, Lower, Lateral (with Left-buccal reflection).
-  - **Unified Multi-View YOLO26 Detector**: Single unified 32-class detector across all views.
-- **Promptable SAM Mask Refinement**: Ultralytics SAM / MobileSAM / SAM-2 / SAM-HQ prompted by YOLO26 detections for sub-millimeter tooth boundaries.
-- **Deterministic Label-Wise Post-Processing**: 9 clinically verified cleanup rules to resolve duplicates, suppress buccal border artifacts, and close enamel reflection gaps.
-- **Official Benchmark Evaluation**: Class-agnostic Hungarian bipartite matching at mask $\text{IoU} \ge 0.50$ with micro-pooled FDI-aware F1 scoring.
-- **Zero-Headache Distributed Kaggle Training**: Native 2x T4 GPU DDP (`device=[0, 1]` or `torchrun --nproc_per_node=2`) directly in Kaggle's default PyTorch runtime without any micromamba/OpenMMLab compilation headaches!
-- **Downstream Dental Fault Detection Roadmap**: Modular `ToothRoiExtractor` and `ToothFaultClassifier` shared encoder architecture to crop individual teeth and detect pathologies (caries, calculus, fractures, restorations, attrition).
+```mermaid
+flowchart TD
+    A["Intraoral Photographs (Front, Upper, Lower)"] --> B["View-Specific YOLO Detectors<br/>Front: 32 FDI | Upper: 16 FDI | Lower: 16 FDI"]
+    B --> C["Promptable SAM Segmenter<br/>Sub-Millimeter Tooth Masks"]
+    C --> D["Odontogram Analyzer<br/>Quadrant Breakdown & Missing Teeth"]
+    C --> E["DINOv2 Vision Transformer<br/>Direct Tooth Crop Classification"]
+    D --> F["attach_faults_to_instances()<br/>Bind Pathologies to FDI Tooth Instances"]
+    E --> F
+    F --> G["DentalReportGenerator<br/>Comprehensive Clinical Diagnostic Report"]
+    Arch["Arch Alignment & Crowding Analyzer"] --> G
+```
 
 ---
 
@@ -37,40 +45,59 @@ Ultralytics YOLO26 brings major architectural breakthroughs that directly addres
 
 ```text
 DinoDental/
-├── configs/
-│   ├── dataset_iop_compass.yaml       # IOP-Compass raw dataset configuration
-│   ├── yolo_unified_32class.yaml      # Unified 32 FDI classes for YOLO26
-│   ├── postprocessing.yaml            # 9 deterministic cleanup rules
-│   └── yolo_views/                    # View-specific configs (frontal, upper, lower, lateral)
+├── docs/                             # Comprehensive benchmark & engineering documentation
+│   ├── README.md                     # Master documentation index
+│   ├── 01_overview_and_architecture.md
+│   ├── 02_dataset_and_alphadent.md
+│   ├── 03_benchmarks_and_results.md
+│   ├── 04_small_object_detection.md
+│   ├── 05_huggingface_and_inference_ui.md
+│   ├── 06_reproduction_guide.md
+│   ├── 07_tp_moe_architecture_enhancement.md
+│   ├── 08_iop_compass_yolo26_fdi_benchmark.md
+│   └── 09_modular_multimodel_pipeline_and_reporting.md
 ├── src/
 │   └── dinodental/
-│       ├── data/
-│       │   ├── adapter.py             # IOP-Compass JSON and image parser
-│       │   ├── converter_yolo.py      # Bounding box & polygon YOLO exporter
-│       │   ├── splits.py              # Patient-disjoint 700/200/100 split generator
-│       │   ├── manifest.py            # Manifest scanner & dataset integrity audit
-│       │   └── rasterize.py           # Polygon contour to mask rasterizer
-│       ├── models/
-│       │   ├── yolo_detector.py       # YOLO26 multi-view / unified detector
-│       │   ├── sam_segmenter.py       # Promptable SAM box-prompt segmenter
-│       │   ├── tooth_pipeline.py      # End-to-end SAT-style pipeline orchestrator
-│       │   └── fault_encoder.py       # Tooth ROI extractor & shared vision encoder
-│       ├── postprocess/
-│       │   └── rules.py               # Morphological & duplicate post-processing rules
-│       ├── evaluation/
-│       │   ├── matching.py            # Hungarian 1-to-1 bipartite matching
-│       │   └── metrics.py             # Micro-pooled FDI-aware instance F1
-│       └── utils/
-│           ├── drive_downloader.py    # Google Drive sync utility
-│           └── visualization.py       # FDI mask & box visual overlay renderer
-├── scripts/
-│   ├── prepare_dataset.py             # Convert IOP-Compass data to YOLO format
-│   ├── train_yolo.py                  # Single & multi-GPU DDP training CLI
-│   ├── evaluate_pipeline.py           # Full test set benchmark evaluation
-│   └── extract_tooth_rois.py          # Crop tooth ROIs for fault analysis
-├── yolo-sam2.ipynb                    # Turnkey 2x T4 GPU distributed Kaggle notebook (YOLO26m + SAM + W&B)
-├── tests/                             # Complete unit test suite (12 tests)
-└── requirements.txt                   # Clean pip dependencies
+│       ├── data/                     # Dataset adapters, YOLO converters & patient splits
+│       │   ├── adapter.py            # IOP-Compass JSON and image parser
+│       │   ├── converter_yolo.py     # 32 / 16 / 16 FDI class mappings & YOLO exporter
+│       │   ├── manifest.py           # Dataset integrity audit
+│       │   ├── rasterize.py          # Polygon to binary mask rasterizer
+│       │   └── splits.py             # Patient-disjoint split generator
+│       ├── evaluation/               # Hungarian matching & micro-pooled metrics
+│       │   ├── matching.py           # 1-to-1 Hungarian bipartite matching
+│       │   └── metrics.py            # Micro-pooled FDI-aware instance F1
+│       ├── models/                   # Modular neural network wrappers
+│       │   ├── fault_encoder.py      # DINOv2 backbone & multi-label fault classifier
+│       │   ├── sam_segmenter.py      # Promptable SAM / MobileSAM / SAM-HQ
+│       │   ├── tooth_pipeline.py     # ToothFdiPipeline (YOLO + SAM)
+│       │   ├── view_classifier.py    # Multi-view classifier & Hungarian routing
+│       │   └── yolo_detector.py      # View-specific YOLO detector (front, upper, lower)
+│       ├── odontogram/               # Permanent dentition & arch analysis
+│       │   ├── arch.py               # Crowding estimation & midline deviation
+│       │   └── fdi.py                # FDI tooth numbering & missing teeth analyzer
+│       ├── postprocess/              # Deterministic clinical post-processing rules
+│       │   └── rules.py              # Spatial overlap resolution & boundary cleanup
+│       ├── report/                   # Clinical diagnostic report engine
+│       │   ├── generator.py          # Clinical report narrative & Markdown assembler
+│       │   └── schema.py             # Finding, ToothWithFaults, DentalReport schemas
+│       ├── utils/                    # Hugging Face sync, W&B logger, visualization
+│       │   ├── drive_downloader.py   # Dataset acquisition utility
+│       │   ├── hf_hub.py             # Automated HF checkpoint synchronization
+│       │   ├── visualization.py      # 45-degree tilted FDI label & mask overlays
+│       │   └── wandb_logger.py       # Weights & Biases telemetry streaming
+│       └── pipeline.py               # DinoDentalPipeline end-to-end orchestrator
+├── tests/                            # Complete unit test suite (28 passing tests)
+│   ├── test_adapter.py
+│   ├── test_converter.py
+│   ├── test_hf_sync.py
+│   ├── test_matching_metrics.py
+│   ├── test_modular_pipeline.py      # End-to-end multi-view & fault pipeline test
+│   ├── test_odontogram_report.py     # FDI, missing teeth, and report engine test
+│   ├── test_pipeline.py
+│   ├── test_roi_fault.py             # DINOv2 fault classification test
+│   └── test_view_models.py           # 32 / 16 / 16 FDI mapping & SAM test
+└── yolo-sam2.ipynb                   # Turnkey distributed Kaggle training notebook
 ```
 
 ---
@@ -82,89 +109,115 @@ DinoDental/
 ```bash
 git clone https://github.com/YourUsername/DinoDental.git
 cd DinoDental
-git checkout feat/iop-compass-yolo11-sam
-pip install -r requirements.txt
+pip install -r dinov3_environment_requirements.txt
 pip install -e .
 ```
 
-### 2. Prepare the Dataset
-
-Given a raw IOP-Compass dataset directory containing `Patient_*` subfolders:
-
-```bash
-python scripts/prepare_dataset.py \
-    --raw-dir path/to/iop_compass_raw \
-    --output-dir data/yolo_unified \
-    --task detect \
-    --n-train 700 \
-    --n-val 200 \
-    --n-test 100 \
-    --seed 42
-```
-
-### 3. Distributed 2-GPU Training on Kaggle (YOLO26)
-
-In Kaggle with **Accelerator: GPU T4 x2**:
+### 2. End-to-End Diagnostic Inference
 
 ```python
-from ultralytics import YOLO
+from dinodental import DinoDentalPipeline, DentalCaseInput
 
-# Load YOLO26 model
-model = YOLO("yolo26m.pt")
-results = model.train(
-    data="configs/yolo_unified_32class.yaml",
-    epochs=100,
-    imgsz=640,
-    batch=32,          # Effective batch across both GPUs
-    device=[0, 1],     # Native 2x T4 GPU DDP
-    workers=4,
-    project="/kaggle/working/runs",
-    name="yolo26m_teeth_fdi",
-    save=True
+# Initialize pipeline with view-specific trained weights and DINOv2
+pipeline = DinoDentalPipeline.build_with_view_weights(
+    view_weights={
+        "front": "weights/best_front.pt",   # 32 FDI classes
+        "upper": "weights/best_upper.pt",   # 16 FDI classes
+        "lower": "weights/best_lower.pt",   # 16 FDI classes
+    },
+    sam_weights="sam_b.pt",
+    dinov2_backbone="dinov2_vits14",
+    fault_threshold=0.50,
 )
+
+# Run full diagnosis on a multi-view case
+case_input = DentalCaseInput(
+    case_id="PATIENT_0042",
+    images={
+        "front": "data/patient_0042_front.png",
+        "upper": "data/patient_0042_upper.png",
+        "lower": "data/patient_0042_lower.png",
+    },
+)
+
+output = pipeline.run_case(case_input)
+
+# View clinical diagnostic report
+print(output.report.full_text)
 ```
 
-Or via command-line / `torchrun`:
-```bash
-torchrun --nproc_per_node=2 scripts/train_yolo.py \
-    --data configs/yolo_unified_32class.yaml \
-    --model yolo26m.pt \
-    --epochs 100 \
-    --batch 32 \
-    --device 0,1
-```
+### 3. Sample Clinical Diagnostic Report
 
-### 4. Evaluate FDI Tooth Segmentation
+```markdown
+# Dental Diagnostic Imaging & Odontogram Report
 
-Run full pipeline evaluation (YOLO26 Detection + Promptable SAM + Post-processing) with Hungarian bipartite matching at $\text{IoU} \ge 0.50$:
+**Case / Patient ID:** `PATIENT_0042`  
+**Views Evaluated:** `front`, `upper`, `lower`  
+**Completeness:** 28/32 Permanent Teeth (87.5%)  
 
-```bash
-python scripts/evaluate_pipeline.py \
-    --test-dir path/to/iop_compass_raw \
-    --yolo-weights runs/train/yolo26_teeth_fdi/weights/best.pt \
-    --sam-weights sam_b.pt \
-    --device 0 \
-    --iou-threshold 0.50 \
-    --save-vis visualizations/
-```
+---
 
-### 5. Extract Tooth ROIs for Downstream Fault Detection
+## 1. Dentition Status & Odontogram
 
-```bash
-python scripts/extract_tooth_rois.py \
-    --data-dir path/to/iop_compass_raw \
-    --out-dir data/tooth_rois \
-    --target-size 224 \
-    --padding 0.15
+- **Present Permanent Teeth (28):** #17, #16, #15, #14, #13, #12, #11, #21, #22, #23, #24, #25, #26, #27, #37, #36, #35, #34, #33, #32, #31, #41, #42, #43, #44, #45, #46, #47
+- **Missing Teeth (4):** #18, #28, #38, #48
+- **Third Molars (Wisdom Teeth):** #18: Absent, #28: Absent, #38: Absent, #48: Absent
+
+### Quadrant Breakdown
+- **Maxillary Right (Q1):** Present: [#17, #16, #15, #14, #13, #12, #11] | Missing: [#18]
+- **Maxillary Left (Q2):** Present: [#21, #22, #23, #24, #25, #26, #27] | Missing: [#28]
+- **Mandibular Left (Q3):** Present: [#31, #32, #33, #34, #35, #36, #37] | Missing: [#38]
+- **Mandibular Right (Q4):** Present: [#41, #42, #43, #44, #45, #46, #47] | Missing: [#48]
+
+---
+
+## 2. Tooth-by-Tooth Pathology Findings (DINOv2)
+
+| FDI | Anatomical Name | Detected Fault(s) | Severity | Highest Confidence |
+|:---:|:---|:---|:---:|:---:|
+| **#16** | Maxillary Right First Molar (FDI #16) | • **Caries** (92.4%)<br>• **Restoration** (86.1%) | Severe<br>Moderate | 92.4% |
+| **#41** | Mandibular Right Central Incisor (FDI #41) | • **Calculus** (74.2%) | Moderate | 74.2% |
+
+---
+
+## 3. Arch Alignment & Occlusion
+
+- **Maxillary Arch Crowding:** `Mild`
+- **Mandibular Arch Crowding:** `None`
+- **Dental Midline Status:** `Centered` (displacement: `0.0 mm`)
+
+---
+
+## 4. Clinical Impressions & Recommendations
+
+1. **Restorative Intervention:** Dental caries identified on #16. Recommend clinical radiographic bitewing confirmation and appropriate restorative treatment.
+2. **Periodontal Maintenance:** Supragingival/subgingival calculus observed on #41. Recommend scaling and prophylaxis.
 ```
 
 ---
 
 ## 🧪 Testing
 
-Run the full automated test suite:
+Run the full automated test suite (28 tests):
 
 ```bash
 python -m unittest discover tests -v
 ```
-All 12 unit tests verify data parsing, coordinate conversions, mirroring, Hungarian matching, and pipeline flows against the clinical sample.
+
+All 28 tests verify coordinate conversion, FDI numbering, multi-view splitting, Hungarian matching, DINOv2 fault classification, and end-to-end report assembly.
+
+---
+
+## 📖 Complete Documentation
+
+Detailed technical documentation and empirical benchmark analyses are available in **[`docs/`](docs/README.md)**:
+
+- **[01. Overview & Architecture](docs/01_overview_and_architecture.md)**
+- **[02. AlphaDent Dataset & Preprocessing](docs/02_dataset_and_alphadent.md)**
+- **[03. Benchmarks & Results (9-Class vs. 4-Class)](docs/03_benchmarks_and_results.md)**
+- **[04. Small Object Detection Analysis](docs/04_small_object_detection.md)**
+- **[05. Hugging Face Hub Integration & UI](docs/05_huggingface_and_inference_ui.md)**
+- **[06. Step-by-Step Reproduction Guide](docs/06_reproduction_guide.md)**
+- **[07. TP-MoE & ConvSwiGLU Architecture](docs/07_tp_moe_architecture_enhancement.md)**
+- **[08. IOP-Compass YOLO26 32-Class FDI Benchmark](docs/08_iop_compass_yolo26_fdi_benchmark.md)**
+- **[09. Modular Multi-Model Pipeline & Reporting](docs/09_modular_multimodel_pipeline_and_reporting.md)**

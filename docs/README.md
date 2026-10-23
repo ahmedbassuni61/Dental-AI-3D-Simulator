@@ -1,8 +1,8 @@
-# DinoDental on AlphaDent: Documentation & Engineering Achievements
+# DinoDental: Documentation & Engineering Achievements
 
-Welcome to the comprehensive documentation for the **DinoDental** benchmark and deployment on the **AlphaDent** intraoral photography dataset.
+Welcome to the comprehensive documentation for the **DinoDental** benchmark, multi-model clinical architecture, and deployment across the **AlphaDent** pathology and **IOP-Compass** tooth segmentation benchmarks.
 
-This documentation records all research findings, model adaptations, architectural optimizations, benchmark evaluations, and cloud deployments achieved during this project.
+This documentation records all research findings, model adaptations, architectural optimizations, benchmark evaluations, and multi-model pipeline deployments achieved during this project.
 
 ---
 
@@ -10,7 +10,7 @@ This documentation records all research findings, model adaptations, architectur
 
 | Document | Description |
 | :--- | :--- |
-| **[1. Overview & Architecture](01_overview_and_architecture.md)** | Core architecture: Meta DINOv3 Vision Transformer, ViTDet neck, Mask R-CNN, and Low-Rank Adaptation (LoRA). |
+| **[1. Overview & Architecture](01_overview_and_architecture.md)** | Core architecture: DINO Vision Transformer, ViTDet neck, Mask R-CNN, and Low-Rank Adaptation (LoRA). |
 | **[2. Dataset & Preprocessing](02_dataset_and_alphadent.md)** | AlphaDent dataset analysis, YOLO-to-COCO/Multi-Label pipeline, class imbalance, and the 4-class consolidation. |
 | **[3. Benchmarks & Results](03_benchmarks_and_results.md)** | Empirical results on Kaggle Dual Tesla T4 GPUs: 9-class baseline (26.6% mAP) vs. 4-class breakthrough (42.3% mAP, 68.2% AP50). |
 | **[4. Small Object Detection Analysis](04_small_object_detection.md)** | Deep diagnostic of `AP_small = 0.000`: why `min_size = 32` and anchor sizes limited small lesion recall, and how to resolve it. |
@@ -18,6 +18,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[6. Reproduction Guide](06_reproduction_guide.md)** | Complete copy-paste commands to reproduce dataset conversion, multi-GPU training, and predictions. |
 | **[7. TP-MoE & ConvSwiGLU Architecture](07_tp_moe_architecture_enhancement.md)** | Architectural upgrade transplanted from UETrack: Token-Pooling MoE, ConvSwiGLU neck, and micro-anchors. |
 | **[8. IOP-Compass YOLO26 32-Class FDI Benchmark](08_iop_compass_yolo26_fdi_benchmark.md)** | Full run benchmark: 93.5% mAP@50 and 89.5% Recall across all 32 individual permanent FDI tooth classes on 5,000 multi-view images. |
+| **[9. Modular Multi-Model Pipeline & Reporting](09_modular_multimodel_pipeline_and_reporting.md)** | Modular end-to-end architecture (Bite2Text inspired): view routing, YOLO-SAM tooth detection, odontogram analysis, DINOv2 per-tooth fault classification, and clinical report assembly. |
 
 ---
 
@@ -49,9 +50,14 @@ This documentation records all research findings, model adaptations, architectur
 |    - Developed custom HuggingFaceUploadHook with rank-0 gating to sync weights automatically.      |
 |    - Public repository: https://huggingface.co/ahmedbassuni61/DinoDental                           |
 +----------------------------------------------------------------------------------------------------+
-| 6. Universal Single-Image Inference & Jupyter Interactive UI                                       |
-|    - Dynamic predict.py engine supporting both 4-class and 9-class checkpoints automatically.      |
-|    - Interactive ipywidgets upload button with side-by-side segmentation visualization.            |
+| 6. IOP-Compass 32-Class Permanent Dentition Benchmark                                              |
+|    - 93.5% mAP@50 and 89.5% Recall across all 32 FDI classes on 5,000 multi-view images.          |
+|    - Established 32 (front), 16 (upper), and 16 (lower) view-specific model taxonomies.            |
++----------------------------------------------------------------------------------------------------+
+| 7. Modular Multi-Model Pipeline & Clinical Diagnostic Report Engine                                |
+|    - Decoupled into view router, YOLO-SAM FDI tooth detector, and DINOv2 per-tooth fault encoder. |
+|    - Automated odontogram status (present vs. missing teeth across 4 quadrants).                   |
+|    - Generates complete clinical diagnostic reports in Markdown, Text, and structured JSON.        |
 +----------------------------------------------------------------------------------------------------+
 ```
 
@@ -61,17 +67,7 @@ This documentation records all research findings, model adaptations, architectur
 
 ```text
 DinoDental/
-├── classification/               # Multi-label image classification configs & tools
-│   ├── projects/dinov3_classification/
-│   │   └── configs/alphadent/    # 9-class & 4-class ViT-S/B classification configs
-├── detection/                    # Instance segmentation & detection (Mask R-CNN + ViTDet)
-│   ├── mmdet/models/backbones/   # DINOv3 LoRA backbone & ViTDet FPN neck
-│   ├── projects/ViTDet/dinov3/
-│   │   └── NineClassesKou/       # 9-class & 4-class ViT-S/B detection configs
-│   └── tools/
-│       ├── train.py              # Training entrypoint with Hugging Face upload hook
-│       └── predict.py            # Dynamic single-image prediction & visualization
-├── docs/                         # Detailed documentation (this directory)
+├── docs/                         # Comprehensive engineering & benchmark documentation
 │   ├── README.md                 # Master index & achievements summary
 │   ├── 01_overview_and_architecture.md
 │   ├── 02_dataset_and_alphadent.md
@@ -79,9 +75,40 @@ DinoDental/
 │   ├── 04_small_object_detection.md
 │   ├── 05_huggingface_and_inference_ui.md
 │   ├── 06_reproduction_guide.md
-│   └── 07_tp_moe_architecture_enhancement.md
-├── tools/
-│   ├── convert_alphadent.py      # AlphaDent YOLO-seg to COCO / Multi-label converter
-│   └── upload_to_hf.py           # Standalone CLI tool to sync models to Hugging Face
-└── dinodent.ipynb                # Complete end-to-end Kaggle benchmark notebook
+│   ├── 07_tp_moe_architecture_enhancement.md
+│   ├── 08_iop_compass_yolo26_fdi_benchmark.md
+│   └── 09_modular_multimodel_pipeline_and_reporting.md
+├── src/
+│   └── dinodental/
+│       ├── data/                 # Adapters, YOLO exporters, patient splits & manifests
+│       │   ├── adapter.py
+│       │   ├── converter_yolo.py
+│       │   ├── manifest.py
+│       │   ├── rasterize.py
+│       │   └── splits.py
+│       ├── evaluation/           # Hungarian matching & micro-pooled FDI instance metrics
+│       │   ├── matching.py
+│       │   └── metrics.py
+│       ├── models/               # Modular neural networks
+│       │   ├── fault_encoder.py  # DINOv2 backbone & multi-label fault classifier
+│       │   ├── sam_segmenter.py  # Promptable SAM / MobileSAM / SAM-HQ segmenter
+│       │   ├── tooth_pipeline.py # ToothFdiPipeline (YOLO + SAM)
+│       │   ├── view_classifier.py# View classifier & Hungarian view assignment
+│       │   └── yolo_detector.py  # View-specific YOLO FDI detector
+│       ├── odontogram/           # Permanent dentition & arch analysis
+│       │   ├── arch.py           # Arch crowding & midline displacement
+│       │   └── fdi.py            # FDI tooth numbering & missing teeth analyzer
+│       ├── postprocess/          # Deterministic clinical boundary & overlap rules
+│       │   └── rules.py
+│       ├── report/               # Clinical diagnostic report engine
+│       │   ├── generator.py      # Narrative & Markdown report assembler
+│       │   └── schema.py         # Finding, ToothWithFaults, DentalReport schemas
+│       ├── utils/                # Hugging Face sync, W&B logger, visualization
+│       │   ├── drive_downloader.py
+│       │   ├── hf_hub.py
+│       │   ├── visualization.py
+│       │   └── wandb_logger.py
+│       └── pipeline.py           # DinoDentalPipeline end-to-end orchestrator
+├── tests/                        # Complete 28-test unit verification suite
+└── yolo-sam2.ipynb               # Turnkey multi-GPU training & benchmark notebook
 ```
