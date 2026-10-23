@@ -147,6 +147,7 @@ class DinoDentalPipeline:
         image: np.ndarray | str | Path,
         view_label: str | None = None,
         case_id: str = "SINGLE_VIEW",
+        fault_detections: Sequence[dict[str, Any]] | None = None,
     ) -> DentalCaseOutput:
         """Run complete detection, fault classification, and reporting on a single image."""
         img_bgr = self._ensure_bgr_image(image)
@@ -170,11 +171,12 @@ class DinoDentalPipeline:
         detected_fdis = [i.fdi for i in pred.instances if i.fdi is not None]
         odontogram = analyze_odontogram(detected_fdis)
 
-        # 4. Attach DINOv2 faults onto each tooth instance
+        # 4. Attach detected or classified faults onto each tooth instance (spatial mapping)
         teeth_with_faults = attach_faults_to_instances(
             instances=pred.instances,
             image_bgr=img_bgr,
             fault_classifier=self.fault_classifier,
+            detected_faults=fault_detections,
             threshold=self.fault_threshold,
             view_label=v_key,
         )
@@ -207,7 +209,11 @@ class DinoDentalPipeline:
             arch_alignment=arch,
         )
 
-    def run_case(self, case: DentalCaseInput) -> DentalCaseOutput:
+    def run_case(
+        self,
+        case: DentalCaseInput,
+        fault_detections_by_view: Mapping[str, Sequence[dict[str, Any]]] | None = None,
+    ) -> DentalCaseOutput:
         """Run multi-model diagnosis on a multi-view case (front 32, upper 16, lower 16)."""
         case_images: dict[str, np.ndarray] = {
             v: self._ensure_bgr_image(img) for v, img in case.images.items()
@@ -245,11 +251,13 @@ class DinoDentalPipeline:
             elif v_label == "lower":
                 lower_boxes.extend(pred.boxes)
 
-            # Classify and put faults on each detected tooth
+            # Attach detected faults or classify per detected tooth
+            view_faults = fault_detections_by_view.get(v_label) if fault_detections_by_view else None
             view_teeth = attach_faults_to_instances(
                 instances=pred.instances,
                 image_bgr=img_bgr,
                 fault_classifier=self.fault_classifier,
+                detected_faults=view_faults,
                 threshold=self.fault_threshold,
                 view_label=v_label,
             )

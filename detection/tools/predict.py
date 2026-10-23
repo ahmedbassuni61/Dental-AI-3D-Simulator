@@ -202,7 +202,7 @@ def resolve_checkpoint(checkpoint_arg, repo_id="ahmedbassuni61/DinoDental"):
     return checkpoint_arg
 
 
-def predict(image_path, config_path, checkpoint_path, output_path=None, score_thr=0.3, device='cuda:0', repo_id="ahmedbassuni61/DinoDental"):
+def predict(image_path, config_path, checkpoint_path, output_path=None, score_thr=0.3, device='cuda:0', repo_id="ahmedbassuni61/DinoDental", save_json_path=None):
     if not torch.cuda.is_available():
         device = 'cpu'
 
@@ -271,6 +271,31 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
         cv2.imwrite(output_path, vis_bgr)
         print(f"\nSaved visualization to: {output_path}")
 
+    target_json = save_json_path if save_json_path else (os.path.splitext(output_path)[0] + ".json" if output_path else None)
+    if target_json:
+        import json
+        records = []
+        for idx in range(len(bboxes)):
+            score = float(scores[idx])
+            if score < score_thr:
+                continue
+            lbl = int(labels[idx])
+            cname = classes[lbl] if lbl < len(classes) else f"Class {lbl}"
+            b = [round(float(x), 2) for x in bboxes[idx]]
+            records.append({
+                "class_name": cname,
+                "label": lbl,
+                "score": round(score, 4),
+                "bbox": b,
+            })
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(target_json)), exist_ok=True)
+            with open(target_json, "w", encoding="utf-8") as jf:
+                json.dump(records, jf, indent=2)
+            print(f"Saved {len(records)} detection record(s) to JSON: {target_json}")
+        except Exception as e:
+            print(f"[Warning] Failed to write detection JSON: {e}")
+
     return orig_bgr, vis_bgr, detected
 
 
@@ -283,6 +308,7 @@ def main():
     parser.add_argument("--output", default="prediction.jpg", help="Path to save annotated output")
     parser.add_argument("--score-thr", type=float, default=0.3, help="Confidence threshold (default 0.3)")
     parser.add_argument("--device", default="cuda:0", help="Inference device")
+    parser.add_argument("--save-json", default=None, help="Path to save detection JSON records")
     args = parser.parse_args()
 
     predict(
@@ -292,6 +318,7 @@ def main():
         output_path=args.output,
         score_thr=args.score_thr,
         device=args.device,
+        save_json_path=args.save_json,
     )
 
 
