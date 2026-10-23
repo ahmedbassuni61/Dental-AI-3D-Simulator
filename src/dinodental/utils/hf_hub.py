@@ -338,16 +338,9 @@ class HuggingFaceSync:
         with self._lock:
             active_dir = self._get_active_run_dir()
             csv_path = active_dir / "results.csv"
-            weight_candidates = [
-                active_dir / "weights" / "best.pt",
-                active_dir / "checkpoint_best_total.pth",
-                active_dir / "checkpoint_best_ema.pth",
-                active_dir / "best.pth",
-                active_dir / "best.pt",
-            ]
-            best_weight = next((w for w in weight_candidates if w.exists()), None)
+            best_weight = active_dir / "weights" / "best.pt"
 
-            if not csv_path.exists() or best_weight is None:
+            if not csv_path.exists() or not best_weight.exists():
                 return False
 
             try:
@@ -395,8 +388,7 @@ class HuggingFaceSync:
                     # 1. SPECIFIC RUN BEST: Upload to runs/<run_name>/
                     # -------------------------------------------------------------
                     if self.run_folder:
-                        dest_ext = best_weight.suffix or ".pt"
-                        dest_weight = f"{self.run_folder}/best{dest_ext}"
+                        dest_weight = f"{self.run_folder}/best.pt"
                         dest_csv = f"{self.run_folder}/results.csv"
                         dest_png = f"{self.run_folder}/results.png"
                         run_commit = (
@@ -418,18 +410,6 @@ class HuggingFaceSync:
                             revision=self.branch,
                             commit_message=run_commit,
                         )
-                        if best_weight.name != f"best{dest_ext}":
-                            try:
-                                self.api.upload_file(
-                                    path_or_fileobj=str(best_weight),
-                                    path_in_repo=f"{self.run_folder}/{best_weight.name}",
-                                    repo_id=self.repo_id,
-                                    repo_type="model",
-                                    revision=self.branch,
-                                    commit_message=run_commit,
-                                )
-                            except Exception:
-                                pass
                         self.api.upload_file(
                             path_or_fileobj=str(csv_path),
                             path_in_repo=dest_csv,
@@ -529,22 +509,10 @@ class HuggingFaceSync:
 
             fitness = 0.1 * map50 + 0.9 * map50_95
 
-            is_rfdetr = "rfdetr" in self.runs_prefix.lower() or "rfdetr" in self.run_name.lower()
-            model_family_label = "RF-DETR Medium" if is_rfdetr else ("YOLO26m" if "26m" in self.runs_prefix else "YOLO26")
-            loader_code = (
-                f'from dinodental.models import RfDetrToothDetector\n'
-                f'detector = RfDetrToothDetector.from_hf_views(repo_id="{self.repo_id}", subfolder="{self.runs_prefix}")'
-                if is_rfdetr else
-                f'from ultralytics import YOLO\n'
-                f'from huggingface_hub import hf_hub_download\n\n'
-                f'checkpoint_path = hf_hub_download(repo_id="{self.repo_id}", filename="{self.run_folder}/best.pt")\n'
-                f'model = YOLO(checkpoint_path)'
-            )
-
             lines = [
-                f"# {model_family_label} FDI Tooth Detector: `{self.run_name}` View",
+                f"# YOLO26m FDI Tooth Detector: `{self.run_name}` View",
                 "",
-                f"- **Model Family**: `{model_family_label}`",
+                f"- **Model Family**: `YOLO26m`",
                 f"- **Arch View**: `{self.run_name.upper()}`",
                 f"- **Champion Epoch**: **{epoch}**",
                 f"- **Composite Fitness**: **{fitness:.4f}**",
@@ -562,7 +530,11 @@ class HuggingFaceSync:
                 "### How to Load This Checkpoint",
                 "",
                 "```python",
-                loader_code,
+                "from ultralytics import YOLO",
+                "from huggingface_hub import hf_hub_download",
+                "",
+                f'checkpoint_path = hf_hub_download(repo_id="{self.repo_id}", filename="{self.run_folder}/best.pt")',
+                "model = YOLO(checkpoint_path)",
                 "```",
                 "",
             ]
@@ -811,13 +783,8 @@ def download_view_weights(
     for v in views:
         # Look for standard subfolder naming conventions
         candidates = [
-            f"{subfolder}/{v}/checkpoint_best_total.pth",
-            f"{subfolder}/{v}/checkpoint_best_ema.pth",
-            f"{subfolder}/{v}/best.pth",
-            f"{subfolder}/{v}/best.pt",
-            f"{subfolder}/best_{v}.pth",
             f"{subfolder}/best_{v}.pt",
-            f"{subfolder}/{v}.pth",
+            f"{subfolder}/{v}/best.pt",
             f"{subfolder}/{v}.pt",
         ]
         found_path = None
