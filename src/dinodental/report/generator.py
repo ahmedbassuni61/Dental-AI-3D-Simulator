@@ -44,11 +44,11 @@ def generate_dental_report(
             findings.append(
                 Finding(
                     item=f"tooth_fault_{fault.fault_name}",
-                    value=f"{fault.severity.title()} ({fault.probability:.1%})",
-                    source="DINOv2-FaultClassifier",
+                    value=f"Detected ({fault.probability:.1%})",
+                    source="DinoDental-Detector",
                     tooth_fdi=t.fdi,
                     confidence=fault.probability,
-                    metadata={"fault": fault.fault_name, "severity": fault.severity},
+                    metadata={"fault": fault.fault_name},
                 )
             )
 
@@ -151,13 +151,12 @@ def generate_dental_report(
     ])
 
     if teeth_with_pathology:
-        lines.append("| FDI | Anatomical Name | Detected Fault(s) | Severity | Highest Confidence |")
-        lines.append("|:---:|:---|:---|:---:|:---:|")
+        lines.append("| FDI | Anatomical Name | Detected Pathology / Finding | Confidence |")
+        lines.append("|:---:|:---|:---|:---:|")
         for t in teeth_with_pathology:
-            fault_desc = "<br>".join(f"• **{f.fault_name.title()}** ({f.probability:.1%})" for f in t.faults)
-            sev_desc = "<br>".join(f"{f.severity.title()}" for f in t.faults)
-            max_conf = max(f.probability for f in t.faults)
-            lines.append(f"| **#{t.fdi}** | {t.tooth_name} | {fault_desc} | {sev_desc} | {max_conf:.1%} |")
+            fault_desc = "<br>".join(f"• **{f.fault_name.title()}**" for f in t.faults)
+            conf_desc = "<br>".join(f"{f.probability:.1%}" for f in t.faults)
+            lines.append(f"| **#{t.fdi}** | {t.tooth_name} | {fault_desc} | {conf_desc} |")
     else:
         lines.append("> [!NOTE]")
         lines.append("> All detected teeth appear sound without visible caries, restorations, or structural defects.")

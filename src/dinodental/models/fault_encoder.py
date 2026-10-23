@@ -238,12 +238,11 @@ class DinoV2FaultClassifier(nn.Module):
         for name, prob in zip(self.fault_classes, probs):
             p = float(prob)
             if p >= threshold:
-                sev = "severe" if p >= 0.85 else ("moderate" if p >= 0.65 else "mild")
                 annotations.append(
                     ToothFaultAnnotation(
                         fault_name=name,
                         probability=p,
-                        severity=sev,
+                        severity="detected",
                         confidence=p,
                     )
                 )
@@ -324,12 +323,11 @@ def assign_detected_faults_to_teeth(
                 best_tooth = tooth
 
         if best_tooth is not None and best_score >= containment_threshold:
-            severity = "severe" if f_score >= 0.85 else ("moderate" if f_score >= 0.65 else "mild")
             best_tooth.faults.append(
                 ToothFaultAnnotation(
                     fault_name=cname.lower(),
                     probability=f_score,
-                    severity=severity,
+                    severity="detected",
                     confidence=f_score,
                 )
             )
