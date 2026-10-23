@@ -4,8 +4,6 @@ from .fault_encoder import (
     DinoV2Backbone,
     DinoV2FaultClassifier,
     ToothFaultClassifier,
-    ToothPatch,
-    ToothRoiExtractor,
     attach_faults_to_instances,
 )
 from .sam_segmenter import SamToothSegmenter
@@ -28,8 +26,6 @@ __all__ = [
     "DinoV2Backbone",
     "DinoV2FaultClassifier",
     "ToothFaultClassifier",
-    "ToothPatch",
-    "ToothRoiExtractor",
     "attach_faults_to_instances",
     "SamToothSegmenter",
     "ToothFdiPipeline",

@@ -1,15 +1,13 @@
-"""Tooth ROI Extractor and DINOv2 Architecture for Dental Fault Detection.
+"""DINOv2 Architecture for Dental Fault Detection.
 
 Integrates:
-- Standardized tooth ROI cropping with adaptive boundary padding and mask isolation
 - DINOv2 vision transformer backbone (ViT-S/14, ViT-B/14, ViT-L/14) with local checkpoint/hub/offline fallback
 - Multi-label clinical fault prediction: Caries, Restoration, Crown, Abrasion, Calculus, Fracture
-- Functionality to attach detected faults directly onto tooth instances
+- Direct crop classification and attaching detected faults to tooth instances
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -20,91 +18,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..report.schema import ToothFaultAnnotation, ToothWithFaults
-
-
-@dataclass
-class ToothPatch:
-    """Cropped tooth image patch with clinical identity and mask."""
-
-    crop_rgb: np.ndarray  # (H, W, 3) uint8
-    crop_mask: np.ndarray  # (H, W) bool
-    fdi: int | None
-    original_bbox: tuple[float, float, float, float]
-    score: float
-    view_label: str
-    patient_id: str | None = None
-
-
-class ToothRoiExtractor:
-    """Extracts standardized tooth region-of-interest (ROI) crops for fault analysis."""
-
-    def __init__(
-        self,
-        target_size: tuple[int, int] = (224, 224),
-        padding_ratio: float = 0.15,
-        mask_background: bool = False,
-    ):
-        self.target_size = target_size
-        self.padding_ratio = padding_ratio
-        self.mask_background = mask_background
-
-    def extract_crop(
-        self,
-        image_bgr: np.ndarray,
-        bbox: tuple[float, float, float, float],
-        mask: np.ndarray | None = None,
-        fdi: int | None = None,
-        score: float = 1.0,
-        view_label: str = "frontal",
-        patient_id: str | None = None,
-    ) -> ToothPatch:
-        """Crop and standardize a single tooth region with context padding."""
-        h, w = image_bgr.shape[:2]
-        x1, y1, x2, y2 = bbox
-
-        # Expand with clinical context padding
-        bw = max(1.0, x2 - x1)
-        bh = max(1.0, y2 - y1)
-        pad_x = bw * self.padding_ratio
-        pad_y = bh * self.padding_ratio
-
-        cx1 = max(0, int(round(x1 - pad_x)))
-        cy1 = max(0, int(round(y1 - pad_y)))
-        cx2 = min(w, int(round(x2 + pad_x)))
-        cy2 = min(h, int(round(y2 + pad_y)))
-
-        # Safeguard dimensions
-        if cx2 <= cx1:
-            cx2 = min(w, cx1 + 1)
-        if cy2 <= cy1:
-            cy2 = min(h, cy1 + 1)
-
-        crop = image_bgr[cy1:cy2, cx1:cx2].copy()
-
-        # Crop mask if available
-        if mask is not None:
-            m_crop = mask[cy1:cy2, cx1:cx2].copy()
-            if self.mask_background:
-                crop[~m_crop] = 128  # Neutral gray background
-        else:
-            m_crop = np.ones((crop.shape[0], crop.shape[1]), dtype=bool)
-
-        # Standardize resize to target input size
-        crop_resized = cv2.resize(crop, self.target_size, interpolation=cv2.INTER_LINEAR)
-        mask_resized = (
-            cv2.resize(m_crop.astype(np.uint8), self.target_size, interpolation=cv2.INTER_NEAREST) > 0
-        )
-        crop_rgb = cv2.cvtColor(crop_resized, cv2.COLOR_BGR2RGB)
-
-        return ToothPatch(
-            crop_rgb=crop_rgb,
-            crop_mask=mask_resized,
-            fdi=fdi,
-            original_bbox=bbox,
-            score=score,
-            view_label=view_label,
-            patient_id=patient_id,
-        )
 
 
 # ==============================================================================
@@ -263,7 +176,6 @@ class DinoV2FaultClassifier(nn.Module):
             )
             bb_dim = self.backbone.embed_dim
         else:
-            # Simple fallback backbone
             bb_dim = 256
             self.backbone = nn.Sequential(
                 nn.Conv2d(3, 64, kernel_size=7, stride=2, padding=3),
@@ -299,15 +211,20 @@ class DinoV2FaultClassifier(nn.Module):
         probs = torch.sigmoid(logits)
         return {"embedding": embed, "logits": logits, "probs": probs}
 
-    def predict_patch(
+    def predict_crop(
         self,
-        patch: ToothPatch,
+        crop_bgr: np.ndarray,
+        target_size: tuple[int, int] = (224, 224),
         threshold: float = 0.5,
         device: str | torch.device = "cpu",
     ) -> list[ToothFaultAnnotation]:
-        """Classify pathologies on a single cropped tooth patch."""
+        """Classify pathologies on a cropped tooth image."""
         self.eval()
-        rgb = patch.crop_rgb.astype(np.float32) / 255.0
+        if crop_bgr is None or crop_bgr.size == 0:
+            return []
+
+        resized = cv2.resize(crop_bgr, target_size, interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
         norm_img = (rgb - mean) / std
@@ -332,6 +249,9 @@ class DinoV2FaultClassifier(nn.Module):
                 )
         return annotations
 
+    # Alias for crop prediction
+    predict_patch = predict_crop
+
 
 # Compatibility alias
 ToothFaultClassifier = DinoV2FaultClassifier
@@ -341,15 +261,13 @@ def attach_faults_to_instances(
     instances: Sequence[Any],
     image_bgr: np.ndarray,
     fault_classifier: DinoV2FaultClassifier,
-    roi_extractor: ToothRoiExtractor | None = None,
     threshold: float = 0.5,
     view_label: str = "frontal",
 ) -> list[ToothWithFaults]:
-    """Extract ROIs for detected teeth, run DINOv2 fault classification, and attach faults to teeth."""
-    if roi_extractor is None:
-        roi_extractor = ToothRoiExtractor()
-
+    """Crop detected teeth, run DINOv2 fault classification, and attach faults to teeth."""
+    h, w = image_bgr.shape[:2]
     teeth_with_faults: list[ToothWithFaults] = []
+
     for inst in instances:
         fdi = getattr(inst, "fdi", None)
         if fdi is None or int(fdi) <= 0:
@@ -360,20 +278,18 @@ def attach_faults_to_instances(
         score = float(getattr(inst, "score", 1.0))
         mask = getattr(inst, "mask", None)
 
-        # 1. Extract standardized tooth ROI
-        patch = roi_extractor.extract_crop(
-            image_bgr=image_bgr,
-            bbox=bbox,
-            mask=mask,
-            fdi=fdi_int,
-            score=score,
-            view_label=view_label,
-        )
+        x1, y1, x2, y2 = bbox
+        cx1 = max(0, min(w - 1, int(round(x1))))
+        cy1 = max(0, min(h - 1, int(round(y1))))
+        cx2 = max(cx1 + 1, min(w, int(round(x2))))
+        cy2 = max(cy1 + 1, min(h, int(round(y2))))
 
-        # 2. Run DINOv2 fault classifier
-        fault_annotations = fault_classifier.predict_patch(patch, threshold=threshold)
+        crop = image_bgr[cy1:cy2, cx1:cx2]
+        if crop.size == 0:
+            continue
 
-        # 3. Create ToothWithFaults
+        fault_annotations = fault_classifier.predict_crop(crop, threshold=threshold)
+
         tooth = ToothWithFaults(
             fdi=fdi_int,
             bbox=bbox,

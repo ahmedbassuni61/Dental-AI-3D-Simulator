@@ -6,40 +6,28 @@ if str(repo_root / 'src') not in sys.path:
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
-"""Unit tests for Tooth ROI Extractor and Shared Fault Classifier architecture."""
+"""Unit tests for DINOv2 Tooth Fault Classifier architecture."""
 
 import unittest
 import numpy as np
 import torch
 
-from dinodental.models.fault_encoder import ToothFaultClassifier, ToothRoiExtractor
+from dinodental.models.fault_encoder import ToothFaultClassifier
 
 
-class TestRoiFault(unittest.TestCase):
+class TestFaultClassifier(unittest.TestCase):
 
-    def test_roi_extractor(self):
-        extractor = ToothRoiExtractor(target_size=(128, 128), padding_ratio=0.10)
-        img = np.zeros((300, 300, 3), dtype=np.uint8)
-        img[50:150, 50:150] = 200  # square tooth
+    def test_fault_classifier_crop_prediction(self):
+        model = ToothFaultClassifier(backbone_type="simple", num_faults=5, embed_dim=256, pretrained=False)
+        crop = np.zeros((100, 100, 3), dtype=np.uint8)
+        crop[20:80, 20:80] = 200
 
-        mask = np.zeros((300, 300), dtype=bool)
-        mask[50:150, 50:150] = True
-
-        patch = extractor.extract_crop(
-            image_bgr=img,
-            bbox=(50, 50, 150, 150),
-            mask=mask,
-            fdi=11,
-            view_label="frontal",
-        )
-
-        self.assertEqual(patch.crop_rgb.shape, (128, 128, 3))
-        self.assertEqual(patch.crop_mask.shape, (128, 128))
-        self.assertEqual(patch.fdi, 11)
-        self.assertEqual(patch.view_label, "frontal")
+        annotations = model.predict_crop(crop, threshold=0.0)
+        self.assertEqual(len(annotations), 5)
+        self.assertIn(annotations[0].fault_name, model.fault_classes)
 
     def test_fault_classifier_forward(self):
-        model = ToothFaultClassifier(backbone_type="simple", num_faults=5, embed_dim=256)
+        model = ToothFaultClassifier(backbone_type="simple", num_faults=5, embed_dim=256, pretrained=False)
         x = torch.randn(2, 3, 128, 128)
         out = model(x)
 

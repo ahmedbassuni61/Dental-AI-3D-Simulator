@@ -4,7 +4,7 @@ Coordinates:
 1. View identification: front (32 FDI classes), upper (16 FDI classes), and lower (16 FDI classes)
 2. Tooth detection with view-specific trained YOLO models & SAM segmentation
 3. Odontogram permanent dentition & missing teeth analysis
-4. DINOv2 per-tooth ROI extraction and multi-label fault classification
+4. DINOv2 per-tooth multi-label fault classification
 5. Dental arch alignment and crowding analysis
 6. Comprehensive clinical diagnostic report generation
 """
@@ -20,7 +20,6 @@ import numpy as np
 
 from .models.fault_encoder import (
     DinoV2FaultClassifier,
-    ToothRoiExtractor,
     attach_faults_to_instances,
 )
 from .models.sam_segmenter import SamToothSegmenter
@@ -78,13 +77,11 @@ class DinoDentalPipeline:
         tooth_pipeline: ToothFdiPipeline,
         fault_classifier: DinoV2FaultClassifier | None = None,
         view_classifier: DentalViewClassifier | None = None,
-        roi_extractor: ToothRoiExtractor | None = None,
         fault_threshold: float = 0.5,
     ):
         self.tooth_pipeline = tooth_pipeline
         self.fault_classifier = fault_classifier or DinoV2FaultClassifier()
         self.view_classifier = view_classifier or DentalViewClassifier()
-        self.roi_extractor = roi_extractor or ToothRoiExtractor()
         self.fault_threshold = fault_threshold
 
     @classmethod
@@ -99,7 +96,6 @@ class DinoDentalPipeline:
     ) -> DinoDentalPipeline:
         """Construct standard pipeline with trained YOLO weights (front, upper, lower) and SAM."""
         if view_weights is None:
-            # Try to auto-load from Hugging Face or fallback
             try:
                 detector = YoloToothDetector.from_hf_views(
                     views=("front", "upper", "lower"),
@@ -121,13 +117,11 @@ class DinoDentalPipeline:
             checkpoint_path=dinov2_weights,
         )
         view_cls = DentalViewClassifier()
-        roi_ext = ToothRoiExtractor()
 
         return cls(
             tooth_pipeline=tooth_pipe,
             fault_classifier=fault_cls,
             view_classifier=view_cls,
-            roi_extractor=roi_ext,
             fault_threshold=fault_threshold,
         )
 
@@ -181,7 +175,6 @@ class DinoDentalPipeline:
             instances=pred.instances,
             image_bgr=img_bgr,
             fault_classifier=self.fault_classifier,
-            roi_extractor=self.roi_extractor,
             threshold=self.fault_threshold,
             view_label=v_key,
         )
@@ -257,7 +250,6 @@ class DinoDentalPipeline:
                 instances=pred.instances,
                 image_bgr=img_bgr,
                 fault_classifier=self.fault_classifier,
-                roi_extractor=self.roi_extractor,
                 threshold=self.fault_threshold,
                 view_label=v_label,
             )

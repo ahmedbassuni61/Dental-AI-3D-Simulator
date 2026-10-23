@@ -14,7 +14,6 @@ import torch
 from dinodental.data.converter_yolo import VIEW_FDI_LABELS
 from dinodental.models.fault_encoder import (
     DinoV2FaultClassifier,
-    ToothRoiExtractor,
     attach_faults_to_instances,
 )
 from dinodental.models.sam_segmenter import SamToothSegmenter
@@ -74,7 +73,7 @@ class TestModularPipeline(unittest.TestCase):
         self.assertTrue((out["probs"] >= 0.0).all() and (out["probs"] <= 1.0).all())
 
     def test_attach_faults_to_instances(self):
-        """Verify extracting ROIs and attaching detected faults to tooth instances."""
+        """Verify attaching detected faults directly to tooth instances."""
         img = np.ones((400, 400, 3), dtype=np.uint8) * 180
         detector = MockViewDetector()
         det_result = detector.predict(img, view_label="upper")
@@ -84,13 +83,11 @@ class TestModularPipeline(unittest.TestCase):
             embed_dim=128,
             pretrained=False,
         )
-        extractor = ToothRoiExtractor(target_size=(128, 128))
 
         teeth = attach_faults_to_instances(
             instances=det_result.detections,
             image_bgr=img,
             fault_classifier=classifier,
-            roi_extractor=extractor,
             threshold=0.01,  # threshold low so random weights trigger annotations
             view_label="upper",
         )
