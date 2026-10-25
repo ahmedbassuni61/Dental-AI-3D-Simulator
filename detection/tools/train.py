@@ -233,6 +233,30 @@ class VisualProgressBarHook(Hook):
             self.val_pbar.close()
             self.val_pbar = None
 
+        # Extract and format validation metrics banner
+        val_metrics = metrics
+        if not val_metrics and hasattr(runner, 'message_hub'):
+            val_metrics = {k: v for k, v in runner.message_hub.log_scalars.items()}
+
+        if val_metrics:
+            map_val = val_metrics.get('coco/bbox_mAP', val_metrics.get('bbox_mAP', 0.0))
+            map50 = val_metrics.get('coco/bbox_mAP_50', val_metrics.get('bbox_mAP_50', 0.0))
+            map75 = val_metrics.get('coco/bbox_mAP_75', val_metrics.get('bbox_mAP_75', 0.0))
+            recall = val_metrics.get('coco/bbox_mAR_100', val_metrics.get('bbox_mAR', val_metrics.get('coco/bbox_mAR', 0.0)))
+            epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+            max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 1
+
+            if any([map_val, map50, map75, recall]):
+                print("\n" + "=" * 80)
+                print(f"📊 VALIDATION SUMMARY — EPOCH [{epoch}/{max_epochs}]")
+                print("-" * 80)
+                print(f"🎯 Bounding Box Precision (mAP@50 proxy) : {map50:.4f} ({map50*100:.2f}%)")
+                print(f"🎯 Bounding Box Recall (mAR@100)         : {recall:.4f} ({recall*100:.2f}%)")
+                print(f"🎯 Detection mAP@50                      : {map50:.4f} ({map50*100:.2f}%)")
+                print(f"🎯 Detection mAP@50-95                   : {map_val:.4f} ({map_val*100:.2f}%)")
+                print(f"🎯 Strict Alignment mAP@75               : {map75:.4f} ({map75*100:.2f}%)")
+                print("=" * 80 + "\n")
+
 
 @HOOKS.register_module()
 class HuggingFaceUploadHook(Hook):
@@ -248,16 +272,40 @@ class HuggingFaceUploadHook(Hook):
 
     def _init_api(self):
         token = None
+        # 1. Check Kaggle secrets
         try:
             from kaggle_secrets import UserSecretsClient
             token = UserSecretsClient().get_secret(self.secret_name)
         except Exception:
             pass
+        # 2. Check environment variables
         if not token:
             for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN"]:
                 val = os.environ.get(env_k)
                 if val:
                     token = val
+                    break
+        # 3. Check Hugging Face cached token
+        if not token:
+            try:
+                from huggingface_hub import HfFolder
+                token = HfFolder.get_token()
+            except Exception:
+                pass
+        # 4. Check /kaggle/working/secrets.env or /kaggle/working/.env
+        if not token:
+            for sec_path in ["/kaggle/working/secrets.env", "/kaggle/working/.env"]:
+                if os.path.exists(sec_path):
+                    try:
+                        with open(sec_path, "r", encoding="utf-8") as sf:
+                            for line in sf:
+                                if "HF_TOKEN=" in line or "HUGGING_FACE=" in line or "HUGGINGFACE_HUB_TOKEN=" in line:
+                                    token = line.strip().split("=", 1)[1].strip("'\" ")
+                                    if token:
+                                        break
+                    except Exception:
+                        pass
+                if token:
                     break
         if token:
             try:
@@ -325,6 +373,103 @@ class HuggingFaceUploadHook(Hook):
                 self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
 
 
+
+@HOOKS.register_module()
+class WandbUploadHook(Hook):
+    """Automatically logs loss and validation metrics to Weights & Biases."""
+    priority = 'LOWEST'
+
+    def __init__(self, project="DinoDental", group="zenodo_caries", name=None):
+        self.project = project
+        self.group = group
+        self.name = name
+        self.wandb_run = None
+        self._init_wandb()
+
+    def _init_wandb(self):
+        key = os.environ.get("WANDB_API_KEY")
+        if not key:
+            try:
+                from kaggle_secrets import UserSecretsClient
+                key = UserSecretsClient().get_secret("WANDB_API_KEY")
+            except Exception:
+                pass
+        if not key:
+            for sec_path in ["/kaggle/working/secrets.env", "/kaggle/working/.env"]:
+                if os.path.exists(sec_path):
+                    try:
+                        with open(sec_path, "r", encoding="utf-8") as sf:
+                            for line in sf:
+                                if "WANDB_API_KEY=" in line:
+                                    key = line.strip().split("=", 1)[1].strip("'\" ")
+                                    if key:
+                                        break
+                    except Exception:
+                        pass
+                if key:
+                    break
+        if key:
+            try:
+                import wandb
+                import time
+                wandb.login(key=key, relogin=False)
+                run_name = self.name or f"dinov3b_caries_{time.strftime('%Y%m%d_%H%M%S')}"
+                self.wandb_run = wandb.init(
+                    project=self.project,
+                    group=self.group,
+                    name=run_name,
+                    reinit=True,
+                )
+                print(f"[W&B] Hook active -> connected to {self.project}/{self.group} ({run_name}).")
+            except Exception as e:
+                print(f"[W&B] Init notice: {e}")
+        else:
+            print("[W&B] ⚠️ WANDB_API_KEY not found; metrics logged locally.")
+
+    def after_train_iter(self, runner, batch_idx, data_batch=None, outputs=None):
+        if self.wandb_run is None or batch_idx % 20 != 0:
+            return
+        try:
+            import wandb
+            log_data = {}
+            if outputs and isinstance(outputs, dict):
+                for k, v in outputs.items():
+                    if isinstance(v, (int, float)):
+                        log_data[f"train/{k}"] = v
+                    elif hasattr(v, 'item'):
+                        log_data[f"train/{k}"] = v.item()
+            if log_data:
+                wandb.log(log_data)
+        except Exception:
+            pass
+
+    def after_val_epoch(self, runner, metrics=None):
+        if self.wandb_run is None:
+            return
+        try:
+            import wandb
+            val_metrics = metrics
+            if not val_metrics and hasattr(runner, 'message_hub'):
+                val_metrics = {k: v for k, v in runner.message_hub.log_scalars.items()}
+            if val_metrics:
+                log_data = {}
+                for k, v in val_metrics.items():
+                    clean_k = k.replace("coco/", "val/")
+                    if isinstance(v, (int, float)):
+                        log_data[clean_k] = v
+                if log_data:
+                    wandb.log(log_data)
+        except Exception:
+            pass
+
+    def after_run(self, runner):
+        if self.wandb_run is not None:
+            try:
+                import wandb
+                wandb.finish()
+            except Exception:
+                pass
+
 def main():
     args = parse_args()
 
@@ -375,6 +520,7 @@ def main():
     if 'custom_hooks' not in cfg:
         cfg.custom_hooks = []
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
+    cfg.custom_hooks.append(dict(type='WandbUploadHook'))
     cfg.custom_hooks.append(dict(type='HuggingFaceUploadHook'))
 
     # Update logging interval to every 10 iterations for more frequent feedback
