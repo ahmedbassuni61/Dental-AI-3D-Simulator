@@ -116,10 +116,13 @@ def setup_dinov3_repo(repo_dir: Path):
 
 
 def main():
+    default_repo = "/kaggle/working/dinov3" if os.path.exists("/kaggle/working") else "./dinov3"
+    default_ckpts = "/kaggle/working/ckpts" if os.path.exists("/kaggle/working") else "./ckpts"
+
     parser = argparse.ArgumentParser(description="Setup DINOv3 repo and download model weights")
-    parser.add_argument('--repo-dir', type=str, default="./dinov3",
+    parser.add_argument('--repo-dir', type=str, default=default_repo,
                         help="Directory where DINOv3 should be cloned")
-    parser.add_argument('--weights-dir', type=str, default="./ckpts",
+    parser.add_argument('--weights-dir', type=str, default=default_ckpts,
                         help="Directory where pretrained weights should be saved")
     parser.add_argument('--models', nargs='+', default=['dinov3_vits16', 'dinov3_vitb16'],
                         choices=['dinov3_vits16', 'dinov3_vitb16', 'dinov3_vitl16'],
