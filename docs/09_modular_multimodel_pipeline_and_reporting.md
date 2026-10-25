@@ -222,3 +222,36 @@ for tooth in output.teeth:
     if tooth.has_faults:
         print(f"#{tooth.fdi}: {[f.fault_name for f in tooth.faults]}")
 ```
+
+---
+
+## 9.7 Interactive Clinical Dual-Model Diagnostics UI (Kaggle & Jupyter)
+
+The repository provides a turnkey, interactive clinical notebook UI that integrates **YOLO FDI Detection**, **DINOv3-Base Caries Detection**, **SAM-B Instance Segmentation**, and the **Odontogram Diagnostic Engine**.
+
+### Clinical Case Study 1: Mandibular (Lower) Arch
+
+![Clinical Diagnostics - Mandibular Arch](assets/clinical_diagnostics_lower_arch.png)
+
+- **View Examined**: Lower intraoral perspective (`yolo26m_views/lower`)
+- **Dentition Status**: 15/16 mandibular teeth present ($93.8\%$ arch completeness).
+- **Missing Tooth Identification**: Accurately detects **Missing Tooth #45** (Mandibular Right Second Premolar).
+- **Third Molars**: Both wisdom teeth `#38` and `#48` present.
+- **Pathology Segmentation**:
+  - Active cavitated decay on `#38`, `#37`, `#36`, `#46`, `#47`, `#48` segmented in **RED**.
+  - Intact tooth `#35` preserved as **GREEN** (sound) through dominant host mask intersection, preventing false spillover from adjacent molar box `#36`.
+
+---
+
+### Clinical Case Study 2: Maxillary (Upper) Arch
+
+![Clinical Diagnostics - Maxillary Arch](assets/clinical_diagnostics_upper_arch.png)
+
+- **View Examined**: Upper intraoral perspective (`yolo26m_views/upper`)
+- **Dentition Status**: Full 16/16 maxillary teeth present (**$100.0\%$** arch completeness).
+- **Missing Teeth**: None.
+- **Third Molars**: Both upper wisdom teeth `#18` and `#28` erupted and present.
+- **Pathology Segmentation**:
+  - Carious lesions across maxillary premolars and molars highlighted in **RED**.
+  - Sound anterior incisors (`#11`, `#12`, `#21`, `#22`, `#23`) highlighted in **GREEN**.
+

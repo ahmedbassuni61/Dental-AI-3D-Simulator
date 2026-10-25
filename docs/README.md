@@ -59,6 +59,10 @@ This documentation records all research findings, model adaptations, architectur
 |    - Automated odontogram status (present vs. missing teeth across 4 quadrants).                   |
 |    - Generates complete clinical diagnostic reports in Markdown, Text, and structured JSON.        |
 +----------------------------------------------------------------------------------------------------+
+| 8. DINOv3-Base Caries Benchmark & Dual-Model Clinical Diagnostics UI                                |
+|    - 90.4% mAP@50 and 98.2% Patient Screening Sensitivity on multi-patient caries detection.      |
+|    - Turnkey Kaggle clinical UI with multi-perspective YOLO, SAM-B status, and odontogram reports. |
++----------------------------------------------------------------------------------------------------+
 ```
 
 ---

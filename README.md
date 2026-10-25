@@ -196,6 +196,32 @@ print(output.report.full_text)
 
 ---
 
+## 🔬 Clinical Dual-Model Diagnostics & Odontogram UI
+
+DinoDental features an interactive, end-to-end clinical diagnostic cell for Kaggle and Jupyter notebooks. It brings together **YOLO FDI Tooth Localization**, **DINOv3-Base Caries Detection**, **SAM-B Instance Status Segmentation**, and the **Automated Odontogram Report Generator**.
+
+### 1. Mandibular Arch Diagnosis (Missing Tooth #45 Detected)
+
+![Mandibular Arch Clinical Diagnosis](docs/assets/clinical_diagnostics_lower_arch.png)
+
+- **Perspective Routing**: Specialized Mandibular Model (`yolo26m_views/lower`)
+- **Missing Tooth Identification**: Correctly diagnoses **Missing Tooth #45** (Second Premolar) on Quadrant 4.
+- **Pathology Segmentation**:
+  - Teeth `#38`, `#37`, `#36`, `#46`, `#47`, `#48` highlighted in **RED** (Active Caries).
+  - Intact tooth `#35` preserved as **GREEN** (Sound) via dominant host mask matching.
+
+---
+
+### 2. Maxillary Arch Diagnosis (100% Upper Dentition Completeness)
+
+![Maxillary Arch Clinical Diagnosis](docs/assets/clinical_diagnostics_upper_arch.png)
+
+- **Perspective Routing**: Specialized Maxillary Model (`yolo26m_views/upper`)
+- **Dentition Completeness**: Full 16/16 maxillary teeth present (**100.0%**), third molars `#18` and `#28` erupted.
+- **Pathology Segmentation**: Molar/premolar lesions segmented in **RED**, healthy anterior incisors in **GREEN**.
+
+---
+
 ## 🧪 Testing
 
 Run the full automated test suite (28 tests):

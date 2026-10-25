@@ -105,3 +105,42 @@ In addition to defect detection on AlphaDent, the repository now features the co
 
 👉 For the full 32-tooth breakdown table, loss curves, and clinical analysis, see **[08. IOP-Compass YOLO26 32-Class FDI Benchmark](08_iop_compass_yolo26_fdi_benchmark.md)**.
 
+---
+
+## 3.7 Zenodo DINOv3-Base Caries Benchmark & Clinical Diagnostic Accuracy
+
+DinoDental integrates a fine-tuned **DINOv3-Base Faster R-CNN** detector trained on the Zenodo multi-patient dental caries benchmark.
+
+### 1. Two-Class Benchmark (`d` vs. `D`)
+
+Evaluating the model on discriminating pediatric deciduous tooth decay (`d`) from adult permanent tooth decay (`D`):
+- **Champion Weights**: `dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth` (Epoch 12)
+- **Evaluation Engine**: MMDetection Faster R-CNN with DINOv3-Base ViTDet backbone
+
+### 2. Clinical Breakthrough: Class-Agnostic Caries Detection (`d` + `D` Merged)
+
+When evaluated on the primary clinical screening objective — detecting active cavitated caries lesions regardless of whether the dentition is primary or permanent:
+
+| Metric | Score | Clinical Interpretation |
+| :--- | :---: | :--- |
+| **Binary Caries mAP@50** | **`0.9044` (90.4%)** | Lesion localization at standard clinical IoU = 0.50 |
+| **Binary Caries mAP@50-95** | **`0.6801` (68.0%)** | Strict COCO multi-threshold diagnostic benchmark |
+| **Binary Caries mAP@75** | **`0.8638` (86.4%)** | High-precision boundary alignment |
+| **Maximum Cavity Recall** | **`0.7806` (78.1%)** | Upper sensitivity bound across all det categories |
+| **Patient-Level Screening Sensitivity** | **`98.2%`** | Identification of patients requiring restorative intervention |
+| **Patient-Level Screening Specificity** | **`83.3%`** | Avoidance of false alarms on intact enamel |
+| **Overall Patient Screening Accuracy** | **`97.8%`** | Balanced patient triage diagnostic rate |
+
+### 3. Lesion Accuracy Across Confidence Operating Points (IoU $\ge 0.50$)
+
+| Threshold | True Positive (TP) | False Positive (FP) | False Negative (FN) | Precision | Recall (Sens) | F1-Score |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **0.10** | 659 | 336 | 31 | 66.2% | 95.5% | 0.782 |
+| **0.15** | 653 | 299 | 37 | 68.6% | 94.6% | 0.795 |
+| **0.20** | 650 | 264 | 40 | 71.1% | 94.2% | 0.810 |
+| **0.25 (Default)** | **646** | **241** | **44** | **72.8%** | **93.6%** | **0.819** |
+| **0.30** | 641 | 227 | 49 | 73.8% | 92.9% | 0.823 |
+| **0.40** | 638 | 206 | 52 | 75.6% | 92.5% | 0.832 |
+| **0.50** | 634 | 186 | 56 | 77.3% | 91.9% | 0.840 |
+
+
