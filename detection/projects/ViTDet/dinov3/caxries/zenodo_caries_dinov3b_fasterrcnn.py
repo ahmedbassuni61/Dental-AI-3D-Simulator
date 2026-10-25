@@ -243,6 +243,7 @@ val_evaluator = dict(
     ann_file=val_ann,
     metric=['bbox'],
     format_only=False,
+    classwise=True,
 )
 
 test_evaluator = dict(
@@ -250,6 +251,7 @@ test_evaluator = dict(
     ann_file=test_ann,
     metric=['bbox'],
     format_only=False,
+    classwise=True,
 )
 
 # ==============================================================================

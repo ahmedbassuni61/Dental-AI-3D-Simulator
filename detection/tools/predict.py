@@ -108,6 +108,16 @@ PALETTE_4 = [
     (220, 20, 60),    # Caries (crimson)
 ]
 
+CLASSES_2 = [
+    'd',
+    'D',
+]
+
+PALETTE_2 = [
+    (50, 180, 240),   # d: Primary/Deciduous caries (gold/cyan)
+    (220, 20, 60),    # D: Permanent/Secondary caries (crimson red)
+]
+
 # Defaults for backward compatibility
 CLASSES = CLASSES_9
 PALETTE = PALETTE_9
@@ -185,13 +195,16 @@ def resolve_checkpoint(checkpoint_arg, repo_id="ahmedbassuni61/DinoDental"):
                 match = f
                 break
 
-        # Fallback to any best_*.pth or latest .pth in repo
+        # Fallback to model-matched best checkpoint in repo
+        if not match and target and ("caries" in target.lower() or "dinov3" in target.lower()):
+            caries_candidates = [f for f in files if ("caries" in f.lower() or "dinov3" in f.lower()) and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))]
+            match = caries_candidates[-1] if caries_candidates else None
         if not match:
-            bests = [f for f in files if "best_" in f and f.endswith(".pth")]
+            bests = [f for f in files if "best" in f.lower() and (f.endswith(".pth") or f.endswith(".pt"))]
             match = bests[-1] if bests else None
         if not match:
-            all_pths = [f for f in files if f.endswith(".pth")]
-            match = all_pths[-1] if all_pths else None
+            all_weights = [f for f in files if f.endswith(".pth") or f.endswith(".pt")]
+            match = all_weights[-1] if all_weights else None
 
         if match:
             print(f"[HF] Downloading checkpoint '{match}' from {repo_id}...")
@@ -244,14 +257,22 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
         num_classes = None
         if hasattr(model, 'roi_head') and hasattr(model.roi_head, 'bbox_head'):
             num_classes = getattr(model.roi_head.bbox_head, 'num_classes', None)
-        if num_classes == 4:
+        if num_classes == 2:
+            classes = CLASSES_2
+            palette = PALETTE_2
+        elif num_classes == 4:
             classes = CLASSES_4
             palette = PALETTE_4
         else:
             classes = CLASSES_9
             palette = PALETTE_9
     elif not palette:
-        palette = PALETTE_4 if len(classes) == 4 else PALETTE_9
+        if len(classes) == 2:
+            palette = PALETTE_2
+        elif len(classes) == 4:
+            palette = PALETTE_4
+        else:
+            palette = PALETTE_9
 
     # Draw
     vis_bgr = draw_predictions(orig_bgr, bboxes, scores, labels, masks, score_thr=score_thr, classes=classes, palette=palette)

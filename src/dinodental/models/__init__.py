@@ -7,6 +7,7 @@ from .fault_encoder import (
     assign_detected_faults_to_teeth,
     attach_faults_to_instances,
 )
+from .caries_detector import CariesDinoV3Detector
 from .sam_segmenter import SamToothSegmenter
 from .tooth_pipeline import (
     ToothFdiPipeline,
@@ -24,6 +25,7 @@ from .yolo_detector import (
 )
 
 __all__ = [
+    "CariesDinoV3Detector",
     "DinoV2Backbone",
     "DinoV2FaultClassifier",
     "ToothFaultClassifier",

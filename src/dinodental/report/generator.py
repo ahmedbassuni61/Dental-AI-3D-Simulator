@@ -13,6 +13,40 @@ from ..odontogram.fdi import (
 from ..odontogram.arch import ArchAlignmentResult
 from .schema import DentalReport, Finding, ToothWithFaults
 
+FAULT_DISPLAY_NAMES = {
+    "caries": "Dental Caries",
+    "d": "Deciduous Caries (d)",
+    "d_perm": "Permanent Caries (D)",
+    "deciduous_caries": "Deciduous Caries (d)",
+    "permanent_caries": "Permanent Caries (D)",
+    "deep_caries": "Deep Caries",
+    "periapical_lesion": "Periapical Lesion",
+    "retained_root": "Retained Root",
+    "impacted": "Impacted Tooth",
+    "restoration": "Restoration (Filling)",
+    "filling": "Restoration (Filling)",
+    "crown": "Prosthetic Crown",
+    "abrasion": "Enamel Abrasion / Attrition",
+    "calculus": "Dental Calculus (Tartar)",
+    "fracture": "Tooth Fracture",
+}
+
+
+def format_fault_label(name: str) -> str:
+    """Format pathology name with clinical naming and distinction."""
+    n = str(name).strip()
+    if n in ("D", "permanent_caries"):
+        return "Permanent Caries (D)"
+    if n in ("d", "deciduous_caries"):
+        return "Deciduous Caries (d)"
+    return FAULT_DISPLAY_NAMES.get(n.lower(), n.replace("_", " ").title())
+
+
+def is_caries_fault(name: str) -> bool:
+    """Check if fault name represents active dental decay."""
+    n = str(name).strip().lower()
+    return "caries" in n or n in ("d", "decay", "cavity")
+
 
 def generate_dental_report(
     case_id: str,
@@ -95,7 +129,7 @@ def generate_dental_report(
     if teeth_with_pathology:
         fault_summary = []
         for t in teeth_with_pathology:
-            fault_labels = ", ".join(f"{f.fault_name.title()} ({f.probability:.0%})" for f in t.faults)
+            fault_labels = ", ".join(f"{format_fault_label(f.fault_name)} ({f.probability:.0%})" for f in t.faults)
             fault_summary.append(f"#{t.fdi}: {fault_labels}")
         summary_parts.append(f"Detected pathological findings on {len(teeth_with_pathology)} tooth/teeth: {'; '.join(fault_summary)}.")
     else:
@@ -154,7 +188,7 @@ def generate_dental_report(
         lines.append("| FDI | Anatomical Name | Detected Pathology / Finding | Confidence |")
         lines.append("|:---:|:---|:---|:---:|")
         for t in teeth_with_pathology:
-            fault_desc = "<br>".join(f"• **{f.fault_name.title()}**" for f in t.faults)
+            fault_desc = "<br>".join(f"• **{format_fault_label(f.fault_name)}**" for f in t.faults)
             conf_desc = "<br>".join(f"{f.probability:.1%}" for f in t.faults)
             lines.append(f"| **#{t.fdi}** | {t.tooth_name} | {fault_desc} | {conf_desc} |")
     else:
@@ -186,14 +220,21 @@ def generate_dental_report(
     ])
 
     recommendations: list[str] = []
-    has_caries = any(any(f.fault_name == "caries" for f in t.faults) for t in teeth_with_pathology)
-    has_restoration = any(any(f.fault_name == "restoration" for f in t.faults) for t in teeth_with_pathology)
-    has_calculus = any(any(f.fault_name == "calculus" for f in t.faults) for t in teeth_with_pathology)
-    has_abrasion = any(any(f.fault_name == "abrasion" for f in t.faults) for t in teeth_with_pathology)
+    has_caries = any(any(is_caries_fault(f.fault_name) for f in t.faults) for t in teeth_with_pathology)
+    has_restoration = any(any(f.fault_name.lower() in ("restoration", "filling") for f in t.faults) for t in teeth_with_pathology)
+    has_calculus = any(any(f.fault_name.lower() == "calculus" for f in t.faults) for t in teeth_with_pathology)
+    has_abrasion = any(any(f.fault_name.lower() == "abrasion" for f in t.faults) for t in teeth_with_pathology)
+    has_periapical = any(any("periapical" in f.fault_name.lower() for f in t.faults) for t in teeth_with_pathology)
 
+    rec_idx = 1
     if has_caries:
-        caries_teeth = [f"#{t.fdi}" for t in teeth_with_pathology if any(f.fault_name == "caries" for f in t.faults)]
-        recommendations.append(f"1. **Restorative Intervention:** Dental caries identified on {', '.join(caries_teeth)}. Recommend clinical radiographic bitewing confirmation and appropriate restorative treatment.")
+        caries_teeth = [f"#{t.fdi}" for t in teeth_with_pathology if any(is_caries_fault(f.fault_name) for f in t.faults)]
+        recommendations.append(f"{rec_idx}. **Restorative Intervention:** Dental caries identified on {', '.join(caries_teeth)}. Recommend clinical radiographic bitewing confirmation and appropriate restorative treatment.")
+        rec_idx += 1
+    if has_periapical:
+        pa_teeth = [f"#{t.fdi}" for t in teeth_with_pathology if any("periapical" in f.fault_name.lower() for f in t.faults)]
+        recommendations.append(f"{rec_idx}. **Endodontic Evaluation:** Suspected periapical lesion adjacent to {', '.join(pa_teeth)}. Recommend periapical radiograph and pulp vitality testing.")
+        rec_idx += 1
     if has_calculus:
         calc_teeth = [f"#{t.fdi}" for t in teeth_with_pathology if any(f.fault_name == "calculus" for f in t.faults)]
         recommendations.append(f"2. **Periodontal Maintenance:** Supragingival/subgingival calculus observed on {', '.join(calc_teeth)}. Recommend scaling and prophylaxis.")

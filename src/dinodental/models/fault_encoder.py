@@ -323,9 +323,18 @@ def assign_detected_faults_to_teeth(
                 best_tooth = tooth
 
         if best_tooth is not None and best_score >= containment_threshold:
+            # Preserve clinical distinction between deciduous ('d') and permanent ('D') caries
+            c_str = str(cname)
+            if c_str == "d":
+                normalized_name = "deciduous_caries"
+            elif c_str == "D":
+                normalized_name = "permanent_caries"
+            else:
+                normalized_name = c_str.lower()
+
             best_tooth.faults.append(
                 ToothFaultAnnotation(
-                    fault_name=cname.lower(),
+                    fault_name=normalized_name,
                     probability=f_score,
                     severity="detected",
                     confidence=f_score,
