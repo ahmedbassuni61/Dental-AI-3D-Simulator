@@ -30,7 +30,7 @@ def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco
     for split in splits:
         json_file = dataset_root / split / "coco" / f"{split}.json"
         if not json_file.exists():
-            print(f"[!] Warning: {json_file} does not exist.")
+            print(f"[!] Notice: {json_file} does not exist.")
             continue
 
         print(f"🔧 Sanitizing {split}.json from {json_file}...")
@@ -39,16 +39,10 @@ def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco
 
         fixed_count = 0
         for ann in data.get("annotations", []):
-            # Fix 'ignore': '0' -> 0
             if "ignore" in ann:
-                if isinstance(ann["ignore"], str):
+                if isinstance(ann["ignore"], str) or ann["ignore"] == "0":
                     ann["ignore"] = int(ann["ignore"])
                     fixed_count += 1
-                elif ann["ignore"] == "0":
-                    ann["ignore"] = 0
-                    fixed_count += 1
-
-            # Ensure iscrowd is int
             if "iscrowd" in ann and isinstance(ann["iscrowd"], str):
                 ann["iscrowd"] = int(ann["iscrowd"])
 
@@ -56,9 +50,22 @@ def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco
         with open(dest_file, "w", encoding="utf-8") as f:
             json.dump(data, f)
 
+        if split == "valid":
+            with open(out_path / "val.json", "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            with open(out_path / "val_clean.json", "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        elif split == "train":
+            with open(out_path / "train_clean.json", "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        elif split == "test":
+            with open(out_path / "test_clean.json", "w", encoding="utf-8") as f:
+                json.dump(data, f)
+
         print(f"  ✅ Fixed {fixed_count} annotations in {split}.json -> Saved to {dest_file}")
         sanitized_files[split] = dest_file.as_posix()
 
+    print(f"\n🎉 Sanitization complete! Clean JSONs available in {out_path}")
     return sanitized_files
 
 

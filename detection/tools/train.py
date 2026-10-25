@@ -528,9 +528,19 @@ def _sanitize_cfg_annotations(cfg):
             ds_cfg.ann_file = dest_json.as_posix()
             ds_cfg.data_prefix = dict(img=abs_img_dir.as_posix() + '/')
 
-            evaluator = getattr(cfg, f"{name}_evaluator", None)
-            if evaluator and 'ann_file' in evaluator:
-                evaluator.ann_file = dest_json.as_posix()
+            for ek in [f"{name}_evaluator", "val_evaluator" if name == "val" else None]:
+                if not ek:
+                    continue
+                evaluator = getattr(cfg, ek, None)
+                if evaluator:
+                    try:
+                        evaluator['ann_file'] = dest_json.as_posix()
+                    except Exception:
+                        pass
+                    try:
+                        evaluator.ann_file = dest_json.as_posix()
+                    except Exception:
+                        pass
 
 def main():
     args = parse_args()

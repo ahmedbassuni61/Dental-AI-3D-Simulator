@@ -15,6 +15,11 @@ custom_imports = dict(
 dataset_root = '/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'
 dinov3_repo = '/kaggle/working/dinov3'
 pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
+clean_coco = '/kaggle/working/caries_coco'
+
+train_ann = clean_coco + '/train.json'
+val_ann = clean_coco + '/valid.json'
+test_ann = clean_coco + '/test.json'
 
 # ==============================================================================
 # Model Architecture: Faster R-CNN + DINOv3 ViT-Base 16 LoRA + FPN
@@ -191,9 +196,9 @@ train_dataloader = dict(
     dataset=dict(
         type=dataset_type,
         metainfo=metainfo,
-        data_root=dataset_root,
-        ann_file='train/coco/train.json',
-        data_prefix=dict(img='train/images/'),
+        data_root='',
+        ann_file=train_ann,
+        data_prefix=dict(img=dataset_root + '/train/images/'),
         filter_cfg=dict(filter_empty_gt=False),
         pipeline=train_pipeline,
     ),
@@ -208,9 +213,9 @@ val_dataloader = dict(
     dataset=dict(
         type=dataset_type,
         metainfo=metainfo,
-        data_root=dataset_root,
-        ann_file='valid/coco/valid.json',
-        data_prefix=dict(img='valid/images/'),
+        data_root='',
+        ann_file=val_ann,
+        data_prefix=dict(img=dataset_root + '/valid/images/'),
         test_mode=True,
         pipeline=test_pipeline,
     ),
@@ -225,9 +230,9 @@ test_dataloader = dict(
     dataset=dict(
         type=dataset_type,
         metainfo=metainfo,
-        data_root=dataset_root,
-        ann_file='test/coco/test.json',
-        data_prefix=dict(img='test/images/'),
+        data_root='',
+        ann_file=test_ann,
+        data_prefix=dict(img=dataset_root + '/test/images/'),
         test_mode=True,
         pipeline=test_pipeline,
     ),
@@ -235,14 +240,14 @@ test_dataloader = dict(
 
 val_evaluator = dict(
     type='CocoMetric',
-    ann_file=dataset_root + '/valid/coco/valid.json',
+    ann_file=val_ann,
     metric=['bbox'],
     format_only=False,
 )
 
 test_evaluator = dict(
     type='CocoMetric',
-    ann_file=dataset_root + '/test/coco/test.json',
+    ann_file=test_ann,
     metric=['bbox'],
     format_only=False,
 )
