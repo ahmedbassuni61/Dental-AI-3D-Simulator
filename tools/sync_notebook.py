@@ -78,15 +78,15 @@ if sec_path.exists():
         if "=" in line:
             clean_line = line.replace("export ", "").strip()
             k, v = clean_line.split("=", 1)
-            os.environ[k.strip()] = v.strip("'\" ")
+            os.environ[k.strip()] = v.strip().strip("'\"")
 
 # Ensure Conda Python has logged in to Hugging Face and W&B
 hf_token = os.environ.get("HF_TOKEN")
 wandb_key = os.environ.get("WANDB_API_KEY")
 if hf_token:
-    !{ENV_PYTHON} -c "from huggingface_hub import login; login('{hf_token}', add_to_git_credential=True)"
+    os.system(f"{ENV_PYTHON} -c \\\"from huggingface_hub import login; login('{hf_token}', add_to_git_credential=True)\\\")
 if wandb_key:
-    !{ENV_PYTHON} -c "import wandb; wandb.login(key='{wandb_key}')"
+    os.system(f"{ENV_PYTHON} -c \\\"import wandb; wandb.login(key='{wandb_key}')\\\"")
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 os.environ["DINOV3_PATH"] = "/kaggle/working/dinov3"
@@ -119,14 +119,14 @@ if sec_path.exists():
         if "=" in line:
             clean_line = line.replace("export ", "").strip()
             k, v = clean_line.split("=", 1)
-            os.environ[k.strip()] = v.strip('\" ')
+            os.environ[k.strip()] = v.strip().strip("'\\\"")
 
 hf_token = os.environ.get("HF_TOKEN")
 wandb_key = os.environ.get("WANDB_API_KEY")
 if hf_token:
-    !{ENV_PYTHON} -c "from huggingface_hub import login; login('{hf_token}', add_to_git_credential=True)"
+    os.system(f"{ENV_PYTHON} -c \\\"from huggingface_hub import login; login('{hf_token}', add_to_git_credential=True)\\\")
 if wandb_key:
-    !{ENV_PYTHON} -c "import wandb; wandb.login(key='{wandb_key}')"
+    os.system(f"{ENV_PYTHON} -c \\\"import wandb; wandb.login(key='{wandb_key}')\\\"")
 """
     if "sec_path = Path(\"/kaggle/working/secrets.env\")" not in cell11_text:
         target_str = '# 🚀 Environment Exports & Launch Training\n# =============================================================================='
