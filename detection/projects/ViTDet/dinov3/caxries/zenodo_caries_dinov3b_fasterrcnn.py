@@ -1,18 +1,8 @@
-"""DinoDental: DINOv3-Base Caries Faster R-CNN on Zenodo Intraoral Dataset.
+# DinoDental: Self-Contained Faster R-CNN with DINOv3-Base LoRA
+# Dataset: Annotated intraoral image dataset for dental caries detection (Zenodo 14827784)
+# Classes: 2 Classes: 'd' (Primary / Deciduous caries) & 'D' (Permanent / Secondary caries)
 
-Model: Meta DINOv3 ViT-Base 16 (dinov3_vitb16) with LoRA + 5-Level FPN + Faster R-CNN
-Classes: 2 Classes: 'd' (Primary / Deciduous caries) & 'D' (Permanent / Secondary caries)
-Task: Bounding-box object detection (with_mask=False)
-Early Stopping: Automatically halts training after 10 epochs without bbox mAP improvement.
-"""
-
-import os
-from pathlib import Path
-
-_base_ = [
-    '../../../../configs/_base_/default_runtime.py',
-    '../../../../configs/_base_/schedules/schedule_1x.py',
-]
+default_scope = 'mmdet'
 
 custom_imports = dict(
     imports=['mmdet.models.backbones.dinov3_lora'],
@@ -20,31 +10,11 @@ custom_imports = dict(
 )
 
 # ==============================================================================
-# Dynamic Dataset & Runtime Path Resolution
+# Paths & Runtime Settings
 # ==============================================================================
-possible_roots = [
-    Path('/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'),
-    Path('/kaggle/input/caries-dataset/Benchmarking Dataset'),
-    Path('/kaggle/input/datasets/ahmedbassuni/caries-dataset'),
-    Path('/kaggle/input/caries-dataset'),
-]
-
-dataset_root = os.environ.get('DATASET_ROOT', None)
-if not dataset_root or not Path(dataset_root).exists():
-    for p in possible_roots:
-        if p.exists():
-            dataset_root = str(p / 'Benchmarking Dataset') if (p / 'Benchmarking Dataset').exists() else str(p)
-            break
-
-if not dataset_root:
-    dataset_root = '/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'
-
-dinov3_repo = os.environ.get('DINOV3_PATH', '/kaggle/working/dinov3')
-pretrained_ckpt = os.environ.get(
-    'PRETRAINED_CKPT',
-    '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
-)
-work_dir = os.environ.get('WORK_DIR', '/kaggle/working/work_dirs/dinov3b_caries_zenodo')
+dataset_root = '/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'
+dinov3_repo = '/kaggle/working/dinov3'
+pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
 
 # ==============================================================================
 # Model Architecture: Faster R-CNN + DINOv3 ViT-Base 16 LoRA + FPN
@@ -281,8 +251,7 @@ test_evaluator = dict(
 # Optimizer, Schedule & Early Stopping
 # ==============================================================================
 optim_wrapper = dict(
-    _delete_=True,
-    type='AmpOptimWrapper',       # Automatic Mixed Precision (FP16) cuts VRAM by 45%
+    type='AmpOptimWrapper',       # Automatic Mixed Precision (FP16) cuts VRAM by ~45%
     loss_scale='dynamic',
     accumulative_counts=2,        # Accumulate gradients over 2 iterations (effective batch = 4)
     optimizer=dict(type='AdamW', lr=1e-4, betas=(0.9, 0.999), weight_decay=0.05),
@@ -298,7 +267,6 @@ optim_wrapper = dict(
     clip_grad=dict(max_norm=1.0, norm_type=2),
 )
 
-# Extended epochs with Cosine Annealing schedule
 max_epochs = 100
 train_cfg = dict(type='EpochBasedTrainLoop', max_epochs=max_epochs, val_interval=1)
 val_cfg = dict(type='ValLoop')
@@ -310,6 +278,9 @@ param_scheduler = [
 ]
 
 default_hooks = dict(
+    timer=dict(type='IterTimerHook'),
+    logger=dict(type='LoggerHook', interval=50),
+    param_scheduler=dict(type='ParamSchedulerHook'),
     checkpoint=dict(
         type='CheckpointHook',
         interval=1,
@@ -325,5 +296,23 @@ default_hooks = dict(
         patience=10,        # Stops training after 10 epochs without improvement
         strict=False,
     ),
-    logger=dict(type='LoggerHook', interval=50),
+    sampler_seed=dict(type='DistSamplerSeedHook'),
+    visualization=dict(type='DetVisualizationHook'),
 )
+
+env_cfg = dict(
+    cudnn_benchmark=False,
+    mp_cfg=dict(mp_start_method='fork', opencv_num_threads=0),
+    dist_cfg=dict(backend='nccl'),
+)
+
+vis_backends = [dict(type='LocalVisBackend')]
+visualizer = dict(
+    type='DetLocalVisualizer',
+    vis_backends=vis_backends,
+    name='visualizer',
+)
+log_processor = dict(type='LogProcessor', window_size=50, by_epoch=True)
+log_level = 'INFO'
+load_from = None
+resume = False
