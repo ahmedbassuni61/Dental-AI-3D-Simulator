@@ -30,13 +30,29 @@ class CariesDinoV3Detector:
         device: str = "cuda:0",
         score_thr: float = 0.25,
         hf_repo: str = "ahmedbassuni61/DinoDental",
+        env_python: str | Path | None = None,
     ):
         self.device = device
         self.score_thr = score_thr
         self.hf_repo = hf_repo
+        self.env_python = self._resolve_env_python(env_python)
         self.config_path = self._resolve_config(config_path)
         self.checkpoint_path = self._resolve_checkpoint(checkpoint_path)
         self.model = None
+        self._use_subprocess = False
+
+    def _resolve_env_python(self, env_arg: str | Path | None) -> Path:
+        if env_arg and Path(env_arg).exists():
+            return Path(env_arg)
+        candidates = [
+            Path("/opt/conda/envs/dinodental/bin/python"),
+            Path("/opt/conda/envs/dinodental/bin/python3"),
+        ]
+        for c in candidates:
+            if c.exists():
+                return c
+        import sys
+        return Path(sys.executable)
 
     def _resolve_config(self, config_arg: str | Path | None) -> Path:
         if config_arg and Path(config_arg).exists():
@@ -118,20 +134,105 @@ class CariesDinoV3Detector:
         return Path(checkpoint_arg or "caries_checkpoint.pth")
 
     def _ensure_model(self):
-        if self.model is not None:
+        if self.model is not None or self._use_subprocess:
             return
 
-        import torch
-        device = self.device if torch.cuda.is_available() else "cpu"
+        import glob
+        import sys
+        for sp in glob.glob("/opt/conda/envs/dinodental/lib/python*/site-packages"):
+            if sp not in sys.path:
+                sys.path.append(sp)
 
         try:
+            import torch
             from mmdet.apis import init_detector
+            device = self.device if torch.cuda.is_available() else "cpu"
             self.model = init_detector(str(self.config_path), str(self.checkpoint_path), device=device)
-        except ImportError as e:
+            return
+        except Exception as e:
+            # Fall back to subprocess bridge using conda environment python
+            if self.env_python and self.env_python.exists():
+                print(f"[*] In-process MMDetection notice: {e}. Switching to Subprocess Bridge ({self.env_python})...")
+                self._use_subprocess = True
+                return
             raise ImportError(
-                "MMDetection is required for CariesDinoV3Detector inference. "
-                "Ensure you run inside the Conda environment (/opt/conda/envs/dinodental)."
+                f"MMDetection is required for CariesDinoV3Detector inference ({e}) and "
+                f"Conda python at {self.env_python} was not found."
             ) from e
+
+    def _predict_via_subprocess(
+        self,
+        img_bgr: np.ndarray,
+        thr: float,
+    ) -> list[dict[str, Any]]:
+        import json
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_in = Path(tmpdir) / "caries_in.jpg"
+            tmp_out = Path(tmpdir) / "caries_preds.json"
+            cv2.imwrite(str(tmp_in), img_bgr)
+
+            candidates = [
+                Path("/kaggle/working/DinoDental/detection/tools/predict.py"),
+                Path("detection/tools/predict.py"),
+                Path(__file__).resolve().parent.parent.parent.parent / "detection" / "tools" / "predict.py",
+            ]
+            predict_script = None
+            for c in candidates:
+                if c.exists():
+                    predict_script = c.resolve()
+                    break
+
+            if not predict_script:
+                raise FileNotFoundError("Could not find detection/tools/predict.py for subprocess bridge.")
+
+            cmd = [
+                str(self.env_python),
+                str(predict_script),
+                "--image", str(tmp_in),
+                "--config", str(self.config_path),
+                "--checkpoint", str(self.checkpoint_path),
+                "--score-thr", str(thr),
+                "--save-json", str(tmp_out),
+                "--device", self.device,
+            ]
+
+            env = os.environ.copy()
+            env["MPLBACKEND"] = "Agg"
+            env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+            if "DINOV3_PATH" not in env:
+                env["DINOV3_PATH"] = "/kaggle/working/dinov3"
+            repo_det = str(predict_script.parent.parent)
+            repo_root = str(predict_script.parent.parent.parent)
+            env["PYTHONPATH"] = f"{repo_det}:{repo_root}:{env.get('PYTHONPATH', '')}"
+
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                print(f"[!] Caries Subprocess Error (stderr):\n{res.stderr[-1000:]}")
+                raise RuntimeError(f"Caries prediction subprocess failed: {res.stderr}")
+
+            if not tmp_out.exists():
+                return []
+
+            with open(tmp_out, "r", encoding="utf-8") as f:
+                raw_detections = json.load(f)
+
+            detections: list[dict[str, Any]] = []
+            for d in raw_detections:
+                c_name = d.get("class_name", "d")
+                s = float(d.get("score", 0.0))
+                if s >= thr:
+                    detections.append({
+                        "class_name": c_name,
+                        "fault_name": "deciduous_caries" if c_name == "d" else "permanent_caries",
+                        "bbox": [float(x) for x in d.get("bbox", [])],
+                        "score": s,
+                        "confidence": s,
+                    })
+
+            return detections
 
     def predict(
         self,
@@ -144,8 +245,6 @@ class CariesDinoV3Detector:
             [{'class_name': 'd'|'D', 'bbox': [x1, y1, x2, y2], 'score': float}, ...]
         """
         self._ensure_model()
-        from mmdet.apis import inference_detector
-
         thr = self.score_thr if score_thr is None else score_thr
 
         if isinstance(image, (str, Path)):
@@ -157,6 +256,10 @@ class CariesDinoV3Detector:
         else:
             raise TypeError(f"Unsupported image type: {type(image)}")
 
+        if self._use_subprocess:
+            return self._predict_via_subprocess(img_bgr, thr)
+
+        from mmdet.apis import inference_detector
         result = inference_detector(self.model, img_bgr)
         pred = result.pred_instances.cpu().numpy()
 
