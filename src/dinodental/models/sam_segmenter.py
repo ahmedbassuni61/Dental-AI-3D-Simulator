@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import cv2
 import numpy as np
@@ -204,3 +204,63 @@ class SamToothSegmenter:
             masks.append(temp > 0)
 
         return masks
+
+    @staticmethod
+    def extract_lesion_mask(
+        image_bgr: np.ndarray,
+        bbox: tuple[float, float, float, float] | Sequence[float],
+        host_mask: np.ndarray | None = None,
+        luminance_sigma_mult: float = 0.65,
+    ) -> np.ndarray:
+        """Extract fine-grained demineralized cavitated caries lesion mask.
+
+        Distinguishes dark necrotic pit/fissure pathology from healthy enamel
+        to prevent object-level SAM whole-tooth boundary collapse.
+        """
+        h, w = image_bgr.shape[:2]
+        x1, y1, x2, y2 = [int(round(v)) for v in bbox]
+        x1 = max(0, min(w - 1, x1))
+        y1 = max(0, min(h - 1, y1))
+        x2 = max(x1 + 1, min(w, x2))
+        y2 = max(y1 + 1, min(h, y2))
+
+        crop = image_bgr[y1:y2, x1:x2]
+        if crop.size == 0:
+            return np.zeros((h, w), dtype=bool)
+
+        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
+        l_channel = lab[:, :, 0]
+
+        mean_l = float(np.mean(l_channel))
+        std_l = float(np.std(l_channel))
+        thr = max(40.0, mean_l - luminance_sigma_mult * std_l)
+
+        lesion_crop = (l_channel < thr).astype(np.uint8)
+
+        # Morphological opening removes noise; closing bridges pit/fissure tracts
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        lesion_crop = cv2.morphologyEx(lesion_crop, cv2.MORPH_OPEN, kernel)
+        lesion_crop = cv2.morphologyEx(lesion_crop, cv2.MORPH_CLOSE, kernel)
+
+        full_mask = np.zeros((h, w), dtype=bool)
+        full_mask[y1:y2, x1:x2] = (lesion_crop > 0)
+        if host_mask is not None:
+            full_mask = full_mask & host_mask
+
+        return full_mask
+
+    def segment_faults(
+        self,
+        image_bgr: np.ndarray,
+        fault_boxes: Sequence[tuple[float, float, float, float] | Sequence[float]],
+        tooth_masks: Sequence[np.ndarray] | None = None,
+    ) -> list[np.ndarray]:
+        """Segment dental fault lesions (e.g. caries cavities) with high clinical margin fidelity."""
+        masks: list[np.ndarray] = []
+        for i, box in enumerate(fault_boxes):
+            host_m = None
+            if tooth_masks is not None and i < len(tooth_masks):
+                host_m = tooth_masks[i]
+            masks.append(self.extract_lesion_mask(image_bgr, box, host_mask=host_m))
+        return masks
+
