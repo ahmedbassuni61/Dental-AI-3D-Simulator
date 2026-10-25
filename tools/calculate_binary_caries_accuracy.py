@@ -17,7 +17,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
 
@@ -43,6 +42,22 @@ def parse_args():
         help="Working directory",
     )
     return parser.parse_args()
+
+
+def format_markdown_table(headers: list[str], rows: list[list[str]]) -> str:
+    """Format headers and rows into clean GitHub markdown table without external dependencies."""
+    col_widths = [len(h) for h in headers]
+    for r in rows:
+        for idx, val in enumerate(r):
+            col_widths[idx] = max(col_widths[idx], len(str(val)))
+
+    header_line = "| " + " | ".join(f"{h:<{w}}" for h, w in zip(headers, col_widths)) + " |"
+    sep_line = "| " + " | ".join("-" * w for w in col_widths) + " |"
+    row_lines = [
+        "| " + " | ".join(f"{str(v):<{w}}" for v, w in zip(r, col_widths)) + " |"
+        for r in rows
+    ]
+    return "\n".join([header_line, sep_line] + row_lines)
 
 
 def box_iou(boxes1: np.ndarray, boxes2: np.ndarray) -> np.ndarray:
@@ -144,10 +159,8 @@ def main():
     with open(results_pkl, "rb") as f:
         pred_results = pickle.load(f)
 
-    # Group predictions by image_id
     dt_anns = []
     preds_by_img: dict[int, dict[str, np.ndarray]] = {}
-
     img_ids_in_gt = list(coco_gt.imgs.keys())
 
     for idx, res in enumerate(pred_results):
@@ -184,7 +197,16 @@ def main():
 
     # 5. Compute Lesion-Level Threshold Sweep (Precision, Recall, F1 @ IoU >= 0.50)
     thresholds = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50]
-    thresh_results = []
+    thresh_headers = [
+        "Confidence Thr",
+        "TP",
+        "FP",
+        "FN",
+        "Precision",
+        "Recall (Sens)",
+        "F1-Score",
+    ]
+    thresh_rows = []
 
     for thr in thresholds:
         tp_total = 0
@@ -192,7 +214,6 @@ def main():
         fn_total = 0
 
         for img_id in img_ids_in_gt:
-            # Ground truth boxes for this image
             gt_ann_ids = coco_gt.getAnnIds(imgIds=img_id, iscrowd=False)
             img_gts = coco_gt.loadAnns(gt_ann_ids)
             gt_boxes_xyxy = []
@@ -201,7 +222,6 @@ def main():
                 gt_boxes_xyxy.append([gx, gy, gx + gw, gy + gh])
             gt_boxes = np.array(gt_boxes_xyxy, dtype=np.float32).reshape(-1, 4)
 
-            # Predictions for this image
             pred_data = preds_by_img.get(img_id, {"bboxes": np.zeros((0, 4)), "scores": np.zeros(0)})
             keep = pred_data["scores"] >= thr
             pred_boxes = pred_data["bboxes"][keep]
@@ -213,17 +233,15 @@ def main():
                 fn_total += len(gt_boxes)
                 continue
 
-            # Greedy IoU matching (IoU >= 0.50)
             ious = box_iou(pred_boxes, gt_boxes)
             matched_gt = set()
 
-            # Sort predictions by score descending
             sub_scores = pred_data["scores"][keep]
             sort_order = np.argsort(-sub_scores)
 
             for p_idx in sort_order:
                 best_gt = -1
-                best_iou = 0.50  # threshold
+                best_iou = 0.50
                 for g_idx in range(len(gt_boxes)):
                     if g_idx in matched_gt:
                         continue
@@ -243,20 +261,19 @@ def main():
         r = tp_total / max(1, tp_total + fn_total)
         f1 = (2 * p * r) / max(1e-6, p + r)
 
-        thresh_results.append({
-            "Confidence Threshold": f"{thr:.2f}",
-            "True Positives (TP)": tp_total,
-            "False Positives (FP)": fp_total,
-            "False Negatives (FN)": fn_total,
-            "Precision": f"{p:.1%}",
-            "Recall (Sensitivity)": f"{r:.1%}",
-            "F1-Score": f"{f1:.3f} ({f1*100:.1f}%)",
-        })
+        thresh_rows.append([
+            f"{thr:.2f}",
+            str(tp_total),
+            str(fp_total),
+            str(fn_total),
+            f"{p:.1%}",
+            f"{r:.1%}",
+            f"{f1:.3f} ({f1*100:.1f}%)",
+        ])
 
-    df_thresh = pd.DataFrame(thresh_results)
+    table_markdown = format_markdown_table(thresh_headers, thresh_rows)
 
     # 6. Compute Image-Level Patient Screening Accuracy (Has Caries vs. Healthy)
-    # Threshold at 0.25 confidence
     conf_screen = 0.25
     img_tp, img_tn, img_fp, img_fn = 0, 0, 0, 0
 
@@ -294,7 +311,7 @@ def main():
         f"| **Binary Caries mAP@75** | **{bin_map75:.4f}** ({bin_map75*100:.1f}%) | High-precision boundary alignment |",
         f"| **Maximum Cavity Recall** | **{bin_mar:.4f}** ({bin_mar*100:.1f}%) | Upper sensitivity bound for lesion detection |\n",
         "## 2. Lesion-Level Accuracy Across Confidence Thresholds (IoU ≥ 0.50)\n",
-        df_thresh.to_markdown(index=False),
+        table_markdown,
         "\n",
         "## 3. Image-Level Patient Screening Performance (Threshold = 0.25)\n",
         "Measures accuracy at classifying whether a patient photograph contains active dental decay:\n",
