@@ -105,10 +105,13 @@ print("=" * 80)
 """
     nb["cells"][10]["source"] = [line + "\n" for line in cell10_code.strip().split("\n")]
 
-    # Update Cell 11: IMG_SCALE = (640, 640), num_workers=4, and secrets bridge check
+    # Update Cell 11: IMG_SCALE = (640, 640), num_workers=4, OptimWrapper, score_thr
     cell11_text = "".join(nb["cells"][11]["source"])
     cell11_text = cell11_text.replace("IMG_SCALE = (1024, 1024)", "IMG_SCALE = (640, 640)")
     cell11_text = cell11_text.replace("num_workers=2,", "num_workers=4,")
+    cell11_text = cell11_text.replace("type='AmpOptimWrapper',\n    loss_scale='dynamic',", "type='OptimWrapper',")
+    cell11_text = cell11_text.replace("score_thr=0.05,", "score_thr=0.01,")
+    cell11_text = cell11_text.replace("filter_cfg=dict(filter_empty_gt=True, min_size=16),", "filter_cfg=dict(filter_empty_gt=False),")
 
     # Add secrets bridge inside Cell 11 before launch
     secrets_injection = """

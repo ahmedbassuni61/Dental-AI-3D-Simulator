@@ -148,7 +148,7 @@ model = dict(
             min_bbox_size=0,
         ),
         rcnn=dict(
-            score_thr=0.05,
+            score_thr=0.01,
             nms=dict(type='nms', iou_threshold=0.5),
             max_per_img=50,
         ),
@@ -194,7 +194,7 @@ train_dataloader = dict(
         data_root=dataset_root,
         ann_file='train/coco/train.json',
         data_prefix=dict(img='train/images/'),
-        filter_cfg=dict(filter_empty_gt=True, min_size=16),
+        filter_cfg=dict(filter_empty_gt=False),
         pipeline=train_pipeline,
     ),
 )
@@ -251,8 +251,7 @@ test_evaluator = dict(
 # Optimizer, Schedule & Early Stopping
 # ==============================================================================
 optim_wrapper = dict(
-    type='AmpOptimWrapper',       # Automatic Mixed Precision (FP16) cuts VRAM by ~45%
-    loss_scale='dynamic',
+    type='OptimWrapper',
     accumulative_counts=2,        # Accumulate gradients over 2 iterations (effective batch = 4)
     optimizer=dict(type='AdamW', lr=1e-4, betas=(0.9, 0.999), weight_decay=0.05),
     paramwise_cfg=dict(
