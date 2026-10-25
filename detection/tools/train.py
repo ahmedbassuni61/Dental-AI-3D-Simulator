@@ -213,6 +213,12 @@ class VisualProgressBarHook(Hook):
             self.pbar = None
 
     def before_val_epoch(self, runner):
+        try:
+            from mmengine.dist import is_main_process
+            if not is_main_process():
+                return
+        except Exception:
+            pass
         total = len(runner.val_dataloader) if getattr(runner, 'val_dataloader', None) is not None else None
         epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
         max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 12
@@ -271,6 +277,12 @@ class HuggingFaceUploadHook(Hook):
         self._init_api()
 
     def _init_api(self):
+        try:
+            from mmengine.dist import is_main_process
+            if not is_main_process():
+                return
+        except Exception:
+            pass
         token = None
         # 1. Check Kaggle secrets
         try:
@@ -387,6 +399,12 @@ class WandbUploadHook(Hook):
         self._init_wandb()
 
     def _init_wandb(self):
+        try:
+            from mmengine.dist import is_main_process
+            if not is_main_process():
+                return
+        except Exception:
+            pass
         key = os.environ.get("WANDB_API_KEY")
         if not key:
             try:
