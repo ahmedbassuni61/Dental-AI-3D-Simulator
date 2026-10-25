@@ -1,4 +1,5 @@
-import re
+from __future__ import annotations
+
 """DINOv3-Base Faster R-CNN Caries Detector Wrapper (Zenodo 2-Class Benchmark).
 
 Detects dental caries, distinguishing:
@@ -6,9 +7,9 @@ Detects dental caries, distinguishing:
 - Class 'D': Permanent / Secondary tooth caries (adult permanent dentition)
 """
 
-from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
