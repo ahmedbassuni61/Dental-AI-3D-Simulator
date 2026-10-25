@@ -1,3 +1,4 @@
+import re
 """DINOv3-Base Faster R-CNN Caries Detector Wrapper (Zenodo 2-Class Benchmark).
 
 Detects dental caries, distinguishing:
@@ -92,12 +93,19 @@ class CariesDinoV3Detector:
                     break
 
             if not match:
-                caries_candidates = [
-                    f for f in files
-                    if ("caries" in f.lower() or "dinov3" in f.lower())
-                    and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
-                ]
-                match = caries_candidates[-1] if caries_candidates else None
+                def get_epoch_num(fn: str) -> int:
+                    m = re.search(r"epoch_(\d+)", fn)
+                    return int(m.group(1)) if m else -1
+
+                if "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
+                    match = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
+                else:
+                    caries_candidates = [
+                        f for f in files
+                        if ("caries" in f.lower() or "dinov3" in f.lower())
+                        and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
+                    ]
+                    match = max(caries_candidates, key=get_epoch_num) if caries_candidates else None
 
             if match:
                 print(f"[CariesDinoV3Detector] Downloading champion weights from Hugging Face: {self.hf_repo}/{match}...")

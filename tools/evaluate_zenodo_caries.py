@@ -91,13 +91,24 @@ def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoD
         api = HfApi(token=token)
         files = api.list_repo_files(repo_id=hf_repo)
 
-        # Priority search for caries weights
+        # Priority search for caries weights, prioritizing epoch_12 or highest epoch
         caries_candidates = [
             f for f in files
             if ("caries" in f.lower() or "dinov3" in f.lower())
             and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
         ]
-        target_file = caries_candidates[-1] if caries_candidates else None
+
+        def get_epoch_num(fn: str) -> int:
+            m = re.search(r"epoch_(\d+)", fn)
+            return int(m.group(1)) if m else -1
+
+        # Prefer explicitly dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth if present
+        if "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
+            target_file = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
+        elif caries_candidates:
+            target_file = max(caries_candidates, key=get_epoch_num)
+        else:
+            target_file = None
 
         if not target_file:
             all_bests = [f for f in files if "best" in f.lower() and (f.endswith(".pth") or f.endswith(".pt"))]
