@@ -108,6 +108,14 @@ PALETTE_4 = [
     (220, 20, 60),    # Caries (crimson)
 ]
 
+CLASSES_1 = [
+    'Caries',
+]
+
+PALETTE_1 = [
+    (220, 20, 60),    # Caries (crimson red)
+]
+
 CLASSES_2 = [
     'd',
     'D',
@@ -257,7 +265,10 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
         num_classes = None
         if hasattr(model, 'roi_head') and hasattr(model.roi_head, 'bbox_head'):
             num_classes = getattr(model.roi_head.bbox_head, 'num_classes', None)
-        if num_classes == 2:
+        if num_classes == 1:
+            classes = CLASSES_1
+            palette = PALETTE_1
+        elif num_classes == 2:
             classes = CLASSES_2
             palette = PALETTE_2
         elif num_classes == 4:
@@ -267,7 +278,9 @@ def predict(image_path, config_path, checkpoint_path, output_path=None, score_th
             classes = CLASSES_9
             palette = PALETTE_9
     elif not palette:
-        if len(classes) == 2:
+        if len(classes) == 1:
+            palette = PALETTE_1
+        elif len(classes) == 2:
             palette = PALETTE_2
         elif len(classes) == 4:
             palette = PALETTE_4

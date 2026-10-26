@@ -2,6 +2,7 @@
 import os
 import sys
 import shutil
+import time
 from pathlib import Path
 
 os.environ['MPLBACKEND'] = 'Agg'
@@ -124,6 +125,65 @@ if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
         pass
 
 
+# Global precision and recall metrics extracted from COCOeval
+_LAST_COCO_PRECISION = 0.0
+_LAST_COCO_RECALL = 0.0
+
+def _patch_cocoeval_silent():
+    """Silence pycocotools COCOeval.summarize to eliminate the verbose 12-line print block,
+    while capturing exact Precision and Recall metrics for telemetry and W&B/HF."""
+    try:
+        from pycocotools.cocoeval import COCOeval
+        import io
+        import contextlib
+        import numpy as np
+
+        orig_summarize = COCOeval.summarize
+
+        def silent_summarize(self):
+            global _LAST_COCO_PRECISION, _LAST_COCO_RECALL
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                orig_summarize(self)
+
+            try:
+                if hasattr(self, 'eval') and isinstance(self.eval, dict):
+                    prec = self.eval.get('precision', None)
+                    if prec is not None and isinstance(prec, np.ndarray):
+                        # Shape: [T, R, K, A, M] -> IoU=0.50, all recall, all K, area=all (0), maxDets=1000 (-1)
+                        p50 = prec[0, :, :, 0, -1] if prec.ndim == 5 else prec
+                        valid_p = p50[p50 > -1]
+                        if len(valid_p) > 0:
+                            _LAST_COCO_PRECISION = float(np.mean(valid_p))
+
+                    rec = self.eval.get('recall', None)
+                    if rec is not None and isinstance(rec, np.ndarray):
+                        # Recall across all IoUs, maxDets=1000 (-1)
+                        r_arr = rec[:, :, 0, -1] if rec.ndim == 4 else rec
+                        valid_r = r_arr[r_arr > -1]
+                        if len(valid_r) > 0:
+                            _LAST_COCO_RECALL = float(np.mean(valid_r))
+
+                # Fallback to stats if eval array was not accessible
+                if _LAST_COCO_RECALL == 0.0 and hasattr(self, 'stats') and len(self.stats) > 8:
+                    if self.stats[8] > -1:
+                        _LAST_COCO_RECALL = float(self.stats[8])
+                    elif self.stats[6] > -1:
+                        _LAST_COCO_RECALL = float(self.stats[6])
+
+                if _LAST_COCO_PRECISION == 0.0 and hasattr(self, 'stats') and len(self.stats) > 1:
+                    if self.stats[1] > -1:
+                        _LAST_COCO_PRECISION = float(self.stats[1])
+            except Exception:
+                pass
+
+        COCOeval.summarize = silent_summarize
+        print("[Telemetry] Silenced raw COCOeval 12-line printout; activated clean streamlined metrics.")
+    except Exception as e:
+        print(f"[Telemetry] Notice on pycocotools patching: {e}")
+
+_patch_cocoeval_silent()
+
 
 import argparse
 import os.path as osp
@@ -179,15 +239,24 @@ from tqdm import tqdm
 
 @HOOKS.register_module()
 class VisualProgressBarHook(Hook):
-    """Live visual progress bar in terminal and Jupyter notebook."""
+    """Live visual progress bar in terminal and Jupyter notebook with multi-GPU Rank 0 gating."""
     def __init__(self):
         self.pbar = None
         self.val_pbar = None
 
+    def _is_rank0(self):
+        try:
+            from mmengine.dist import is_main_process
+            return is_main_process()
+        except Exception:
+            return True
+
     def before_train_epoch(self, runner):
-        total = len(runner.train_dataloader)
-        epoch = runner.epoch + 1
-        max_epochs = runner.max_epochs
+        if not self._is_rank0():
+            return
+        total = len(runner.train_dataloader) if getattr(runner, 'train_dataloader', None) is not None else None
+        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         self.pbar = tqdm(
             total=total,
             desc=f"Epoch [{epoch}/{max_epochs}]",
@@ -197,15 +266,16 @@ class VisualProgressBarHook(Hook):
         )
 
     def after_train_iter(self, runner, batch_idx, data_batch=None, outputs=None):
-        if self.pbar is not None:
-            postfix = {}
-            if outputs and isinstance(outputs, dict) and 'loss' in outputs:
-                l = outputs['loss']
-                if hasattr(l, 'item'):
-                    l = l.item()
-                postfix['loss'] = f"{float(l):.4f}"
-            self.pbar.set_postfix(postfix)
-            self.pbar.update(1)
+        if not self._is_rank0() or self.pbar is None:
+            return
+        postfix = {}
+        if outputs and isinstance(outputs, dict) and 'loss' in outputs:
+            l = outputs['loss']
+            if hasattr(l, 'item'):
+                l = l.item()
+            postfix['loss'] = f"{float(l):.4f}"
+        self.pbar.set_postfix(postfix)
+        self.pbar.update(1)
 
     def after_train_epoch(self, runner):
         if self.pbar is not None:
@@ -213,15 +283,11 @@ class VisualProgressBarHook(Hook):
             self.pbar = None
 
     def before_val_epoch(self, runner):
-        try:
-            from mmengine.dist import is_main_process
-            if not is_main_process():
-                return
-        except Exception:
-            pass
+        if not self._is_rank0():
+            return
         total = len(runner.val_dataloader) if getattr(runner, 'val_dataloader', None) is not None else None
         epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
-        max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 12
+        max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         self.val_pbar = tqdm(
             total=total,
             desc=f"Val   [{epoch}/{max_epochs}]",
@@ -231,80 +297,83 @@ class VisualProgressBarHook(Hook):
         )
 
     def after_val_iter(self, runner, batch_idx, data_batch=None, outputs=None):
-        if self.val_pbar is not None:
-            self.val_pbar.update(1)
+        if not self._is_rank0() or self.val_pbar is None:
+            return
+        self.val_pbar.update(1)
 
     def after_val_epoch(self, runner, metrics=None):
         if self.val_pbar is not None:
             self.val_pbar.close()
             self.val_pbar = None
 
-        # Extract and format validation metrics banner
-        val_metrics = metrics
-        if not val_metrics and hasattr(runner, 'message_hub'):
-            val_metrics = {k: v for k, v in runner.message_hub.log_scalars.items()}
-
-        if val_metrics:
-            map_val = val_metrics.get('coco/bbox_mAP', val_metrics.get('bbox_mAP', 0.0))
-            map50 = val_metrics.get('coco/bbox_mAP_50', val_metrics.get('bbox_mAP_50', 0.0))
-            map75 = val_metrics.get('coco/bbox_mAP_75', val_metrics.get('bbox_mAP_75', 0.0))
-            recall = val_metrics.get('coco/bbox_mAR_100', val_metrics.get('bbox_mAR', val_metrics.get('coco/bbox_mAR', 0.0)))
-            epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
-            max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 1
-
-            if any([map_val, map50, map75, recall]):
-                print("\n" + "=" * 80)
-                print(f"📊 VALIDATION SUMMARY — EPOCH [{epoch}/{max_epochs}]")
-                print("-" * 80)
-                print(f"🎯 Bounding Box Precision (mAP@50 proxy) : {map50:.4f} ({map50*100:.2f}%)")
-                print(f"🎯 Bounding Box Recall (mAR@100)         : {recall:.4f} ({recall*100:.2f}%)")
-                print(f"🎯 Detection mAP@50                      : {map50:.4f} ({map50*100:.2f}%)")
-                print(f"🎯 Detection mAP@50-95                   : {map_val:.4f} ({map_val*100:.2f}%)")
-                print(f"🎯 Strict Alignment mAP@75               : {map75:.4f} ({map75*100:.2f}%)")
-                print("=" * 80 + "\n")
-
 
 @HOOKS.register_module()
-class HuggingFaceUploadHook(Hook):
-    """Automatically upload best and final checkpoints to Hugging Face Hub."""
+class CariesTelemetryAndHubHook(Hook):
+    """Real-time Caries Benchmark Telemetry, W&B Logging, and Hugging Face Sync Hook.
+
+    Features:
+    1. Multi-GPU Safe: All telemetry, W&B logging, and HF uploads run exclusively on Rank 0.
+    2. Streamlined Console Output: Displays ONLY Precision, Recall, mAP50, mAP95, and Losses.
+       The 12-line raw pycocotools dump is suppressed.
+    3. Hugging Face Dynamic README.md: Writes and uploads a Markdown benchmark card during training
+       (mirroring the yolosam training workflow).
+    4. Dedicated Checkpoint Management:
+       - 'best.pt': Updated whenever validation fitness (0.1*mAP50 + 0.9*mAP95) improves.
+       - 'latest.pt': Updated every epoch.
+       - Intermediate epoch-by-epoch pth checkpoints are strictly NOT uploaded to Hugging Face.
+    5. Weights & Biases Telemetry: Streams precision, recall, mAP50, mAP95, fitness, and loss curves.
+    """
     priority = 'LOWEST'
 
-    def __init__(self, repo_id="ahmedbassuni61/DinoDental", secret_name="Hugging_face"):
+    def __init__(
+        self,
+        repo_id: str = "ahmedbassuni61/DinoDental",
+        subfolder: str = "dinov3b_caries",
+        secret_name: str = "Hugging_face",
+        wandb_project: str = "DinoDental",
+        wandb_group: str = "zenodo_caries",
+    ):
         self.repo_id = repo_id
+        self.subfolder = subfolder.strip('/')
         self.secret_name = secret_name
-        self.api = None
-        self.uploaded_files = set()
-        self._init_api()
+        self.wandb_project = wandb_project
+        self.wandb_group = wandb_group
 
-    def _init_api(self):
+        self.api = None
+        self.wandb_run = None
+
+        self.best_fitness = -1.0
+        self.best_epoch = -1
+        self.best_map50 = -1.0
+        self.best_map95 = -1.0
+        self.history = []
+
+        self._init_telemetry()
+
+    def _is_rank0(self):
         try:
             from mmengine.dist import is_main_process
-            if not is_main_process():
-                return
+            return is_main_process()
         except Exception:
-            pass
+            return True
+
+    def _init_telemetry(self):
+        if not self._is_rank0():
+            return
+
+        # 1. Hugging Face Token Resolution
         token = None
-        # 1. Check Kaggle secrets
         try:
             from kaggle_secrets import UserSecretsClient
-            token = UserSecretsClient().get_secret(self.secret_name)
+            token = UserSecretsClient().get_secret(self.secret_name) or UserSecretsClient().get_secret("HF_TOKEN")
         except Exception:
             pass
-        # 2. Check environment variables
         if not token:
             for env_k in [self.secret_name, "HF_TOKEN", "HUGGING_FACE", "HUGGING_FACE_HUB_TOKEN"]:
                 val = os.environ.get(env_k)
                 if val:
                     token = val
                     break
-        # 3. Check Hugging Face cached token
-        if not token:
-            try:
-                from huggingface_hub import HfFolder
-                token = HfFolder.get_token()
-            except Exception:
-                pass
-        # 4. Check /kaggle/working/secrets.env or /kaggle/working/.env
         if not token:
             for sec_path in ["/kaggle/working/secrets.env", "/kaggle/working/.env"]:
                 if os.path.exists(sec_path):
@@ -319,6 +388,7 @@ class HuggingFaceUploadHook(Hook):
                         pass
                 if token:
                     break
+
         if token:
             try:
                 from huggingface_hub import HfApi
@@ -327,125 +397,54 @@ class HuggingFaceUploadHook(Hook):
                     self.api.create_repo(repo_id=self.repo_id, repo_type="model", exist_ok=True)
                 except Exception:
                     pass
-                print(f"[HuggingFace] Hook active -> connected to {self.repo_id} (using secret '{self.secret_name}').")
-            except ImportError:
-                print("[HuggingFace] huggingface_hub not installed. Run: pip install huggingface_hub")
+                print(f"[HuggingFace] Hook active -> connected to https://huggingface.co/{self.repo_id} (subfolder: {self.subfolder})")
             except Exception as e:
-                print(f"[HuggingFace] Init warning: {e}")
+                print(f"[HuggingFace] Init notice: {e}")
         else:
-            print(f"[HuggingFace] ⚠️ Secret '{self.secret_name}' not found! In Kaggle, click Add-ons -> Secrets -> enable '{self.secret_name}'.")
+            print(f"[HuggingFace] ⚠️ Token not found for '{self.secret_name}'. Running local checkpoint sync.")
 
-    def _upload_file(self, filepath, path_in_repo):
-        if self.api is None or not os.path.exists(filepath):
-            return
-        mtime = os.path.getmtime(filepath)
-        cache_key = f"{filepath}_{mtime}"
-        if cache_key in self.uploaded_files:
-            return
-        try:
-            print(f"[HuggingFace] Uploading {os.path.basename(filepath)} -> {self.repo_id}/{path_in_repo} ...")
-            self.api.upload_file(
-                path_or_fileobj=filepath,
-                path_in_repo=path_in_repo,
-                repo_id=self.repo_id,
-                repo_type="model"
-            )
-            self.uploaded_files.add(cache_key)
-            print(f"[HuggingFace] Uploaded successfully: https://huggingface.co/{self.repo_id}/blob/main/{path_in_repo}")
-        except Exception as e:
-            print(f"[HuggingFace] Upload failed for {filepath}: {e}")
-
-    def _scan_and_upload_bests(self, runner):
-        if self.api is None:
-            return
-        work_dir = getattr(runner, 'work_dir', None)
-        if not work_dir or not os.path.exists(work_dir):
-            return
-        exp_name = os.path.basename(work_dir)
-        for f in os.listdir(work_dir):
-            if f.startswith('best_') and f.endswith('.pth'):
-                self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
-
-    def before_train_epoch(self, runner):
-        # Catch any best checkpoint saved at the end of previous epoch
-        self._scan_and_upload_bests(runner)
-
-    def after_val_epoch(self, runner, metrics=None):
-        self._scan_and_upload_bests(runner)
-
-    def after_run(self, runner):
-        if self.api is None:
-            return
-        work_dir = getattr(runner, 'work_dir', None)
-        if not work_dir or not os.path.exists(work_dir):
-            return
-        exp_name = os.path.basename(work_dir)
-        for f in os.listdir(work_dir):
-            if f.endswith('.pth') or f.endswith('.log') or f.endswith('.py'):
-                self._upload_file(os.path.join(work_dir, f), f"{exp_name}/{f}")
-
-
-
-@HOOKS.register_module()
-class WandbUploadHook(Hook):
-    """Automatically logs loss and validation metrics to Weights & Biases."""
-    priority = 'LOWEST'
-
-    def __init__(self, project="DinoDental", group="zenodo_caries", name=None):
-        self.project = project
-        self.group = group
-        self.name = name
-        self.wandb_run = None
-        self._init_wandb()
-
-    def _init_wandb(self):
-        try:
-            from mmengine.dist import is_main_process
-            if not is_main_process():
-                return
-        except Exception:
-            pass
-        key = os.environ.get("WANDB_API_KEY")
-        if not key:
+        # 2. Weights & Biases Resolution
+        wb_key = os.environ.get("WANDB_API_KEY")
+        if not wb_key:
             try:
                 from kaggle_secrets import UserSecretsClient
-                key = UserSecretsClient().get_secret("WANDB_API_KEY")
+                wb_key = UserSecretsClient().get_secret("WANDB_API_KEY") or UserSecretsClient().get_secret("wandb_api")
             except Exception:
                 pass
-        if not key:
+        if not wb_key:
             for sec_path in ["/kaggle/working/secrets.env", "/kaggle/working/.env"]:
                 if os.path.exists(sec_path):
                     try:
                         with open(sec_path, "r", encoding="utf-8") as sf:
                             for line in sf:
                                 if "WANDB_API_KEY=" in line:
-                                    key = line.strip().split("=", 1)[1].strip("'\" ")
-                                    if key:
+                                    wb_key = line.strip().split("=", 1)[1].strip("'\" ")
+                                    if wb_key:
                                         break
                     except Exception:
                         pass
-                if key:
+                if wb_key:
                     break
-        if key:
+
+        if wb_key:
             try:
                 import wandb
-                import time
-                wandb.login(key=key, relogin=False)
-                run_name = self.name or f"dinov3b_caries_{time.strftime('%Y%m%d_%H%M%S')}"
+                wandb.login(key=wb_key, relogin=False)
+                run_name = f"dinov3b_caries_{time.strftime('%Y%m%d_%H%M%S')}"
                 self.wandb_run = wandb.init(
-                    project=self.project,
-                    group=self.group,
+                    project=self.wandb_project,
+                    group=self.wandb_group,
                     name=run_name,
                     reinit=True,
                 )
-                print(f"[W&B] Hook active -> connected to {self.project}/{self.group} ({run_name}).")
+                print(f"[W&B] Connected to project: {self.wandb_project} | group: {self.wandb_group} ({run_name})")
             except Exception as e:
                 print(f"[W&B] Init notice: {e}")
         else:
             print("[W&B] ⚠️ WANDB_API_KEY not found; metrics logged locally.")
 
     def after_train_iter(self, runner, batch_idx, data_batch=None, outputs=None):
-        if self.wandb_run is None or batch_idx % 20 != 0:
+        if not self._is_rank0() or self.wandb_run is None or batch_idx % 20 != 0:
             return
         try:
             import wandb
@@ -461,26 +460,255 @@ class WandbUploadHook(Hook):
         except Exception:
             pass
 
-    def after_val_epoch(self, runner, metrics=None):
-        if self.wandb_run is None:
-            return
+    def _get_scalar(self, runner, key, default=0.0):
         try:
-            import wandb
-            val_metrics = metrics
-            if not val_metrics and hasattr(runner, 'message_hub'):
-                val_metrics = {k: v for k, v in runner.message_hub.log_scalars.items()}
-            if val_metrics:
-                log_data = {}
-                for k, v in val_metrics.items():
-                    clean_k = k.replace("coco/", "val/")
-                    if isinstance(v, (int, float)):
-                        log_data[clean_k] = v
-                if log_data:
-                    wandb.log(log_data)
+            if hasattr(runner, 'message_hub'):
+                try:
+                    s = runner.message_hub.get_scalar(f"train/{key}")
+                    return float(s.current())
+                except Exception:
+                    pass
+                try:
+                    s = runner.message_hub.get_scalar(key)
+                    return float(s.current())
+                except Exception:
+                    pass
+                log_sc = getattr(runner.message_hub, 'log_scalars', {})
+                for candidate in [f"train/{key}", key]:
+                    if candidate in log_sc:
+                        v = log_sc[candidate]
+                        return float(v.current() if hasattr(v, 'current') else v)
         except Exception:
             pass
+        return default
+
+    def _resolve_latest_checkpoint(self, work_dir: Path, epoch: int) -> Path | None:
+        """Finds the checkpoint file saved for the current epoch."""
+        candidates = [
+            work_dir / f"epoch_{epoch}.pth",
+            work_dir / f"best_coco_bbox_mAP_epoch_{epoch}.pth",
+        ]
+        for c in candidates:
+            if c.exists():
+                return c
+        # Glob for any .pth in work_dir sorted by modification time
+        all_pths = sorted(work_dir.glob("*.pth"), key=os.path.getmtime, reverse=True)
+        if all_pths:
+            return all_pths[0]
+        return None
+
+    def after_val_epoch(self, runner, metrics=None):
+        if not self._is_rank0():
+            return
+
+        global _LAST_COCO_PRECISION, _LAST_COCO_RECALL
+
+        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
+        work_dir = Path(runner.work_dir)
+
+        # 1. Metric Extraction (Precision, Recall, mAP50, mAP95, Losses)
+        val_m = metrics or {}
+        if not val_m and hasattr(runner, 'message_hub'):
+            val_m = {k: v for k, v in getattr(runner.message_hub, 'log_scalars', {}).items()}
+
+        map95 = float(val_m.get('coco/bbox_mAP', val_m.get('bbox_mAP', 0.0)))
+        map50 = float(val_m.get('coco/bbox_mAP_50', val_m.get('bbox_mAP_50', 0.0)))
+        recall = float(val_m.get('coco/bbox_mAR_100', val_m.get('bbox_mAR', _LAST_COCO_RECALL)))
+
+        precision = _LAST_COCO_PRECISION
+        if precision == 0.0:
+            precision = map50  # Proxy if eval array had 0 detections
+
+        # Extract training losses
+        loss = self._get_scalar(runner, 'loss')
+        loss_cls = self._get_scalar(runner, 'loss_cls')
+        loss_bbox = self._get_scalar(runner, 'loss_bbox')
+
+        # Composite Fitness: 0.1 * mAP50 + 0.9 * mAP50-95 (YOLO standard composite)
+        fitness = 0.1 * map50 + 0.9 * map95
+
+        # 2. Clean Streamlined Console Display (NO raw 12-line COCO clutter!)
+        print("\n" + "=" * 88)
+        print(f"🦷 DINODENTAL DINOv3-BASE CARIES BENCHMARK — EPOCH [{epoch}/{max_epochs}]")
+        print("=" * 88)
+        print(f"| Precision : {precision:.4f} ({precision*100:5.1f}%) | Recall    : {recall:.4f} ({recall*100:5.1f}%)")
+        print(f"| mAP@50    : {map50:.4f} ({map50*100:5.1f}%) | mAP@50-95 : {map95:.4f} ({map95*100:5.1f}%)")
+        print(f"| Fitness   : {fitness:.4f} ({fitness*100:5.1f}%) | Total Loss: {loss:.4f} (Cls: {loss_cls:.4f}, BBox: {loss_bbox:.4f})")
+        print("=" * 88 + "\n")
+
+        # 3. Record History
+        rec = {
+            'epoch': epoch,
+            'precision': precision,
+            'recall': recall,
+            'map50': map50,
+            'map95': map95,
+            'fitness': fitness,
+            'loss': loss,
+            'loss_cls': loss_cls,
+            'loss_bbox': loss_bbox,
+        }
+        self.history.append(rec)
+
+        # 4. Checkpoint Management: ONLY best.pt and latest.pt
+        src_ckpt = self._resolve_latest_checkpoint(work_dir, epoch)
+        if src_ckpt and src_ckpt.exists():
+            # A. Always update latest.pt
+            latest_pt = work_dir / "latest.pt"
+            try:
+                shutil.copy2(src_ckpt, latest_pt)
+                if self.api:
+                    self.api.upload_file(
+                        path_or_fileobj=str(latest_pt),
+                        path_in_repo=f"{self.subfolder}/latest.pt",
+                        repo_id=self.repo_id,
+                        repo_type="model",
+                        commit_message=f"[DINOv3-Base Caries] Epoch {epoch} Sync - latest.pt",
+                    )
+                    print(f"[HF Sync] ✅ Uploaded latest.pt -> https://huggingface.co/{self.repo_id}/blob/main/{self.subfolder}/latest.pt")
+            except Exception as e:
+                print(f"[HF Sync Notice] latest.pt upload: {e}")
+
+            # B. Update best.pt if score improved
+            is_best = fitness > self.best_fitness
+            if is_best:
+                prev_best = self.best_fitness
+                self.best_fitness = fitness
+                self.best_epoch = epoch
+                self.best_map50 = map50
+                self.best_map95 = map95
+
+                best_pt = work_dir / "best.pt"
+                try:
+                    shutil.copy2(src_ckpt, best_pt)
+                    if self.api:
+                        commit_msg = (
+                            f"[DINOv3-Base Caries Champion] Epoch {epoch}: Fitness={fitness:.4f}, "
+                            f"mAP50={map50:.4f}, mAP95={map95:.4f} (Beat previous {prev_best:.4f})"
+                        )
+                        self.api.upload_file(
+                            path_or_fileobj=str(best_pt),
+                            path_in_repo=f"{self.subfolder}/best.pt",
+                            repo_id=self.repo_id,
+                            repo_type="model",
+                            commit_message=commit_msg,
+                        )
+                        print(f"[HF Champion] 🏆 Uploaded NEW champion best.pt -> https://huggingface.co/{self.repo_id}/blob/main/{self.subfolder}/best.pt")
+                except Exception as e:
+                    print(f"[HF Sync Notice] best.pt upload: {e}")
+        else:
+            is_best = fitness > self.best_fitness
+            if is_best:
+                self.best_fitness = fitness
+                self.best_epoch = epoch
+                self.best_map50 = map50
+                self.best_map95 = map95
+
+        # 5. Generate & Upload dynamic Hugging Face README.md
+        self._upload_readme(work_dir, epoch, rec)
+
+        # 6. Weights & Biases Telemetry Logging
+        if self.wandb_run:
+            try:
+                import wandb
+                wandb.log({
+                    "epoch": epoch,
+                    "val/precision": precision,
+                    "val/recall": recall,
+                    "val/mAP50": map50,
+                    "val/mAP95": map95,
+                    "val/fitness": fitness,
+                    "val/is_best": 1 if is_best else 0,
+                    "train/loss": loss,
+                    "train/loss_cls": loss_cls,
+                    "train/loss_bbox": loss_bbox,
+                })
+            except Exception as e:
+                print(f"[W&B Log Notice] {e}")
+
+    def _upload_readme(self, work_dir: Path, epoch: int, current_rec: dict):
+        """Generates a comprehensive Markdown summary and uploads it to Hugging Face as README.md."""
+        best_rec = max(self.history, key=lambda x: x['fitness']) if self.history else current_rec
+
+        lines = [
+            "# DinoDental: DINOv3-Base Caries Detection Benchmark",
+            "",
+            "Official Meta DINOv3 ViT-Base (`dinov3_vitb16`) Faster R-CNN + FPN detection model fine-tuned for caries localization on the Zenodo Intraoral Dataset.",
+            "",
+            "- **Architecture**: Meta DINOv3 ViT-Base/16 + Low-Rank Adaptation (LoRA `rank=8`, `alpha=16`) + 5-Level FPN",
+            "- **Detection Task**: Unified Single Binary Class: `Caries` (`caries`)",
+            f"- **Champion Epoch**: **{self.best_epoch}**",
+            f"- **Composite Fitness**: **{self.best_fitness:.4f}** (0.1 × mAP@50 + 0.9 × mAP@50-95)",
+            "",
+            "## 🏆 Champion Validation Benchmark Summary",
+            "",
+            "| Metric | Score | Percentage | Description |",
+            "| :--- | :---: | :---: | :--- |",
+            f"| **Precision** | `{best_rec['precision']:.4f}` | **{best_rec['precision']*100:.1f}%** | Positive predictive value (low false alarms) |",
+            f"| **Recall** | `{best_rec['recall']:.4f}` | **{best_rec['recall']*100:.1f}%** | True positive retrieval sensitivity |",
+            f"| **mAP@50** | `{best_rec['map50']:.4f}` | **{best_rec['map50']*100:.1f}%** | Primary clinical cavity threshold |",
+            f"| **mAP@50-95** | `{best_rec['map95']:.4f}` | **{best_rec['map95']*100:.1f}%** | Strict COCO primary benchmark |",
+            f"| **Composite Fitness** | `{best_rec['fitness']:.4f}` | **{best_rec['fitness']*100:.1f}%** | Composite model evaluation score |",
+            "",
+            "## 📉 Current Epoch Losses (Epoch {})".format(epoch),
+            "",
+            "| Component | Value |",
+            "| :--- | :---: |",
+            f"| **Total Loss** | `{current_rec['loss']:.4f}` |",
+            f"| **Classification Loss (Cls)** | `{current_rec['loss_cls']:.4f}` |",
+            f"| **Bounding Box Regression (BBox)** | `{current_rec['loss_bbox']:.4f}` |",
+            "",
+            "## 📊 Training History",
+            "",
+            "| Epoch | Precision | Recall | mAP@50 | mAP@50-95 | Fitness | Total Loss | Loss Cls | Loss BBox |",
+            "| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ]
+
+        for r in self.history:
+            lines.append(
+                f"| {r['epoch']} | {r['precision']:.4f} | {r['recall']:.4f} | {r['map50']:.4f} | "
+                f"{r['map95']:.4f} | {r['fitness']:.4f} | {r['loss']:.4f} | {r['loss_cls']:.4f} | {r['loss_bbox']:.4f} |"
+            )
+
+        lines.extend([
+            "",
+            "## 📦 Checkpoints",
+            "",
+            f"- **Champion Model**: `{self.subfolder}/best.pt` (Updated whenever fitness exceeds previous best)",
+            f"- **Latest Epoch**: `{self.subfolder}/latest.pt` (Synchronized at the end of every epoch)",
+            "",
+            "### How to Load the Champion Checkpoint",
+            "",
+            "```python",
+            "from huggingface_hub import hf_hub_download",
+            "import torch",
+            "",
+            f'checkpoint_path = hf_hub_download(repo_id="{self.repo_id}", filename="{self.subfolder}/best.pt")',
+            "checkpoint = torch.load(checkpoint_path, map_location='cpu')",
+            "print('Loaded DinoDental Caries model successfully!')",
+            "```",
+            "",
+        ])
+
+        readme_content = "\n".join(lines)
+        local_readme = work_dir / "README.md"
+        try:
+            local_readme.write_text(readme_content, encoding="utf-8")
+            if self.api:
+                self.api.upload_file(
+                    path_or_fileobj=str(local_readme),
+                    path_in_repo=f"{self.subfolder}/README.md",
+                    repo_id=self.repo_id,
+                    repo_type="model",
+                    commit_message=f"[DINOv3-Base Caries] Update README telemetry - Epoch {epoch}",
+                )
+        except Exception as e:
+            print(f"[HF Telemetry Notice] README upload: {e}")
 
     def after_run(self, runner):
+        if not self._is_rank0():
+            return
         if self.wandb_run is not None:
             try:
                 import wandb
@@ -489,10 +717,15 @@ class WandbUploadHook(Hook):
                 pass
 
 
+# Backward compatibility aliases for existing configs
+HuggingFaceUploadHook = CariesTelemetryAndHubHook
+WandbUploadHook = CariesTelemetryAndHubHook
+
 
 def _sanitize_cfg_annotations(cfg):
-    """Auto-detect and fix Zenodo caries dataset where 'ignore' is stored as string '0',
-    which Python evaluates as True, causing MMDetection to skip all annotations.
+    """Auto-detect and fix Zenodo caries dataset:
+    1. Consolidate classes: merges 'd' (deciduous, id=1) and 'D' (permanent, id=2) into 1 binary class 'caries' (id=1).
+    2. Fixes 'ignore': '0' string bug where Python evaluates string '0' as True.
     """
     import json
     from pathlib import Path
@@ -520,31 +753,45 @@ def _sanitize_cfg_annotations(cfg):
             continue
 
         dest_json = cache_dir / f"{name}_clean.json"
-        needs_fix = False
         try:
             with open(full_ann_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+
             fixed_count = 0
+            merged_count = 0
             for ann in data.get('annotations', []):
                 if 'ignore' in ann and (isinstance(ann['ignore'], str) or ann['ignore'] == '0'):
                     ann['ignore'] = int(ann['ignore'])
                     fixed_count += 1
                 if 'iscrowd' in ann and isinstance(ann['iscrowd'], str):
                     ann['iscrowd'] = int(ann['iscrowd'])
-            if fixed_count > 0:
-                needs_fix = True
-                with open(dest_json, 'w', encoding='utf-8') as f:
-                    json.dump(data, f)
-                print(f"[Dataset Sanitizer] ✅ Fixed {fixed_count} annotations in {name} split -> {dest_json}")
+
+                # Merge 'd' (1) and 'D' (2) into single class 'caries' (1)
+                if 'category_id' in ann and ann['category_id'] in [1, 2]:
+                    if ann['category_id'] == 2:
+                        merged_count += 1
+                    ann['category_id'] = 1
+
+            # Unify categories definition to single class 'caries'
+            data['categories'] = [{'id': 1, 'name': 'caries', 'supercategory': 'caries'}]
+
+            with open(dest_json, 'w', encoding='utf-8') as f:
+                json.dump(data, f)
+            print(f"[Dataset Sanitizer] ✅ Unified to 1 class 'caries' ({merged_count} 'D' merged to 'd') & fixed {fixed_count} annotations in {name} split -> {dest_json}")
         except Exception as e:
             print(f"[Dataset Sanitizer] Notice: {e}")
 
-        if needs_fix and dest_json.exists():
+        if dest_json.exists():
             img_prefix = ds_cfg.get('data_prefix', {}).get('img', '')
             abs_img_dir = Path(data_root) / img_prefix if not Path(img_prefix).is_absolute() else Path(img_prefix)
             ds_cfg.data_root = ''
             ds_cfg.ann_file = dest_json.as_posix()
             ds_cfg.data_prefix = dict(img=abs_img_dir.as_posix() + '/')
+
+            # Ensure metainfo matches 1 class
+            if hasattr(ds_cfg, 'metainfo'):
+                ds_cfg.metainfo.classes = ('caries',)
+                ds_cfg.metainfo.palette = [(220, 20, 60)]
 
             for ek in [f"{name}_evaluator", "val_evaluator" if name == "val" else None]:
                 if not ek:
@@ -560,6 +807,14 @@ def _sanitize_cfg_annotations(cfg):
                     except Exception:
                         pass
 
+    # Ensure model ROI head is set to num_classes=1
+    try:
+        if hasattr(cfg, 'model') and hasattr(cfg.model, 'roi_head') and hasattr(cfg.model.roi_head, 'bbox_head'):
+            cfg.model.roi_head.bbox_head.num_classes = 1
+    except Exception:
+        pass
+
+
 def main():
     args = parse_args()
 
@@ -572,7 +827,7 @@ def main():
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
 
-    # Auto-sanitize dataset annotations (fixes 'ignore': '0' string bug)
+    # Auto-sanitize dataset annotations (fixes 'ignore': '0' string bug & unifies to 1 class 'caries')
     _sanitize_cfg_annotations(cfg)
 
     # Work dir
@@ -609,12 +864,12 @@ def main():
         cfg.resume = True
         cfg.load_from = args.resume
 
-    # Add live visual progress bar & Hugging Face upload hook
+    # Register Clean Telemetry, W&B, and Hugging Face Hooks
     if 'custom_hooks' not in cfg:
         cfg.custom_hooks = []
+    cfg.custom_hooks = [h for h in cfg.custom_hooks if h.get('type') not in ('VisualProgressBarHook', 'WandbUploadHook', 'HuggingFaceUploadHook', 'CariesTelemetryAndHubHook')]
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
-    cfg.custom_hooks.append(dict(type='WandbUploadHook'))
-    cfg.custom_hooks.append(dict(type='HuggingFaceUploadHook'))
+    cfg.custom_hooks.append(dict(type='CariesTelemetryAndHubHook'))
 
     # Update logging interval to every 10 iterations for more frequent feedback
     if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:
@@ -625,7 +880,6 @@ def main():
 
     # Start training
     runner.train()
-
 
 
 if __name__ == '__main__':

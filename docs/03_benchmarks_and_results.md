@@ -143,4 +143,23 @@ When evaluated on the primary clinical screening objective — detecting active 
 | **0.40** | 638 | 206 | 52 | 75.6% | 92.5% | 0.832 |
 | **0.50** | 634 | 186 | 56 | 77.3% | 91.9% | 0.840 |
 
+### 4. Distributed 2-GPU Training & Telemetry Architecture
+
+1. **Dual-GPU Distributed Data Parallel (`torchrun`)**:
+   - Automated distributed training across dual Tesla T4 GPUs (`--nproc_per_node=2`) with NCCL backend and distributed sharded sampling.
+   - Batch size per GPU: 2 (effective batch size: 4, or 8 with gradient accumulation).
+2. **Unified Single-Class Target (`caries`)**:
+   - Merges Zenodo classes `d` (deciduous) and `D` (permanent) into a single unified binary category (`num_classes=1`).
+3. **Clean Streamlined Telemetry (Zero Verbose Clutter)**:
+   - Suppresses the raw 12-line pycocotools dump (`Average Precision (AP) @[ IoU=0.50:0.95 | area=all ...`).
+   - Displays and tracks strictly: **Precision**, **Recall**, **mAP@50**, **mAP@50-95 (mAP95)**, and **Losses**.
+4. **Dynamic Hugging Face & W&B README Sync**:
+   - Generates and uploads live `README.md` benchmark reports to Hugging Face Hub during training across epochs (mirroring the yolosam training workflow).
+   - Streams metric curves and validation tables to Weights & Biases.
+5. **Streamlined Checkpoint Management**:
+   - `best.pt`: Updated and synced whenever validation fitness ($0.1 \times \text{mAP}_{50} + 0.9 \times \text{mAP}_{50\text{-}95}$) improves over previous best.
+   - `latest.pt`: Synchronized at the conclusion of each epoch.
+   - Intermediate epoch-by-epoch `.pth` checkpoints are suppressed from remote upload to maintain clean hub repositories.
+
+
 

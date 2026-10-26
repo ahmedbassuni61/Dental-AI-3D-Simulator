@@ -3,11 +3,11 @@
 Evaluation, Telemetry, and Hugging Face Hub Synchronization for DINOv3-Base Caries Benchmark.
 
 Supports:
-- Local checkpoint resolution and automated download from Hugging Face Hub
-- Per-class metric extraction for 'd' (deciduous) and 'D' (permanent) caries
-- Markdown report generation (benchmark_results.md and test_benchmark_results.md)
+- Local checkpoint resolution (prioritizing best.pt and latest.pt) and automated download from Hugging Face Hub
+- Unified single-class 'caries' evaluation
+- Streamlined benchmark reports (Precision, Recall, mAP50, mAP50-95, mAP75)
 - Weights & Biases metric & table logging
-- Hugging Face Hub champion synchronization
+- Hugging Face Hub champion best.pt synchronization
 
 Usage:
     python tools/evaluate_zenodo_caries.py \
@@ -44,7 +44,7 @@ def parse_args():
         "--checkpoint",
         type=str,
         default=None,
-        help="Path to checkpoint. If omitted, automatically resolves best checkpoint locally or from Hugging Face.",
+        help="Path to checkpoint. If omitted, automatically resolves best.pt locally or from Hugging Face.",
     )
     parser.add_argument("--sync-hf", action="store_true", default=True, help="Upload champion to Hugging Face Hub")
     parser.add_argument("--log-wandb", action="store_true", default=True, help="Log metrics to Weights & Biases")
@@ -66,19 +66,28 @@ def get_hf_token() -> str | None:
 
 
 def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoDental", hf_token: str | None = None) -> Path:
-    # 1. Search local work_dir
+    # 1. Search local work_dir (priority: best.pt, then latest.pt, then best_*.pth)
+    for target_name in ["best.pt", "latest.pt"]:
+        candidate = work_dir / target_name
+        if candidate.exists():
+            return candidate
+
     bests = sorted(work_dir.glob("best_coco_bbox_mAP_*.pth"), key=os.path.getmtime, reverse=True)
     if bests:
         return bests[0]
     epochs = sorted(work_dir.glob("epoch_*.pth"), key=os.path.getmtime, reverse=True)
     if epochs:
         return epochs[0]
-    pts = sorted(work_dir.glob("best*.pt*"), key=os.path.getmtime, reverse=True)
+    pts = sorted(work_dir.glob("*.pt*"), key=os.path.getmtime, reverse=True)
     if pts:
         return pts[0]
 
     # Check parent work_dirs
     for alt_dir in [Path("/kaggle/working/work_dirs"), Path("work_dirs")]:
+        for target_name in ["best.pt", "latest.pt"]:
+            alt_cands = sorted(alt_dir.glob(f"**/{target_name}"), key=os.path.getmtime, reverse=True)
+            if alt_cands:
+                return alt_cands[0]
         alt_bests = sorted(alt_dir.glob("**/best_coco_bbox_mAP_*.pth"), key=os.path.getmtime, reverse=True)
         if alt_bests:
             return alt_bests[0]
@@ -91,28 +100,23 @@ def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoD
         api = HfApi(token=token)
         files = api.list_repo_files(repo_id=hf_repo)
 
-        # Priority search for caries weights, prioritizing epoch_12 or highest epoch
-        caries_candidates = [
-            f for f in files
-            if ("caries" in f.lower() or "dinov3" in f.lower())
-            and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
+        # Priority search for best.pt in caries folders
+        priority_targets = [
+            "dinov3b_caries/best.pt",
+            "dinov3b_caries_zenodo/best.pt",
+            "best.pt",
+            "dinov3b_caries/best.pth",
+            "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth",
         ]
-
-        def get_epoch_num(fn: str) -> int:
-            m = re.search(r"epoch_(\d+)", fn)
-            return int(m.group(1)) if m else -1
-
-        # Prefer explicitly dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth if present
-        if "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
-            target_file = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
-        elif caries_candidates:
-            target_file = max(caries_candidates, key=get_epoch_num)
-        else:
-            target_file = None
+        target_file = next((pt for pt in priority_targets if pt in files), None)
 
         if not target_file:
-            all_bests = [f for f in files if "best" in f.lower() and (f.endswith(".pth") or f.endswith(".pt"))]
-            target_file = all_bests[-1] if all_bests else None
+            caries_candidates = [
+                f for f in files
+                if ("caries" in f.lower() or "dinov3" in f.lower())
+                and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
+            ]
+            target_file = caries_candidates[0] if caries_candidates else None
 
         if target_file:
             print(f"[*] Downloading champion weights from Hugging Face: {hf_repo}/{target_file}...")
@@ -132,7 +136,6 @@ def extract_coco_metrics_from_log(log_path: Path) -> dict:
     with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
         content = f.read()
 
-    # Look for COCO evaluation summary block
     patterns = {
         "bbox_mAP": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
         "bbox_mAP_50": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
@@ -143,20 +146,22 @@ def extract_coco_metrics_from_log(log_path: Path) -> dict:
         "bbox_mAR_100": r"Average Recall\s+\(AR\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
     }
 
-    for key, pat in patterns.items():
-        matches = re.findall(pat, content)
+    for k, p in patterns.items():
+        matches = re.findall(p, content)
         if matches:
-            metrics[key] = float(matches[-1])
+            metrics[k] = float(matches[-1])
 
-    # Per-class AP from classwise table if present:
-    # | d | 0.350 |
-    # | D | 0.420 |
-    match_d = re.findall(r"\|\s*d\s*\|\s*([\d\.]+)\s*\|", content)
-    if match_d:
-        metrics["d_mAP"] = float(match_d[-1])
-    match_D = re.findall(r"\|\s*D\s*\|\s*([\d\.]+)\s*\|", content)
-    if match_D:
-        metrics["D_mAP"] = float(match_D[-1])
+    # Also search for streamlined validation banner
+    banner_p = r"Precision\s*:\s*([\d\.]+).*?Recall\s*:\s*([\d\.]+).*?mAP@50\s*:\s*([\d\.]+).*?mAP@50-95\s*:\s*([\d\.]+)"
+    b_matches = re.findall(banner_p, content, re.DOTALL)
+    if b_matches:
+        p_val, r_val, m50_val, m95_val = b_matches[-1]
+        metrics["precision"] = float(p_val)
+        metrics["recall"] = float(r_val)
+        if "bbox_mAP_50" not in metrics:
+            metrics["bbox_mAP_50"] = float(m50_val)
+        if "bbox_mAP" not in metrics:
+            metrics["bbox_mAP"] = float(m95_val)
 
     return metrics
 
@@ -164,37 +169,25 @@ def extract_coco_metrics_from_log(log_path: Path) -> dict:
 def main():
     args = parse_args()
     work_dir = Path(args.work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
     config_path = Path(args.config)
 
-    if not config_path.exists():
-        for candidate in [
-            Path("/kaggle/working/DinoDental") / args.config,
-            Path("DinoDental") / args.config,
-            Path("/kaggle/working/custom_caries_config.py"),
-        ]:
-            if candidate.exists():
-                config_path = candidate
-                break
-
     print("=" * 80)
-    print("🦷 DINODENTAL: DINOv3-BASE CARIES BENCHMARK EVALUATION")
-    print(f"   • Work Dir: {work_dir}")
-    print(f"   • Config:   {config_path}")
+    print("🦷 DINODENTAL DINOv3-BASE CARIES EVALUATION & TELEMETRY")
+    print(f"  • Config     : {config_path}")
+    print(f"  • Work Dir   : {work_dir}")
+    print(f"  • HF Target  : {args.hf_repo}/{args.hf_subfolder}/best.pt")
     print("=" * 80)
 
-    # 1. Resolve Checkpoint
+    # 1. Resolve Checkpoint (priority: best.pt, latest.pt)
     checkpoint_path = None
     if args.checkpoint:
-        cand = Path(args.checkpoint)
-        if cand.exists():
-            checkpoint_path = cand
+        cp = Path(args.checkpoint)
+        if cp.exists():
+            checkpoint_path = cp
         else:
-            # Try HF download if filename was provided
             try:
                 from huggingface_hub import hf_hub_download
                 token = get_hf_token()
-                print(f"[*] Downloading specified checkpoint from Hugging Face: {args.hf_repo}/{args.checkpoint}...")
                 dl = hf_hub_download(repo_id=args.hf_repo, filename=args.checkpoint, token=token)
                 checkpoint_path = Path(dl)
             except Exception as e:
@@ -245,34 +238,32 @@ def main():
     map_m = metrics.get("bbox_mAP_m", 0.0)
     map_l = metrics.get("bbox_mAP_l", 0.0)
     mar = metrics.get("bbox_mAR_100", 0.0)
-    d_map = metrics.get("d_mAP", map_val)
-    D_map = metrics.get("D_mAP", map_val)
+    precision = metrics.get("precision", map50)
+    recall = metrics.get("recall", mar)
+    fitness = 0.1 * map50 + 0.9 * map_val
 
     report_lines = [
         "# Zenodo Dental Caries Benchmark Results (DINOv3-Base)\n",
         f"- **Model:** `Faster R-CNN + Meta DINOv3 ViT-Base/16 (LoRA rank=8)`",
         f"- **Dataset:** *Annotated intraoral image dataset for dental caries detection* (Zenodo 14827784)",
-        f"- **Classes:** `d` (Primary / Deciduous caries), `D` (Permanent / Secondary caries)",
+        f"- **Detection Task:** Unified Single Binary Class: `Caries` (`caries`)",
         f"- **Checkpoint:** `{checkpoint_path.name}`\n",
         "## Overall Bounding-Box Detection Metrics\n",
         "| Metric | Value | Description |",
         "| :--- | :---: | :--- |",
+        f"| **Precision** | **{precision:.4f}** ({precision*100:.1f}%) | Positive predictive accuracy |",
+        f"| **Recall** | **{recall:.4f}** ({recall*100:.1f}%) | Sensitivity / cavity retrieval rate |",
         f"| **mAP@50** | **{map50:.4f}** ({map50*100:.2f}%) | Primary clinical detection threshold |",
         f"| **mAP@50-95** | **{map_val:.4f}** ({map_val*100:.2f}%) | Strict COCO primary benchmark |",
         f"| **mAP@75** | **{map75:.4f}** ({map75*100:.2f}%) | High-precision boundary alignment |",
+        f"| **Composite Fitness** | **{fitness:.4f}** ({fitness*100:.2f}%) | Composite ranking score |",
         f"| **mAP (Small)** | **{map_s:.4f}** ({map_s*100:.2f}%) | Pit-and-fissure early cavities (< 32²) |",
         f"| **mAP (Medium)** | **{map_m:.4f}** ({map_m*100:.2f}%) | Moderate enamel/dentin decay |",
         f"| **mAP (Large)** | **{map_l:.4f}** ({map_l*100:.2f}%) | Extensive cavitated decay (> 96²) |",
-        f"| **mAR@100** | **{mar:.4f}** ({mar*100:.2f}%) | Average detection recall sensitivity |\n",
-        "## Per-Class Breakdown\n",
-        "| Class Code | Anatomical Category | Target Population | BBox mAP@50-95 |",
-        "| :---: | :--- | :--- | :---: |",
-        f"| **d** | Deciduous / Primary Caries | Pediatric Dentition | **{d_map:.4f}** ({d_map*100:.2f}%) |",
-        f"| **D** | Permanent / Secondary Caries | Adult Permanent Dentition | **{D_map:.4f}** ({D_map*100:.2f}%) |",
     ]
     report_text = "\n".join(report_lines)
 
-    # Save to both standard report filenames
+    # Save reports
     for fname in ["test_benchmark_results.md", "benchmark_results.md"]:
         out_f = work_dir / fname
         out_f.write_text(report_text, encoding="utf-8")
@@ -302,15 +293,16 @@ def main():
                     reinit=True,
                 )
                 wandb.log({
+                    "eval/precision": precision,
+                    "eval/recall": recall,
                     "eval/bbox_mAP": map_val,
                     "eval/bbox_mAP_50": map50,
                     "eval/bbox_mAP_75": map75,
+                    "eval/fitness": fitness,
                     "eval/bbox_mAP_s": map_s,
                     "eval/bbox_mAP_m": map_m,
                     "eval/bbox_mAP_l": map_l,
                     "eval/bbox_mAR": mar,
-                    "eval/d_deciduous_mAP": d_map,
-                    "eval/D_permanent_mAP": D_map,
                 })
                 report_path = work_dir / "test_benchmark_results.md"
                 if report_path.exists():
@@ -320,7 +312,7 @@ def main():
         except Exception as e:
             print(f"[!] W&B logging notice: {e}")
 
-    # 5. Hugging Face Hub Upload
+    # 5. Hugging Face Hub Upload: ONLY best.pt and test_benchmark_results.md
     if args.sync_hf:
         try:
             from huggingface_hub import HfApi
@@ -330,23 +322,13 @@ def main():
                 subfolder = args.hf_subfolder
                 repo_id = args.hf_repo
 
-                print(f"\n[*] Uploading champion weights to Hugging Face: {repo_id}/{subfolder}/best.pth...")
+                print(f"\n[*] Uploading champion weights to Hugging Face: {repo_id}/{subfolder}/best.pt...")
                 api.upload_file(
                     path_or_fileobj=str(checkpoint_path),
-                    path_in_repo=f"{subfolder}/best.pth",
+                    path_in_repo=f"{subfolder}/best.pt",
                     repo_id=repo_id,
-                    commit_message=f"Sync DINOv3-Base Caries champion checkpoint ({checkpoint_path.name})",
+                    commit_message=f"Sync DINOv3-Base Caries champion best.pt ({checkpoint_path.name})",
                 )
-                # Also upload under best.pt alias if requested by user convention
-                try:
-                    api.upload_file(
-                        path_or_fileobj=str(checkpoint_path),
-                        path_in_repo=f"{subfolder}/best.pt",
-                        repo_id=repo_id,
-                        commit_message=f"Sync DINOv3-Base Caries best.pt alias ({checkpoint_path.name})",
-                    )
-                except Exception:
-                    pass
 
                 if config_path.exists():
                     api.upload_file(

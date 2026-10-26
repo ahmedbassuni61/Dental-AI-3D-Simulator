@@ -1,6 +1,6 @@
 # DinoDental: Self-Contained Faster R-CNN with DINOv3-Base LoRA
 # Dataset: Annotated intraoral image dataset for dental caries detection (Zenodo 14827784)
-# Classes: 2 Classes: 'd' (Primary / Deciduous caries) & 'D' (Permanent / Secondary caries)
+# Classes: 1 Single Binary Class: 'caries' (Consolidated primary & permanent caries)
 
 default_scope = 'mmdet'
 
@@ -87,7 +87,7 @@ model = dict(
             in_channels=256,
             fc_out_channels=1024,
             roi_feat_size=7,
-            num_classes=2,  # 'd' (primary caries) & 'D' (permanent caries)
+            num_classes=1,  # 'caries' (unified binary caries)
             bbox_coder=dict(
                 type='DeltaXYWHBBoxCoder',
                 target_means=[0., 0., 0., 0.],
@@ -165,8 +165,8 @@ model = dict(
 # ==============================================================================
 dataset_type = 'CocoDataset'
 metainfo = dict(
-    classes=('d', 'D'),
-    palette=[(220, 20, 60), (0, 102, 204)],
+    classes=('caries',),
+    palette=[(220, 20, 60)],
 )
 
 train_pipeline = [
