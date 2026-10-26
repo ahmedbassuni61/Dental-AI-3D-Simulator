@@ -255,7 +255,7 @@ class VisualProgressBarHook(Hook):
         if not self._is_rank0():
             return
         total = len(runner.train_dataloader) if getattr(runner, 'train_dataloader', None) is not None else None
-        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        epoch = runner.epoch if hasattr(runner, 'epoch') and runner.epoch > 0 else 1
         max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         self.pbar = tqdm(
             total=total,
@@ -286,7 +286,7 @@ class VisualProgressBarHook(Hook):
         if not self._is_rank0():
             return
         total = len(runner.val_dataloader) if getattr(runner, 'val_dataloader', None) is not None else None
-        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        epoch = runner.epoch if hasattr(runner, 'epoch') and runner.epoch > 0 else 1
         max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         self.val_pbar = tqdm(
             total=total,
@@ -503,7 +503,7 @@ class CariesTelemetryAndHubHook(Hook):
 
         global _LAST_COCO_PRECISION, _LAST_COCO_RECALL
 
-        epoch = runner.epoch + 1 if hasattr(runner, 'epoch') else 1
+        epoch = runner.epoch if hasattr(runner, 'epoch') and runner.epoch > 0 else 1
         max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         work_dir = Path(runner.work_dir)
 
@@ -730,8 +730,12 @@ def _sanitize_cfg_annotations(cfg):
     import json
     from pathlib import Path
 
+    import time
+    rank = int(os.environ.get('LOCAL_RANK', os.environ.get('RANK', 0)))
+
     cache_dir = Path("/kaggle/working/caries_coco") if Path("/kaggle").exists() else Path("./work_dirs/caries_coco")
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    if rank == 0:
+        cache_dir.mkdir(parents=True, exist_ok=True)
 
     loaders = [
         ('train', getattr(cfg, 'train_dataloader', None)),
@@ -775,9 +779,17 @@ def _sanitize_cfg_annotations(cfg):
             # Unify categories definition to single class 'caries'
             data['categories'] = [{'id': 1, 'name': 'caries', 'supercategory': 'caries'}]
 
-            with open(dest_json, 'w', encoding='utf-8') as f:
-                json.dump(data, f)
-            print(f"[Dataset Sanitizer] ✅ Unified to 1 class 'caries' ({merged_count} 'D' merged to 'd') & fixed {fixed_count} annotations in {name} split -> {dest_json}")
+            if rank == 0:
+                tmp_json = cache_dir / f"{name}_clean_tmp.json"
+                with open(tmp_json, 'w', encoding='utf-8') as f:
+                    json.dump(data, f)
+                tmp_json.replace(dest_json)
+                print(f"[Dataset Sanitizer] ✅ Unified to 1 class 'caries' ({merged_count} 'D' merged to 'd') & fixed {fixed_count} annotations in {name} split -> {dest_json}")
+            else:
+                for _ in range(60):
+                    if dest_json.exists() and dest_json.stat().st_size > 100:
+                        break
+                    time.sleep(0.5)
         except Exception as e:
             print(f"[Dataset Sanitizer] Notice: {e}")
 
@@ -826,6 +838,14 @@ def main():
     cfg.launcher = args.launcher
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
+
+    # Enable DDP find_unused_parameters for DINOv3 ViT backbone / LoRA
+    if args.launcher != 'none':
+        cfg.find_unused_parameters = True
+        if 'model_wrapper_cfg' not in cfg:
+            cfg.model_wrapper_cfg = dict(type='MMDistributedDataParallel', find_unused_parameters=True)
+        elif isinstance(cfg.model_wrapper_cfg, dict):
+            cfg.model_wrapper_cfg['find_unused_parameters'] = True
 
     # Auto-sanitize dataset annotations (fixes 'ignore': '0' string bug & unifies to 1 class 'caries')
     _sanitize_cfg_annotations(cfg)

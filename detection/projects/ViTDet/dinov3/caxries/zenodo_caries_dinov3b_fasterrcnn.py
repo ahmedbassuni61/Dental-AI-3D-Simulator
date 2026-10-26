@@ -312,6 +312,9 @@ env_cfg = dict(
     dist_cfg=dict(backend='nccl'),
 )
 
+find_unused_parameters = True
+model_wrapper_cfg = dict(type='MMDistributedDataParallel', find_unused_parameters=True)
+
 vis_backends = [dict(type='LocalVisBackend')]
 visualizer = dict(
     type='DetLocalVisualizer',
