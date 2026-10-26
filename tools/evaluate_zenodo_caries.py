@@ -46,7 +46,7 @@ def parse_args():
         default=None,
         help="Path to checkpoint. If omitted, automatically resolves best.pt locally or from Hugging Face.",
     )
-    parser.add_argument("--sync-hf", action="store_true", default=True, help="Upload champion to Hugging Face Hub")
+    parser.add_argument("--sync-hf", action="store_true", default=True, help="Upload benchmark reports to Hugging Face Hub (README.md & test_benchmark_results.md)")
     parser.add_argument("--log-wandb", action="store_true", default=True, help="Log metrics to Weights & Biases")
     parser.add_argument("--hf-repo", type=str, default="ahmedbassuni61/DinoDental", help="Hugging Face repo ID")
     parser.add_argument("--hf-subfolder", type=str, default="dinov3b_caries", help="Hugging Face repo subfolder")
@@ -386,13 +386,8 @@ def main():
                 subfolder = args.hf_subfolder
                 repo_id = args.hf_repo
 
-                print(f"\n[*] Uploading champion weights to Hugging Face: {repo_id}/{subfolder}/best.pt...")
-                api.upload_file(
-                    path_or_fileobj=str(checkpoint_path),
-                    path_in_repo=f"{subfolder}/best.pt",
-                    repo_id=repo_id,
-                    commit_message=f"Sync DINOv3-Base Caries champion best.pt ({checkpoint_path.name})",
-                )
+                # Checkpoint best.pt is already saved and synced by train.py; evaluation only syncs benchmark reports
+                print(f"\n[*] Uploading benchmark reports to Hugging Face Hub ({repo_id}/{subfolder})...")
 
                 if config_path.exists():
                     api.upload_file(
