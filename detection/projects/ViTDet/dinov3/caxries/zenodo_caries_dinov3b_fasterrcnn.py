@@ -12,21 +12,14 @@ custom_imports = dict(
 # ==============================================================================
 # Paths & Runtime Settings
 # ==============================================================================
-import os
-from pathlib import Path
-
 dataset_root = '/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'
-if not os.path.exists(dataset_root) and os.path.exists('/kaggle/input/caries-dataset/Benchmarking Dataset'):
-    dataset_root = '/kaggle/input/caries-dataset/Benchmarking Dataset'
-
 dinov3_repo = '/kaggle/working/dinov3'
 pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
 clean_coco = '/kaggle/working/caries_coco'
 
-# If clean_coco annotations exist, use them; otherwise, point to raw dataset root
-train_ann = clean_coco + '/train.json' if os.path.exists(clean_coco + '/train.json') else dataset_root + '/train/coco/train.json'
-val_ann = clean_coco + '/valid.json' if os.path.exists(clean_coco + '/valid.json') else (clean_coco + '/val.json' if os.path.exists(clean_coco + '/val.json') else dataset_root + '/valid/coco/valid.json')
-test_ann = clean_coco + '/test.json' if os.path.exists(clean_coco + '/test.json') else dataset_root + '/test/coco/test.json'
+train_ann = clean_coco + '/train.json'
+val_ann = clean_coco + '/valid.json'
+test_ann = clean_coco + '/test.json'
 
 # ==============================================================================
 # Model Architecture: Faster R-CNN + DINOv3 ViT-Base 16 LoRA + FPN

@@ -815,6 +815,15 @@ def _sanitize_cfg_annotations(cfg):
         if dest_json.exists():
             img_prefix = ds_cfg.get('data_prefix', {}).get('img', '')
             abs_img_dir = Path(data_root) / img_prefix if not Path(img_prefix).is_absolute() else Path(img_prefix)
+            if not abs_img_dir.exists():
+                for alt_root in [
+                    Path('/kaggle/input/caries-dataset/Benchmarking Dataset'),
+                    Path('/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'),
+                ]:
+                    cand_img = alt_root / ('valid' if name == 'val' else name) / 'images'
+                    if cand_img.exists():
+                        abs_img_dir = cand_img
+                        break
             ds_cfg.data_root = ''
             ds_cfg.ann_file = dest_json.as_posix()
             ds_cfg.data_prefix = dict(img=abs_img_dir.as_posix() + '/')
