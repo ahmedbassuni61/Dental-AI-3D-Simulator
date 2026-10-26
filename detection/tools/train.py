@@ -754,6 +754,18 @@ def _sanitize_cfg_annotations(cfg):
 
         full_ann_path = Path(data_root) / ann_file if not Path(ann_file).is_absolute() else Path(ann_file)
         if not full_ann_path.exists():
+            for raw_root in [
+                Path('/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'),
+                Path('/kaggle/input/caries-dataset/Benchmarking Dataset'),
+            ]:
+                if not raw_root.exists():
+                    continue
+                cand_name = "valid" if name == "val" else name
+                cand = raw_root / cand_name / "coco" / f"{cand_name}.json"
+                if cand.exists():
+                    full_ann_path = cand
+                    break
+        if not full_ann_path.exists():
             continue
 
         dest_json = cache_dir / f"{name}_clean.json"
@@ -784,6 +796,13 @@ def _sanitize_cfg_annotations(cfg):
                 with open(tmp_json, 'w', encoding='utf-8') as f:
                     json.dump(data, f)
                 tmp_json.replace(dest_json)
+                try:
+                    import shutil
+                    shutil.copy2(dest_json, cache_dir / f"{name}.json")
+                    if name == "val":
+                        shutil.copy2(dest_json, cache_dir / "valid.json")
+                except Exception:
+                    pass
                 print(f"[Dataset Sanitizer] ✅ Unified to 1 class 'caries' ({merged_count} 'D' merged to 'd') & fixed {fixed_count} annotations in {name} split -> {dest_json}")
             else:
                 for _ in range(60):

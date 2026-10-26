@@ -178,6 +178,18 @@ def main():
     print(f"  • HF Target  : {args.hf_repo}/{args.hf_subfolder}/best.pt")
     print("=" * 80)
 
+    # 0. Ensure annotations are sanitized & unified
+    try:
+        cur_file = Path(__file__).resolve()
+        repo_root = cur_file.parent.parent
+        for p in [str(repo_root), str(repo_root / "tools"), "/kaggle/working/DinoDental", "/kaggle/working/DinoDental/tools"]:
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        from tools.sanitize_zenodo_annotations import sanitize_annotations
+        sanitize_annotations(merge_classes=True)
+    except Exception as e:
+        print(f"[Sanitizer Notice] {e}")
+
     # 1. Resolve Checkpoint (priority: best.pt, latest.pt)
     checkpoint_path = None
     if args.checkpoint:
