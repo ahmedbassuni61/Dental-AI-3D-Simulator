@@ -255,7 +255,7 @@ class VisualProgressBarHook(Hook):
         if not self._is_rank0():
             return
         total = len(runner.train_dataloader) if getattr(runner, 'train_dataloader', None) is not None else None
-        epoch = runner.epoch if hasattr(runner, 'epoch') and runner.epoch > 0 else 1
+        epoch = (runner.epoch + 1) if hasattr(runner, 'epoch') else 1
         max_epochs = runner.max_epochs if hasattr(runner, 'max_epochs') else 100
         self.pbar = tqdm(
             total=total,
