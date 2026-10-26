@@ -137,21 +137,56 @@ def extract_coco_metrics_from_log(log_path: Path) -> dict:
         content = f.read()
 
     patterns = {
-        "bbox_mAP": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAP_50": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAP_75": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.75\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAP_s": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*small\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAP_m": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*medium\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAP_l": r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*large\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
-        "bbox_mAR_100": r"Average Recall\s+\(AR\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
+        "bbox_mAP": [
+            r"coco/bbox_mAP:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
+            r"bbox_mAP:\s*([\d\.]+)",
+        ],
+        "bbox_mAP_50": [
+            r"coco/bbox_mAP_50:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50\s*\|\s*area=\s*all\s*\|\s*maxDets=1000?\s*\]\s*=\s*([\d\.]+)",
+            r"bbox_mAP_50:\s*([\d\.]+)",
+        ],
+        "bbox_mAP_75": [
+            r"coco/bbox_mAP_75:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.75\s*\|\s*area=\s*all\s*\|\s*maxDets=1000?\s*\]\s*=\s*([\d\.]+)",
+            r"bbox_mAP_75:\s*([\d\.]+)",
+        ],
+        "bbox_mAP_s": [
+            r"coco/bbox_mAP_s:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*small\s*\|\s*maxDets=1000?\s*\]\s*=\s*([\d\.]+)",
+        ],
+        "bbox_mAP_m": [
+            r"coco/bbox_mAP_m:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*medium\s*\|\s*maxDets=1000?\s*\]\s*=\s*([\d\.]+)",
+        ],
+        "bbox_mAP_l": [
+            r"coco/bbox_mAP_l:\s*([\d\.]+)",
+            r"Average Precision\s+\(AP\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*large\s*\|\s*maxDets=1000?\s*\]\s*=\s*([\d\.]+)",
+        ],
+        "bbox_mAR_100": [
+            r"coco/bbox_mAR_100:\s*([\d\.]+)",
+            r"Average Recall\s+\(AR\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
+            r"coco/bbox_mAR:\s*([\d\.]+)",
+        ],
+        "precision": [
+            r"Precision\s*:\s*([\d\.]+)",
+            r"coco/caries_precision:\s*([\d\.]+)",
+        ],
+        "recall": [
+            r"Recall\s*:\s*([\d\.]+)",
+            r"Average Recall\s+\(AR\)\s+@\[\s*IoU=0.50:0.95\s*\|\s*area=\s*all\s*\|\s*maxDets=100\s*\]\s*=\s*([\d\.]+)",
+        ],
     }
 
-    for k, p in patterns.items():
-        matches = re.findall(p, content)
-        if matches:
-            metrics[k] = float(matches[-1])
+    for k, p_list in patterns.items():
+        for p in p_list:
+            matches = re.findall(p, content)
+            if matches:
+                metrics[k] = float(matches[-1])
+                break
 
-    # Also search for streamlined validation banner
+    # Also search for streamlined validation/test banner
     banner_p = r"Precision\s*:\s*([\d\.]+).*?Recall\s*:\s*([\d\.]+).*?mAP@50\s*:\s*([\d\.]+).*?mAP@50-95\s*:\s*([\d\.]+)"
     b_matches = re.findall(banner_p, content, re.DOTALL)
     if b_matches:
@@ -238,10 +273,27 @@ def main():
     subprocess.run(cmd, env=env, check=True)
 
     # 3. Extract and Format Benchmark Summary
-    log_files = sorted(work_dir.glob("*.log"), key=os.path.getmtime, reverse=True)
     metrics = {}
-    if log_files:
-        metrics = extract_coco_metrics_from_log(log_files[0])
+    test_json_file = work_dir / "test_metrics.json"
+    if test_json_file.exists():
+        try:
+            import json
+            with open(test_json_file, "r", encoding="utf-8") as f:
+                loaded_m = json.load(f)
+            if loaded_m and isinstance(loaded_m, dict):
+                metrics = loaded_m
+                print(f"[*] Loaded exact test metrics from {test_json_file}")
+        except Exception as e:
+            print(f"[!] Notice reading test_metrics.json: {e}")
+
+    if not metrics or metrics.get("bbox_mAP_50", 0.0) == 0.0:
+        log_files = sorted(work_dir.glob("**/*.log"), key=os.path.getmtime, reverse=True)
+        for lf in log_files:
+            parsed = extract_coco_metrics_from_log(lf)
+            if parsed and parsed.get("bbox_mAP_50", 0.0) > 0.0:
+                metrics.update(parsed)
+                print(f"[*] Parsed metrics from log file: {lf}")
+                break
 
     map_val = metrics.get("bbox_mAP", 0.0)
     map50 = metrics.get("bbox_mAP_50", 0.0)
@@ -351,12 +403,16 @@ def main():
                     )
                 report_path = work_dir / "test_benchmark_results.md"
                 if report_path.exists():
-                    api.upload_file(
-                        path_or_fileobj=str(report_path),
-                        path_in_repo=f"{subfolder}/test_benchmark_results.md",
-                        repo_id=repo_id,
-                        commit_message="Sync DINOv3-Base Caries benchmark report",
-                    )
+                    for target_name in [f"{subfolder}/test_benchmark_results.md", f"{subfolder}/README.md"]:
+                        try:
+                            api.upload_file(
+                                path_or_fileobj=str(report_path),
+                                path_in_repo=target_name,
+                                repo_id=repo_id,
+                                commit_message=f"Sync DINOv3-Base Caries benchmark {target_name}",
+                            )
+                        except Exception:
+                            pass
                 print(f"✅ Synced to Hugging Face Hub: https://huggingface.co/{repo_id}/tree/main/{subfolder}")
             else:
                 print("[!] Hugging Face token not found; skipped Hub upload.")

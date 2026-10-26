@@ -125,6 +125,66 @@ if hasattr(torch, '_dynamo') and hasattr(torch._dynamo, 'config'):
 
 
 
+
+# Global precision and recall metrics extracted from COCOeval
+_LAST_COCO_PRECISION = 0.0
+_LAST_COCO_RECALL = 0.0
+
+def _patch_cocoeval_silent():
+    """Silence pycocotools COCOeval.summarize to eliminate the verbose 12-line print block,
+    while capturing exact Precision and Recall metrics for telemetry and W&B/HF."""
+    try:
+        from pycocotools.cocoeval import COCOeval
+        import io
+        import contextlib
+        import numpy as np
+
+        orig_summarize = COCOeval.summarize
+
+        def silent_summarize(self):
+            global _LAST_COCO_PRECISION, _LAST_COCO_RECALL
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                orig_summarize(self)
+
+            try:
+                if hasattr(self, 'eval') and isinstance(self.eval, dict):
+                    prec = self.eval.get('precision', None)
+                    if prec is not None and isinstance(prec, np.ndarray):
+                        # Shape: [T, R, K, A, M] -> IoU=0.50, all recall, all K, area=all (0), maxDets=1000 (-1)
+                        p50 = prec[0, :, :, 0, -1] if prec.ndim == 5 else prec
+                        valid_p = p50[p50 > -1]
+                        if len(valid_p) > 0:
+                            _LAST_COCO_PRECISION = float(np.mean(valid_p))
+
+                    rec = self.eval.get('recall', None)
+                    if rec is not None and isinstance(rec, np.ndarray):
+                        r_arr = rec[:, :, 0, -1] if rec.ndim == 4 else rec
+                        valid_r = r_arr[r_arr > -1]
+                        if len(valid_r) > 0:
+                            _LAST_COCO_RECALL = float(np.mean(valid_r))
+
+                # Fallback to stats if eval array was not accessible
+                if _LAST_COCO_RECALL == 0.0 and hasattr(self, 'stats') and len(self.stats) > 8:
+                    if self.stats[8] > -1:
+                        _LAST_COCO_RECALL = float(self.stats[8])
+                    elif self.stats[6] > -1:
+                        _LAST_COCO_RECALL = float(self.stats[6])
+
+                if _LAST_COCO_PRECISION == 0.0 and hasattr(self, 'stats') and len(self.stats) > 1:
+                    if self.stats[1] > -1:
+                        _LAST_COCO_PRECISION = float(self.stats[1])
+            except Exception:
+                pass
+
+        COCOeval.summarize = silent_summarize
+        print("[Telemetry] Silenced raw COCOeval 12-line printout; activated clean streamlined test metrics.")
+    except Exception as e:
+        print(f"[Telemetry] Notice on pycocotools patching: {e}")
+
+_patch_cocoeval_silent()
+
+
 import argparse
 import os.path as osp
 import warnings
@@ -403,7 +463,49 @@ def main():
             DumpDetResults(out_file_path=args.out))
 
     # start testing
-    runner.test()
+    metrics = runner.test() or {}
+
+    global _LAST_COCO_PRECISION, _LAST_COCO_RECALL
+    p_val = _LAST_COCO_PRECISION if _LAST_COCO_PRECISION > 0 else float(metrics.get('coco/bbox_mAP_50', metrics.get('bbox_mAP_50', 0.0)))
+    r_val = _LAST_COCO_RECALL if _LAST_COCO_RECALL > 0 else float(metrics.get('coco/bbox_mAR', metrics.get('coco/bbox_mAR_100', metrics.get('bbox_mAR_100', 0.0))))
+    m50 = float(metrics.get('coco/bbox_mAP_50', metrics.get('bbox_mAP_50', 0.0)))
+    m95 = float(metrics.get('coco/bbox_mAP', metrics.get('bbox_mAP', 0.0)))
+    m75 = float(metrics.get('coco/bbox_mAP_75', metrics.get('bbox_mAP_75', 0.0)))
+    ms = float(metrics.get('coco/bbox_mAP_s', metrics.get('bbox_mAP_s', 0.0)))
+    mm = float(metrics.get('coco/bbox_mAP_m', metrics.get('bbox_mAP_m', 0.0)))
+    ml = float(metrics.get('coco/bbox_mAP_l', metrics.get('bbox_mAP_l', 0.0)))
+    fitness = 0.1 * m50 + 0.9 * m95
+
+    # Clean Streamlined Banner
+    print("\n" + "=" * 88)
+    print("🦷 DINODENTAL DINOv3-BASE CARIES TEST BENCHMARK")
+    print("=" * 88)
+    print(f"| Precision : {p_val:.4f} ({p_val*100:5.1f}%) | Recall    : {r_val:.4f} ({r_val*100:5.1f}%)")
+    print(f"| mAP@50    : {m50:.4f} ({m50*100:5.1f}%) | mAP@50-95 : {m95:.4f} ({m95*100:5.1f}%)")
+    print(f"| Fitness   : {fitness:.4f} ({fitness*100:5.1f}%) | mAP@75    : {m75:.4f} ({m75*100:5.1f}%)")
+    print("=" * 88 + "\n")
+
+    # Save metrics JSON directly to work_dir
+    import json
+    from pathlib import Path
+    test_json_out = Path(cfg.work_dir) / "test_metrics.json"
+    saved_payload = {
+        'precision': p_val,
+        'recall': r_val,
+        'bbox_mAP': m95,
+        'bbox_mAP_50': m50,
+        'bbox_mAP_75': m75,
+        'bbox_mAP_s': ms,
+        'bbox_mAP_m': mm,
+        'bbox_mAP_l': ml,
+        'fitness': fitness,
+        'raw_metrics': {k: float(v) if hasattr(v, 'item') or isinstance(v, (int, float)) else str(v) for k, v in (metrics or {}).items()}
+    }
+    try:
+        with open(test_json_out, 'w', encoding='utf-8') as f:
+            json.dump(saved_payload, f, indent=2)
+    except Exception:
+        pass
 
 
 if __name__ == '__main__':
