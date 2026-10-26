@@ -188,6 +188,111 @@ def parse_args():
     return args
 
 
+def _sanitize_cfg_annotations(cfg):
+    """Auto-detect and fix Zenodo caries dataset:
+    1. Consolidate classes: merges 'd' (deciduous, id=1) and 'D' (permanent, id=2) into 1 binary class 'caries' (id=1).
+    2. Fixes 'ignore': '0' string bug where Python evaluates string '0' as True.
+    """
+    import json
+    from pathlib import Path
+
+    import time
+    rank = int(os.environ.get('LOCAL_RANK', os.environ.get('RANK', 0)))
+
+    cache_dir = Path("/kaggle/working/caries_coco") if Path("/kaggle").exists() else Path("./work_dirs/caries_coco")
+    if rank == 0:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+    loaders = [
+        ('train', getattr(cfg, 'train_dataloader', None)),
+        ('val', getattr(cfg, 'val_dataloader', None)),
+        ('test', getattr(cfg, 'test_dataloader', None)),
+    ]
+
+    for name, loader in loaders:
+        if not loader or 'dataset' not in loader:
+            continue
+        ds_cfg = loader.dataset
+        data_root = ds_cfg.get('data_root', '')
+        ann_file = ds_cfg.get('ann_file', '')
+        if not ann_file:
+            continue
+
+        full_ann_path = Path(data_root) / ann_file if not Path(ann_file).is_absolute() else Path(ann_file)
+        if not full_ann_path.exists():
+            continue
+
+        dest_json = cache_dir / f"{name}_clean.json"
+        try:
+            with open(full_ann_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+
+            fixed_count = 0
+            merged_count = 0
+            for ann in data.get('annotations', []):
+                if 'ignore' in ann and (isinstance(ann['ignore'], str) or ann['ignore'] == '0'):
+                    ann['ignore'] = int(ann['ignore'])
+                    fixed_count += 1
+                if 'iscrowd' in ann and isinstance(ann['iscrowd'], str):
+                    ann['iscrowd'] = int(ann['iscrowd'])
+
+                # Merge 'd' (1) and 'D' (2) into single class 'caries' (1)
+                if 'category_id' in ann and ann['category_id'] in [1, 2]:
+                    if ann['category_id'] == 2:
+                        merged_count += 1
+                    ann['category_id'] = 1
+
+            # Unify categories definition to single class 'caries'
+            data['categories'] = [{'id': 1, 'name': 'caries', 'supercategory': 'caries'}]
+
+            if rank == 0:
+                tmp_json = cache_dir / f"{name}_clean_tmp.json"
+                with open(tmp_json, 'w', encoding='utf-8') as f:
+                    json.dump(data, f)
+                tmp_json.replace(dest_json)
+                print(f"[Dataset Sanitizer] ✅ Unified to 1 class 'caries' ({merged_count} 'D' merged to 'd') & fixed {fixed_count} annotations in {name} split -> {dest_json}")
+            else:
+                for _ in range(60):
+                    if dest_json.exists() and dest_json.stat().st_size > 100:
+                        break
+                    time.sleep(0.5)
+        except Exception as e:
+            print(f"[Dataset Sanitizer] Notice: {e}")
+
+        if dest_json.exists():
+            img_prefix = ds_cfg.get('data_prefix', {}).get('img', '')
+            abs_img_dir = Path(data_root) / img_prefix if not Path(img_prefix).is_absolute() else Path(img_prefix)
+            ds_cfg.data_root = ''
+            ds_cfg.ann_file = dest_json.as_posix()
+            ds_cfg.data_prefix = dict(img=abs_img_dir.as_posix() + '/')
+
+            # Ensure metainfo matches 1 class
+            if hasattr(ds_cfg, 'metainfo'):
+                ds_cfg.metainfo.classes = ('caries',)
+                ds_cfg.metainfo.palette = [(220, 20, 60)]
+
+            for ek in [f"{name}_evaluator", "val_evaluator" if name == "val" else None]:
+                if not ek:
+                    continue
+                evaluator = getattr(cfg, ek, None)
+                if evaluator:
+                    try:
+                        evaluator['ann_file'] = dest_json.as_posix()
+                    except Exception:
+                        pass
+                    try:
+                        evaluator.ann_file = dest_json.as_posix()
+                    except Exception:
+                        pass
+
+    # Ensure model ROI head is set to num_classes=1
+    try:
+        if hasattr(cfg, 'model') and hasattr(cfg.model, 'roi_head') and hasattr(cfg.model.roi_head, 'bbox_head'):
+            cfg.model.roi_head.bbox_head.num_classes = 1
+    except Exception:
+        pass
+
+
 def main():
     args = parse_args()
 
@@ -200,6 +305,9 @@ def main():
     cfg.launcher = args.launcher
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
+
+    # Auto-sanitize dataset annotations (fixes 'ignore': '0' string bug & unifies to 1 class 'caries')
+    _sanitize_cfg_annotations(cfg)
 
     # work_dir is determined in this priority: CLI > segment in file > filename
     if args.work_dir is not None:
