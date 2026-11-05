@@ -120,9 +120,8 @@ cd "$HOME/DinoDental"
 [ -f "$HOME/.secrets.env" ] && source "$HOME/.secrets.env"
 export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 
-# Telemetry
-echo "[*] Assigned GPU Device:"
-nvidia-smi
+# Telemetry via PyTorch (avoids blocked external CLI commands)
+python -c "import torch; print(f'CUDA: {torch.cuda.is_available()}, Device: {torch.cuda.get_device_name(0)}')"
 
 # HPC Environment Paths
 export DINOV3_PATH="$HOME/dinov3"

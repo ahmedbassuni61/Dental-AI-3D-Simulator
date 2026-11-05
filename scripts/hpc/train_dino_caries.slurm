@@ -2,7 +2,7 @@
 #SBATCH --job-name=dino_caries             # Job name
 #SBATCH --gres=gpu:1                       # 1 GPU slice (NVIDIA A100 MIG 20GB)
 #SBATCH --cpus-per-task=5                  # Max allowed CPU cores per task on cluster
-#SBATCH --mem=32G                          # Max allowed memory per task on cluster
+#SBATCH --mem=24G                          # Memory (24G ensures swift scheduling)
 #SBATCH --time=06:00:00                    # Walltime (HH:MM:SS) - up to 36:00:00
 #SBATCH --output=logs/caries_train_%j.out  # Standard output log
 #SBATCH --error=logs/caries_train_%j.err   # Standard error log
@@ -34,9 +34,8 @@ if [ -f "$HOME/.secrets.env" ]; then
 fi
 export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 
-# 2. Hardware Telemetry
-echo "[*] Assigned GPU Device:"
-nvidia-smi
+# 2. Hardware Telemetry via PyTorch (avoids blocked external commands)
+python -c "import torch; print(f'[*] PyTorch: {torch.__version__} | CUDA available: {torch.cuda.is_available()} | Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"None\"}')"
 
 # 3. Path Configurations for HPC
 export DINOV3_PATH="$HOME/dinov3"
