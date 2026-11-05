@@ -10,7 +10,7 @@
 set -e
 mkdir -p logs
 
-# 1. Activate Conda Environment safely (non-interactive shell hook)
+# 1. Activate Conda Environment safely
 if [ -f "/nfs/slurm/conda/etc/profile.d/conda.sh" ]; then
     source "/nfs/slurm/conda/etc/profile.d/conda.sh"
 elif [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
@@ -37,16 +37,19 @@ if [ -f "$HOME/.secrets.env" ]; then
 fi
 export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 
-# 2. Path Configurations
-export DINOV3_PATH="$HOME/dinov3"
-export PRETRAINED_CKPT="$HOME/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
-export DATASET_ROOT="$HOME/data/caries/Benchmarking Dataset"
-export CLEAN_COCO="$HOME/data/caries_coco"
-export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
+# 2. Path Configurations & Symlinks
+mkdir -p "$HOME/DinoDental/data"
+ln -sfn "$HOME/data/caries" "$HOME/DinoDental/data/caries"
+ln -sfn "$HOME/data/caries_coco" "$HOME/DinoDental/data/caries_coco"
+ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
+ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
 
-if [ ! -d "$DATASET_ROOT" ] && [ -d "$HOME/data/caries" ]; then
-    export DATASET_ROOT="$HOME/data/caries"
+if [ ! -d "$HOME/DinoDental/data/caries/Benchmarking Dataset" ]; then
+    ln -sfn "$HOME/DinoDental/data/caries" "$HOME/DinoDental/data/caries/Benchmarking Dataset"
 fi
+
+export DINOV3_PATH="$HOME/dinov3"
+export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
 
 CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
 WORK_DIR="work_dirs/dinov3b_caries_zenodo"

@@ -14,7 +14,7 @@ echo "===================================================================="
 echo "⚡ Starting DINOv3 Caries Training on $(hostname) at $(date)"
 echo "===================================================================="
 
-# 1. Activate Conda Environment safely (non-interactive shell hook)
+# 1. Activate Conda Environment safely
 if [ -f "/nfs/slurm/conda/etc/profile.d/conda.sh" ]; then
     source "/nfs/slurm/conda/etc/profile.d/conda.sh"
 elif [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
@@ -45,18 +45,21 @@ export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 echo "[*] Using Python: $(which python)"
 python -c "import torch; print(f'[*] Python: {torch.sys.version.split()[0]} | PyTorch: {torch.__version__} | CUDA available: {torch.cuda.is_available()} | Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"None\"}')"
 
-# 3. Path Configurations for HPC
+# 3. Path Configurations & Seamless Symlinks
+mkdir -p "$HOME/DinoDental/data"
+ln -sfn "$HOME/data/caries" "$HOME/DinoDental/data/caries"
+ln -sfn "$HOME/data/caries_coco" "$HOME/DinoDental/data/caries_coco"
+ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
+ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
+
+# Ensure Benchmarking Dataset directory exists
+if [ ! -d "$HOME/DinoDental/data/caries/Benchmarking Dataset" ]; then
+    ln -sfn "$HOME/DinoDental/data/caries" "$HOME/DinoDental/data/caries/Benchmarking Dataset"
+fi
+
 export DINOV3_PATH="$HOME/dinov3"
-export PRETRAINED_CKPT="$HOME/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
-export DATASET_ROOT="$HOME/data/caries/Benchmarking Dataset"
-export CLEAN_COCO="$HOME/data/caries_coco"
 export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
-
-# If raw dataset is placed directly in ~/data/caries without 'Benchmarking Dataset' subfolder:
-if [ ! -d "$DATASET_ROOT" ] && [ -d "$HOME/data/caries" ]; then
-    export DATASET_ROOT="$HOME/data/caries"
-fi
 
 # 4. Launch Training
 CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
