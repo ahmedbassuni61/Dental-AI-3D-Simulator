@@ -65,10 +65,11 @@ conda clean -a -y
 $ENV_PIP cache purge
 
 echo "===================================================================="
-echo "🦖 4. Setting up DINOv3 Backbone & Checkpoints"
+echo "🦖 4. Setting up DINOv3 & DINOv2 Foundation Backbones & Weights"
 echo "===================================================================="
 cd "$HOME/DinoDental"
 $ENV_PYTHON tools/setup_dinov3.py --models dinov3_vitb16 --repo-dir "$HOME/dinov3" --weights-dir "$HOME/ckpts"
+$ENV_PYTHON tools/setup_dinov2.py --models dinov2_vitb14 --repo-dir "$HOME/dinov2" --weights-dir "$HOME/ckpts"
 
 echo "===================================================================="
 echo "🔑 5. Authenticating Hugging Face & W&B (if keys available)"

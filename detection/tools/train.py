@@ -333,11 +333,11 @@ class CariesTelemetryAndHubHook(Hook):
         wandb_project: str = "DinoDental",
         wandb_group: str = "zenodo_caries",
     ):
-        self.repo_id = repo_id
-        self.subfolder = subfolder.strip('/')
+        self.repo_id = os.environ.get("HF_REPO_ID", repo_id)
+        self.subfolder = os.environ.get("HF_SUBFOLDER", subfolder).strip('/')
         self.secret_name = secret_name
-        self.wandb_project = wandb_project
-        self.wandb_group = wandb_group
+        self.wandb_project = os.environ.get("WANDB_PROJECT", wandb_project)
+        self.wandb_group = os.environ.get("WANDB_GROUP", wandb_group)
 
         self.api = None
         self.wandb_run = None
@@ -430,7 +430,8 @@ class CariesTelemetryAndHubHook(Hook):
             try:
                 import wandb
                 wandb.login(key=wb_key, relogin=False)
-                run_name = f"dinov3b_caries_{time.strftime('%Y%m%d_%H%M%S')}"
+                run_prefix = os.environ.get("WANDB_RUN_PREFIX", self.subfolder)
+                run_name = f"{run_prefix}_{time.strftime('%Y%m%d_%H%M%S')}"
                 self.wandb_run = wandb.init(
                     project=self.wandb_project,
                     group=self.wandb_group,
@@ -564,7 +565,7 @@ class CariesTelemetryAndHubHook(Hook):
                         path_in_repo=f"{self.subfolder}/latest.pt",
                         repo_id=self.repo_id,
                         repo_type="model",
-                        commit_message=f"[DINOv3-Base Caries] Epoch {epoch} Sync - latest.pt",
+                        commit_message=f"[{self.subfolder}] Epoch {epoch} Sync - latest.pt",
                     )
                     print(f"[HF Sync] ✅ Uploaded latest.pt -> https://huggingface.co/{self.repo_id}/blob/main/{self.subfolder}/latest.pt")
             except Exception as e:
@@ -584,7 +585,7 @@ class CariesTelemetryAndHubHook(Hook):
                     shutil.copy2(src_ckpt, best_pt)
                     if self.api:
                         commit_msg = (
-                            f"[DINOv3-Base Caries Champion] Epoch {epoch}: Fitness={fitness:.4f}, "
+                            f"[{self.subfolder} Champion] Epoch {epoch}: Fitness={fitness:.4f}, "
                             f"mAP50={map50:.4f}, mAP95={map95:.4f} (Beat previous {prev_best:.4f})"
                         )
                         self.api.upload_file(
@@ -631,12 +632,13 @@ class CariesTelemetryAndHubHook(Hook):
         """Generates a comprehensive Markdown summary and uploads it to Hugging Face as README.md."""
         best_rec = max(self.history, key=lambda x: x['fitness']) if self.history else current_rec
 
+        model_tag = "DINOv2-Base (`dinov2_vitb14`)" if "dinov2" in self.subfolder.lower() else "DINOv3-Base (`dinov3_vitb16`)"
         lines = [
-            "# DinoDental: DINOv3-Base Caries Detection Benchmark",
+            f"# DinoDental: {model_tag} Caries Detection Benchmark",
             "",
-            "Official Meta DINOv3 ViT-Base (`dinov3_vitb16`) Faster R-CNN + FPN detection model fine-tuned for caries localization on the Zenodo Intraoral Dataset.",
+            f"Official Meta {model_tag} Faster R-CNN + FPN detection model fine-tuned for caries localization on the Zenodo Intraoral Dataset.",
             "",
-            "- **Architecture**: Meta DINOv3 ViT-Base/16 + Low-Rank Adaptation (LoRA `rank=8`, `alpha=16`) + 5-Level FPN",
+            f"- **Architecture**: Meta {model_tag} + Low-Rank Adaptation (LoRA `rank=8`, `alpha=16`) + 5-Level FPN",
             "- **Detection Task**: Unified Single Binary Class: `Caries` (`caries`)",
             f"- **Champion Epoch**: **{self.best_epoch}**",
             f"- **Composite Fitness**: **{self.best_fitness:.4f}** (0.1 × mAP@50 + 0.9 × mAP@50-95)",
@@ -701,7 +703,7 @@ class CariesTelemetryAndHubHook(Hook):
                     path_in_repo=f"{self.subfolder}/README.md",
                     repo_id=self.repo_id,
                     repo_type="model",
-                    commit_message=f"[DINOv3-Base Caries] Update README telemetry - Epoch {epoch}",
+                    commit_message=f"[{self.subfolder}] Update README telemetry - Epoch {epoch}",
                 )
         except Exception as e:
             print(f"[HF Telemetry Notice] README upload: {e}")
@@ -915,9 +917,14 @@ def main():
     # Register Clean Telemetry, W&B, and Hugging Face Hooks
     if 'custom_hooks' not in cfg:
         cfg.custom_hooks = []
+    hub_hook = next((h for h in cfg.custom_hooks if h.get('type') == 'CariesTelemetryAndHubHook'), None)
     cfg.custom_hooks = [h for h in cfg.custom_hooks if h.get('type') not in ('VisualProgressBarHook', 'WandbUploadHook', 'HuggingFaceUploadHook', 'CariesTelemetryAndHubHook')]
     cfg.custom_hooks.append(dict(type='VisualProgressBarHook'))
-    cfg.custom_hooks.append(dict(type='CariesTelemetryAndHubHook'))
+    if hub_hook is not None:
+        cfg.custom_hooks.append(hub_hook)
+    else:
+        def_subfolder = "dinov2b_caries" if "dinov2" in args.config.lower() or (args.work_dir and "dinov2" in args.work_dir.lower()) else "dinov3b_caries"
+        cfg.custom_hooks.append(dict(type='CariesTelemetryAndHubHook', subfolder=def_subfolder))
 
     # Update logging interval to every 10 iterations for more frequent feedback
     if 'default_hooks' in cfg and 'logger' in cfg.default_hooks:

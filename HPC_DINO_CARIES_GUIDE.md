@@ -1,6 +1,6 @@
-# MOHESR-HPC Quickstart Guide: Running `dino_caries`
+# MOHESR-HPC Quickstart Guide: Running DINOv3 & DINOv2 Caries Training
 
-This guide explains how to set up your environment, authenticate with your keys, download your Google Drive dataset directly, and train the **DINOv3-Base Caries Detector (`dino_caries`)** on the Egyptian **MOHESR-HPC** cluster (`hpclogin.mohesr.gov.eg`).
+This guide explains how to set up your environment, authenticate with your keys, download datasets and weights, and train both the **DINOv3-Base Caries Detector** and the **DINOv2-Base Caries Detector** on the Egyptian **MOHESR-HPC** cluster (`hpclogin.mohesr.gov.eg`). Both backbones coexist cleanly, log to the same **Weights & Biases** project (`DinoDental`), and sync to distinct subfolders in your **Hugging Face** repository (`ahmedbassuni61/DinoDental`).
 
 ---
 
@@ -9,9 +9,9 @@ This guide explains how to set up your environment, authenticate with your keys,
 - **Host:** `hpclogin.mohesr.gov.eg` (manage2 node)
 - **User:** `alexgp008`
 - **GPU Accelerator:** NVIDIA A100-SXM4 (MIG `a100_1g.20gb` slice with **20 GB VRAM**).
-- **Cluster Limits:** Max **5 CPU cores** (`--cpus-per-task=5`), max **32 GB RAM** (`--mem=32G`) per job.
+- **Cluster Limits:** Max **5 CPU cores** (`--cpus-per-task=5`), max **24–32 GB RAM** per job.
 - **Monthly Quota:** **200 GPU-hours** and **1000 CPU-hours**.
-- **Home Storage Quota:** **30 GB total** (`/home/alexgp008`), ~**22.79 GB free**.
+- **Home Storage Quota:** **30 GB total** (`/home/alexgp008`).
 
 ---
 
@@ -44,10 +44,14 @@ echo '[ -f "$HOME/.secrets.env" ] && source "$HOME/.secrets.env"' >> ~/.bashrc
 
 ---
 
-## 3. Step 2: Clone DinoDental Repository
+## 3. Step 2: Clone or Pull DinoDental Repository
 
-Using your authenticated `GITHUB_KEY`, clone the repository directly to your home directory:
+```bash
+cd ~/DinoDental
+git pull origin main
+```
 
+*(If cloning fresh)*:
 ```bash
 source ~/.secrets.env
 cd ~
@@ -57,103 +61,82 @@ cd ~/DinoDental
 
 ---
 
-## 4. Step 3: Install Conda Environment & DINOv3 Backbone
+## 4. Step 3: Setup Foundation Backbones
 
-Run the automated HPC setup script. It wipes any broken environment, sets up **Python 3.11**, installs **PyTorch 2.1.2 (cu121)** with pre-compiled **MMCV 2.1.0** and **MMDetection 3.3.0**, configures **DINOv3**, and purges pip/conda caches to preserve your 30 GB quota:
-
+### Option A: Complete Environment Setup (If first time)
 ```bash
 cd ~/DinoDental
 bash scripts/hpc/setup_hpc_env.sh
 ```
 
-*(This also logs you into Hugging Face and Weights & Biases automatically using your keys).*
+### Option B: Quick DINOv2 Weights Download (If environment is already installed)
+```bash
+cd ~/DinoDental
+bash scripts/hpc/download_dinov2.sh
+```
+*(This clones `facebookresearch/dinov2` to `~/dinov2` and downloads `dinov2_vitb14_pretrain.pth` to `~/ckpts`)*.
 
 ---
 
-## 5. Step 4: Download & Sanitize Dataset (Google Drive)
+## 5. Step 4: Download & Sanitize Dataset (One-time)
 
-Your dataset link: `https://drive.google.com/file/d/1xjeyZ-0mGcGnCuEsD3-4t-pGml0E6B7_/view?usp=drive_link`  
-**File ID:** `1xjeyZ-0mGcGnCuEsD3-4t-pGml0E6B7_`
-
-Run the automated dataset script to download it directly onto the HPC using `gdown`, extract it to `~/data/caries`, delete the temporary zip file (saving ~1.74 GB of quota), and run annotation sanitization:
-
+If you have not already downloaded the Zenodo dataset:
 ```bash
 cd ~/DinoDental
 bash scripts/hpc/download_dataset.sh
 ```
 
-What this does:
-1. Downloads the zip directly into `~/data/caries.zip` using `gdown`.
-2. Extracts files into `~/data/caries/`.
-3. Deletes `caries.zip` immediately to save disk quota.
-4. Runs `tools/sanitize_zenodo_annotations.py` to fix the `"ignore": "0"` string bug and produce unified single-class COCO JSONs in `~/data/caries_coco/`.
-
 ---
 
-## 6. Step 5: Submit Slurm Training Job
+## 6. Step 5: Submit Slurm Training Jobs
 
-Submit the job to Slurm:
+### 🦖 Training with DINOv2 Backbone (New!)
+Submit the DINOv2-Base Faster R-CNN training job to Slurm:
+```bash
+cd ~/DinoDental
+sbatch scripts/hpc/train_dinov2_caries.slurm
+```
+- **Job Name:** `dinov2_caries`
+- **Backbone:** Meta DINOv2 ViT-Base 14 (`dinov2_vitb14`) + LoRA
+- **Config:** `detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov2b_fasterrcnn.py`
+- **Output Log:** `logs/caries_dinov2_train_<job_id>.out`
+- **Error Log:** `logs/caries_dinov2_train_<job_id>.err`
+- **Work Directory:** `work_dirs/dinov2b_caries_zenodo`
+- **Hugging Face Hub:** `https://huggingface.co/ahmedbassuni61/DinoDental/tree/main/dinov2b_caries`
+- **W&B Group:** `zenodo_caries` (Run prefix: `dinov2b_caries_...`)
+
+### 🦖 Training with DINOv3 Backbone (Original)
+Submit the DINOv3-Base Faster R-CNN training job to Slurm:
 ```bash
 cd ~/DinoDental
 sbatch scripts/hpc/train_dino_caries.slurm
 ```
-
-### Slurm Configuration (`scripts/hpc/train_dino_caries.slurm`):
-```bash
-#!/bin/bash
-#SBATCH --job-name=dino_caries             # Job name
-#SBATCH --gres=gpu:1                       # Request 1 A100 MIG 20GB slice
-#SBATCH --cpus-per-task=5                  # Max allowed CPU cores per task
-#SBATCH --mem=32G                          # Max allowed memory per task
-#SBATCH --time=06:00:00                    # Walltime limit (HH:MM:SS)
-#SBATCH --output=logs/caries_train_%j.out  # Standard output
-#SBATCH --error=logs/caries_train_%j.err   # Standard error
-
-set -e
-mkdir -p logs work_dirs
-
-source ~/.bashrc
-conda activate "$HOME/envs/dinodental"
-cd "$HOME/DinoDental"
-
-# Load private API keys
-[ -f "$HOME/.secrets.env" ] && source "$HOME/.secrets.env"
-export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
-
-# Telemetry via PyTorch (avoids blocked external CLI commands)
-python -c "import torch; print(f'CUDA: {torch.cuda.is_available()}, Device: {torch.cuda.get_device_name(0)}')"
-
-# HPC Environment Paths
-export DINOV3_PATH="$HOME/dinov3"
-export PRETRAINED_CKPT="$HOME/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
-export DATASET_ROOT="$HOME/data/caries/Benchmarking Dataset"
-export CLEAN_COCO="$HOME/data/caries_coco"
-export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
-export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
-
-if [ ! -d "$DATASET_ROOT" ] && [ -d "$HOME/data/caries" ]; then
-    export DATASET_ROOT="$HOME/data/caries"
-fi
-
-python detection/tools/train.py \
-    detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py \
-    --work-dir work_dirs/dinov3b_caries_zenodo \
-    --launcher none
-```
+- **Job Name:** `dino_caries`
+- **Backbone:** Meta DINOv3 ViT-Base 16 (`dinov3_vitb16`) + LoRA
+- **Config:** `detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py`
+- **Output Log:** `logs/caries_train_<job_id>.out`
+- **Error Log:** `logs/caries_train_<job_id>.err`
+- **Work Directory:** `work_dirs/dinov3b_caries_zenodo`
+- **Hugging Face Hub:** `https://huggingface.co/ahmedbassuni61/DinoDental/tree/main/dinov3b_caries`
+- **W&B Group:** `zenodo_caries` (Run prefix: `dinov3b_caries_...`)
 
 ---
 
-## 7. Step 6: Monitor & Inspect
+## 7. Step 6: Monitor Training
 
 - **View running jobs:**
   ```bash
   squeue -u $USER
   ```
-- **Stream output logs in real-time:**
+- **Stream DINOv2 logs in real-time:**
+  ```bash
+  tail -f ~/DinoDental/logs/caries_dinov2_train_*.out
+  ```
+- **Stream DINOv3 logs in real-time:**
   ```bash
   tail -f ~/DinoDental/logs/caries_train_*.out
   ```
-- **Check remaining GPU & CPU hours:**
+- **Check cluster quota:**
   ```bash
   myquota
   ```
@@ -164,39 +147,35 @@ python detection/tools/train.py \
 
 ---
 
-## 8. Step 7: Evaluate on Test Set & Sync to Hugging Face
+## 8. Step 7: Benchmark Evaluation on Test Set
 
-After training completes, submit the evaluation job to compute mAP metrics, log to W&B, and sync `best.pt` to your Hugging Face repo (`ahmedbassuni61/DinoDental`):
+### Evaluate DINOv2:
+```bash
+cd ~/DinoDental
+sbatch scripts/hpc/eval_dinov2_caries.slurm
+```
 
+### Evaluate DINOv3:
 ```bash
 cd ~/DinoDental
 sbatch scripts/hpc/eval_dino_caries.slurm
-```
-*(Or run directly in terminal)*:
-```bash
-conda activate ~/envs/dinodental
-cd ~/DinoDental
-python tools/evaluate_zenodo_caries.py \
-    --config detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py \
-    --work-dir work_dirs/dinov3b_caries_zenodo \
-    --sync-hf \
-    --log-wandb
 ```
 
 ---
 
 ## 9. Storage Quota Safety Checklist
 
-Your home directory quota is **30 GB** (currently **22.79 GB free**):
+Your home directory quota is **30 GB**:
 - **Conda Environment:** ~4.2 GB (`~/envs/dinodental`)
 - **Dataset (Extracted):** ~1.74 GB (`~/data/caries`)
 - **Sanitized COCO JSONs:** ~50 MB (`~/data/caries_coco`)
 - **DINOv3 Code + Weights:** ~400 MB (`~/dinov3`, `~/ckpts`)
+- **DINOv2 Code + Weights:** ~350 MB (`~/dinov2`, `~/ckpts`)
 - **Checkpoints:** ~600 MB (`work_dirs/`)
-- **Total Used:** ~**7.0 GB** *(leaves >15 GB safety margin)*
+- **Total Used:** ~**7.4 GB** *(leaves >14 GB safety margin)*
 
 > [!TIP]
-> Always keep your disk clean by running:
+> Keep your disk clean by running:
 > ```bash
 > conda clean -a -y && pip cache purge
 > ```
