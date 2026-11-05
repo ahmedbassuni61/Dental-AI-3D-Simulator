@@ -2,26 +2,25 @@
 #SBATCH --job-name=eval_caries             # Job name
 #SBATCH --gres=gpu:1                       # 1 GPU slice (NVIDIA A100 MIG 20GB)
 #SBATCH --cpus-per-task=5                  # Max allowed CPU cores per task
-#SBATCH --mem=32G                          # Max allowed memory per task
+#SBATCH --mem=24G                          # Max allowed memory per task
 #SBATCH --time=01:00:00                    # Walltime (1 hour sufficient for evaluation)
-#SBATCH --output=logs/caries_eval_%j.out   # Standard output log
-#SBATCH --error=logs/caries_eval_%j.err    # Standard error log
+#SBATCH --output=caries_eval_%j.out        # Standard output log
+#SBATCH --error=caries_eval_%j.err         # Standard error log
 
 set -e
-mkdir -p logs
 
-# 1. Activate Conda Environment
-if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
-    source "$HOME/miniconda3/etc/profile.d/conda.sh"
+# 1. Activate Conda Environment safely
+CONDA_BASE=$(conda info --base 2>/dev/null || echo "$HOME/miniconda3")
+if [ -f "$CONDA_BASE/etc/profile.d/conda.sh" ]; then
+    source "$CONDA_BASE/etc/profile.d/conda.sh"
 elif [ -f "$HOME/anaconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"
-elif [ -f "/opt/conda/etc/profile.d/conda.sh" ]; then
-    source "/opt/conda/etc/profile.d/conda.sh"
 else
     source ~/.bashrc || true
 fi
 
-conda activate "$HOME/envs/dinodental"
+conda activate "$HOME/envs/dinodental" 2>/dev/null || source activate "$HOME/envs/dinodental"
+
 cd "$HOME/DinoDental"
 
 # Load secrets if present

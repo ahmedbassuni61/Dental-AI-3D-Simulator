@@ -4,29 +4,29 @@
 #SBATCH --cpus-per-task=5                  # Max allowed CPU cores per task on cluster
 #SBATCH --mem=24G                          # Memory (24G ensures swift scheduling)
 #SBATCH --time=06:00:00                    # Walltime (HH:MM:SS) - up to 36:00:00
-#SBATCH --output=logs/caries_train_%j.out  # Standard output log
-#SBATCH --error=logs/caries_train_%j.err   # Standard error log
+#SBATCH --output=caries_train_%j.out       # Standard output (in root to avoid missing dir errors)
+#SBATCH --error=caries_train_%j.err        # Standard error
 
 set -e
-mkdir -p logs work_dirs
 
 echo "===================================================================="
 echo "⚡ Starting DINOv3 Caries Training on $(hostname) at $(date)"
 echo "===================================================================="
 
-# 1. Activate Conda Environment
-if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
-    source "$HOME/miniconda3/etc/profile.d/conda.sh"
+# 1. Activate Conda Environment safely
+CONDA_BASE=$(conda info --base 2>/dev/null || echo "$HOME/miniconda3")
+if [ -f "$CONDA_BASE/etc/profile.d/conda.sh" ]; then
+    source "$CONDA_BASE/etc/profile.d/conda.sh"
 elif [ -f "$HOME/anaconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"
-elif [ -f "/opt/conda/etc/profile.d/conda.sh" ]; then
-    source "/opt/conda/etc/profile.d/conda.sh"
 else
     source ~/.bashrc || true
 fi
 
-conda activate "$HOME/envs/dinodental"
+conda activate "$HOME/envs/dinodental" 2>/dev/null || source activate "$HOME/envs/dinodental"
+
 cd "$HOME/DinoDental"
+mkdir -p work_dirs
 
 # Load secrets if present
 if [ -f "$HOME/.secrets.env" ]; then
@@ -35,7 +35,7 @@ fi
 export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 
 # 2. Hardware Telemetry via PyTorch (avoids blocked external commands)
-python -c "import torch; print(f'[*] PyTorch: {torch.__version__} | CUDA available: {torch.cuda.is_available()} | Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"None\"}')"
+python -c "import torch; print(f'[*] Python: {torch.sys.version.split()[0]} | PyTorch: {torch.__version__} | CUDA available: {torch.cuda.is_available()} | Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"None\"}')"
 
 # 3. Path Configurations for HPC
 export DINOV3_PATH="$HOME/dinov3"
