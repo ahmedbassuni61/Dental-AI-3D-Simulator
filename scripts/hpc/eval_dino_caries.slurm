@@ -4,22 +4,27 @@
 #SBATCH --cpus-per-task=5                  # Max allowed CPU cores per task
 #SBATCH --mem=24G                          # Max allowed memory per task
 #SBATCH --time=01:00:00                    # Walltime (1 hour sufficient for evaluation)
-#SBATCH --output=caries_eval_%j.out        # Standard output log
-#SBATCH --error=caries_eval_%j.err         # Standard error log
+#SBATCH --output=logs/caries_eval_%j.out   # Standard output log
+#SBATCH --error=logs/caries_eval_%j.err    # Standard error log
 
 set -e
+mkdir -p logs
 
-# 1. Activate Conda Environment safely
-CONDA_BASE=$(conda info --base 2>/dev/null || echo "$HOME/miniconda3")
-if [ -f "$CONDA_BASE/etc/profile.d/conda.sh" ]; then
-    source "$CONDA_BASE/etc/profile.d/conda.sh"
+# 1. Activate Conda Environment safely (non-interactive shell hook)
+eval "$(conda shell.bash hook 2>/dev/null)" || true
+if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
+    source "$HOME/miniconda3/etc/profile.d/conda.sh"
 elif [ -f "$HOME/anaconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"
-else
-    source ~/.bashrc || true
+elif [ -f "/opt/conda/etc/profile.d/conda.sh" ]; then
+    source "/opt/conda/etc/profile.d/conda.sh"
 fi
 
-conda activate "$HOME/envs/dinodental" 2>/dev/null || source activate "$HOME/envs/dinodental"
+conda activate "$HOME/envs/dinodental" 2>/dev/null || true
+
+# Direct fallback: Prepend environment bin to PATH to guarantee correct Python
+export PATH="$HOME/envs/dinodental/bin:$PATH"
+export PYTHONNOUSERSITE=1
 
 cd "$HOME/DinoDental"
 
@@ -44,6 +49,7 @@ CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcn
 WORK_DIR="work_dirs/dinov3b_caries_zenodo"
 
 # 3. Run Benchmark Evaluation
+echo "[*] Using Python: $(which python)"
 echo "[*] Evaluating DINOv3 Caries Model..."
 python tools/evaluate_zenodo_caries.py \
     --config "$CONFIG" \
