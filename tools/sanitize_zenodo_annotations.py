@@ -19,33 +19,43 @@ def sanitize_annotations(input_dir=None, output_dir=None, merge_classes=True):
         Path('/kaggle/input/caries-dataset/Benchmarking Dataset'),
         Path('./data/caries/Benchmarking Dataset'),
         Path('./data/caries'),
+        Path.home() / 'data' / 'caries',
+        Path.home() / 'data' / 'caries' / 'Benchmarking Dataset',
     ]
     if input_dir:
-        dataset_root = Path(input_dir)
+        dataset_root = Path(input_dir).resolve()
     else:
-        dataset_root = next((p for p in possible_roots if p.exists()), possible_roots[0])
+        dataset_root = next((p.resolve() for p in possible_roots if p.exists()), possible_roots[0])
 
     if output_dir is None:
         output_dir = "/kaggle/working/caries_coco" if os.path.exists("/kaggle/working") else "./data/caries_coco"
 
-    out_path = Path(output_dir)
+    out_path = Path(output_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
 
     splits = ["train", "valid", "test"]
     sanitized_files = {}
 
     for split in splits:
-        # Search for split.json either under split/coco/ or directly under split/
-        json_file = dataset_root / split / "coco" / f"{split}.json"
-        if not json_file.exists():
-            json_file = dataset_root / split / f"{split}.json"
-        if not json_file.exists():
-            json_file = dataset_root / f"{split}.json"
+        # Flexible multi-candidate lookup (handles with/without 'Benchmarking Dataset' / 'coco')
+        candidates = [
+            dataset_root / split / "coco" / f"{split}.json",
+            dataset_root / "Benchmarking Dataset" / split / "coco" / f"{split}.json",
+            dataset_root / split / f"{split}.json",
+            dataset_root / "Benchmarking Dataset" / split / f"{split}.json",
+            dataset_root / f"{split}.json",
+        ]
+        found = [c for c in candidates if c.exists()]
+        if not found:
+            globbed = list(dataset_root.glob(f"**/{split}.json"))
+            if globbed:
+                found = [globbed[0]]
 
-        if not json_file.exists():
-            print(f"[!] Notice: split file for {split} does not exist at {json_file}.")
+        if not found:
+            print(f"[!] Notice: split file for '{split}' does not exist under {dataset_root}.")
             continue
 
+        json_file = found[0]
         print(f"🔧 Sanitizing & consolidating {split} from {json_file}...")
         with open(json_file, "r", encoding="utf-8") as f:
             data = json.load(f)
