@@ -4,23 +4,29 @@ Sanitize Zenodo Caries COCO Annotations.
 1. Merges 'd' (deciduous, id=1) and 'D' (permanent, id=2) into a single binary category 'caries' (id=1).
 2. Fixes the '"ignore": "0"' bug where string '0' evaluates to True in Python,
    causing MMDetection to skip all annotations.
-3. Saves sanitized JSONs to /kaggle/working/caries_coco/
+3. Saves sanitized JSONs to target output directory (default: /kaggle/working/caries_coco or ./data/caries_coco).
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
 
 
-def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco", merge_classes=True):
+def sanitize_annotations(input_dir=None, output_dir=None, merge_classes=True):
     possible_roots = [
         Path('/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'),
         Path('/kaggle/input/caries-dataset/Benchmarking Dataset'),
+        Path('./data/caries/Benchmarking Dataset'),
+        Path('./data/caries'),
     ]
     if input_dir:
         dataset_root = Path(input_dir)
     else:
         dataset_root = next((p for p in possible_roots if p.exists()), possible_roots[0])
+
+    if output_dir is None:
+        output_dir = "/kaggle/working/caries_coco" if os.path.exists("/kaggle/working") else "./data/caries_coco"
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -29,12 +35,18 @@ def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco
     sanitized_files = {}
 
     for split in splits:
+        # Search for split.json either under split/coco/ or directly under split/
         json_file = dataset_root / split / "coco" / f"{split}.json"
         if not json_file.exists():
-            print(f"[!] Notice: {json_file} does not exist.")
+            json_file = dataset_root / split / f"{split}.json"
+        if not json_file.exists():
+            json_file = dataset_root / f"{split}.json"
+
+        if not json_file.exists():
+            print(f"[!] Notice: split file for {split} does not exist at {json_file}.")
             continue
 
-        print(f"🔧 Sanitizing & consolidating {split}.json from {json_file}...")
+        print(f"🔧 Sanitizing & consolidating {split} from {json_file}...")
         with open(json_file, "r", encoding="utf-8") as f:
             data = json.load(f)
 
@@ -84,4 +96,10 @@ def sanitize_annotations(input_dir=None, output_dir="/kaggle/working/caries_coco
 
 
 if __name__ == "__main__":
-    sanitize_annotations()
+    parser = argparse.ArgumentParser(description="Sanitize Zenodo Caries Annotations to COCO format.")
+    parser.add_argument("--input-dir", type=str, default=None, help="Root path of raw Zenodo caries dataset.")
+    parser.add_argument("--output-dir", type=str, default=None, help="Output path for sanitized COCO JSONs.")
+    parser.add_argument("--no-merge", action="store_true", help="Do not merge 'd' and 'D' classes.")
+    args = parser.parse_args()
+
+    sanitize_annotations(input_dir=args.input_dir, output_dir=args.output_dir, merge_classes=not args.no_merge)

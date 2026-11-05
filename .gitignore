@@ -16,3 +16,7 @@ runs/
 visualizations/
 tooth_rois/
 .ipynb_checkpoints/
+
+# Secrets and credentials
+*secrets*
+*.env

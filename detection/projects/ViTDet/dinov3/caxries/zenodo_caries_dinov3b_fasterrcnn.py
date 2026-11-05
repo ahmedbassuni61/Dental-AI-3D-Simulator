@@ -12,10 +12,12 @@ custom_imports = dict(
 # ==============================================================================
 # Paths & Runtime Settings
 # ==============================================================================
-dataset_root = '/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset'
-dinov3_repo = '/kaggle/working/dinov3'
-pretrained_ckpt = '/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth'
-clean_coco = '/kaggle/working/caries_coco'
+import os
+
+dataset_root = os.environ.get("DATASET_ROOT", "/kaggle/input/datasets/ahmedbassuni/caries-dataset/Benchmarking Dataset" if os.path.exists("/kaggle/input") else "./data/caries/Benchmarking Dataset")
+dinov3_repo = os.environ.get("DINOV3_PATH", "/kaggle/working/dinov3" if os.path.exists("/kaggle/working") else "./dinov3")
+pretrained_ckpt = os.environ.get("PRETRAINED_CKPT", "/kaggle/working/ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth" if os.path.exists("/kaggle/working") else "./ckpts/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth")
+clean_coco = os.environ.get("CLEAN_COCO", "/kaggle/working/caries_coco" if os.path.exists("/kaggle/working") else "./data/caries_coco")
 
 train_ann = clean_coco + '/train.json'
 val_ann = clean_coco + '/valid.json'
