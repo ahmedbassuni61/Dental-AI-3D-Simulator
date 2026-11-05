@@ -12,7 +12,9 @@ echo "🚀 1. Setting up clean Conda environment at: $ENV_DIR"
 echo "===================================================================="
 
 # Load conda functions into current bash subshell
-if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
+if [ -f "/nfs/slurm/conda/etc/profile.d/conda.sh" ]; then
+    source "/nfs/slurm/conda/etc/profile.d/conda.sh"
+elif [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
 elif [ -f "$HOME/anaconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"

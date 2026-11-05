@@ -15,13 +15,16 @@ echo "⚡ Starting DINOv3 Caries Training on $(hostname) at $(date)"
 echo "===================================================================="
 
 # 1. Activate Conda Environment safely (non-interactive shell hook)
-eval "$(conda shell.bash hook 2>/dev/null)" || true
-if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
+if [ -f "/nfs/slurm/conda/etc/profile.d/conda.sh" ]; then
+    source "/nfs/slurm/conda/etc/profile.d/conda.sh"
+elif [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
 elif [ -f "$HOME/anaconda3/etc/profile.d/conda.sh" ]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"
 elif [ -f "/opt/conda/etc/profile.d/conda.sh" ]; then
     source "/opt/conda/etc/profile.d/conda.sh"
+else
+    eval "$(conda shell.bash hook 2>/dev/null)" || true
 fi
 
 conda activate "$HOME/envs/dinodental" 2>/dev/null || true
