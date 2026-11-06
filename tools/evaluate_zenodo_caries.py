@@ -65,7 +65,7 @@ def get_hf_token() -> str | None:
     return token
 
 
-def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoDental", hf_token: str | None = None) -> Path:
+def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoDental", hf_token: str | None = None, hf_subfolder: str = "") -> Path:
     # 1. Search local work_dir (priority: best.pt, then latest.pt, then best_*.pth)
     for target_name in ["best.pt", "latest.pt"]:
         candidate = work_dir / target_name
@@ -102,6 +102,8 @@ def resolve_best_checkpoint(work_dir: Path, hf_repo: str = "ahmedbassuni61/DinoD
 
         # Priority search for best.pt in caries folders
         priority_targets = [
+            "dinov2b_caries_b8/best.pt",
+            "dinov2b_caries/best.pt",
             "dinov3b_caries/best.pt",
             "dinov3b_caries_zenodo/best.pt",
             "best.pt",
@@ -207,7 +209,10 @@ def main():
     config_path = Path(args.config)
 
     print("=" * 80)
-    print("🦷 DINODENTAL DINOv3-BASE CARIES EVALUATION & TELEMETRY")
+    if args.hf_subfolder == "dinov3b_caries" and ("dinov2" in str(config_path).lower() or "dinov2" in str(work_dir).lower()):
+        args.hf_subfolder = "dinov2b_caries_b8" if "b8" in str(work_dir).lower() else "dinov2b_caries"
+    model_tag = "DINOv2-BASE" if ("dinov2" in str(config_path).lower() or "dinov2" in str(work_dir).lower()) else "DINOv3-BASE"
+    print(f"🦷 DINODENTAL {model_tag} CARIES EVALUATION & TELEMETRY")
     print(f"  • Config     : {config_path}")
     print(f"  • Work Dir   : {work_dir}")
     print(f"  • HF Target  : {args.hf_repo}/{args.hf_subfolder}/best.pt")
@@ -241,13 +246,14 @@ def main():
                 print(f"[!] Warning on checkpoint download: {e}")
 
     if not checkpoint_path or not checkpoint_path.exists():
-        checkpoint_path = resolve_best_checkpoint(work_dir, hf_repo=args.hf_repo)
+        checkpoint_path = resolve_best_checkpoint(work_dir, hf_repo=args.hf_repo, hf_subfolder=args.hf_subfolder)
 
     print(f"[*] Champion Checkpoint: {checkpoint_path} ({checkpoint_path.stat().st_size / 1e6:.1f} MB)")
 
     # 2. Run Test Evaluation via detection/tools/test.py
     env = os.environ.copy()
     env["DINOV3_PATH"] = env.get("DINOV3_PATH", "/kaggle/working/dinov3")
+    env["DINOV2_PATH"] = env.get("DINOV2_PATH", str(Path.home() / "dinov2"))
     detection_dir = Path("/kaggle/working/DinoDental/detection")
     repo_dir = Path("/kaggle/working/DinoDental")
     if not detection_dir.exists():
@@ -307,8 +313,8 @@ def main():
     fitness = 0.1 * map50 + 0.9 * map_val
 
     report_lines = [
-        "# Zenodo Dental Caries Benchmark Results (DINOv3-Base)\n",
-        f"- **Model:** `Faster R-CNN + Meta DINOv3 ViT-Base/16 (LoRA rank=8)`",
+        f"# Zenodo Dental Caries Benchmark Results ({'DINOv2-Base' if 'dinov2' in str(config_path).lower() else 'DINOv3-Base'})\n",
+        f"- **Model:** `Faster R-CNN + {'Meta DINOv2 ViT-Base/14' if 'dinov2' in str(config_path).lower() else 'Meta DINOv3 ViT-Base/16'} (LoRA rank=8)`",
         f"- **Dataset:** *Annotated intraoral image dataset for dental caries detection* (Zenodo 14827784)",
         f"- **Detection Task:** Unified Single Binary Class: `Caries` (`caries`)",
         f"- **Checkpoint:** `{checkpoint_path.name}`\n",
@@ -353,7 +359,7 @@ def main():
                 run = wandb.init(
                     project="DinoDental",
                     group="zenodo_caries",
-                    name="dinov3b_caries_zenodo_eval",
+                    name=f"{args.hf_subfolder}_eval",
                     reinit=True,
                 )
                 wandb.log({

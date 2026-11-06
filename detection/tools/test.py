@@ -446,6 +446,16 @@ def main():
         cfg.model = ConfigDict(**cfg.tta_model, module=cfg.model)
         cfg.test_dataloader.dataset.pipeline = cfg.tta_pipeline
 
+    # Ensure training-only custom hooks (VisualProgressBarHook, etc.) do not crash the test runner
+    if hasattr(cfg, 'custom_hooks') and cfg.custom_hooks:
+        cfg.custom_hooks = [
+            h for h in cfg.custom_hooks
+            if isinstance(h, dict) and h.get('type') not in (
+                'VisualProgressBarHook', 'CariesTelemetryAndHubHook',
+                'WandbUploadHook', 'HuggingFaceUploadHook'
+            )
+        ]
+
     # build the runner from config
     if 'runner_type' not in cfg:
         # build the default runner
@@ -478,7 +488,7 @@ def main():
 
     # Clean Streamlined Banner
     print("\n" + "=" * 88)
-    print("🦷 DINODENTAL DINOv3-BASE CARIES TEST BENCHMARK")
+    print(f"🦷 DINODENTAL {'DINOv2-BASE' if 'dinov2' in str(args.config).lower() else 'DINOv3-BASE'} CARIES TEST BENCHMARK")
     print("=" * 88)
     print(f"| Precision : {p_val:.4f} ({p_val*100:5.1f}%) | Recall    : {r_val:.4f} ({r_val*100:5.1f}%)")
     print(f"| mAP@50    : {m50:.4f} ({m50*100:5.1f}%) | mAP@50-95 : {m95:.4f} ({m95*100:5.1f}%)")

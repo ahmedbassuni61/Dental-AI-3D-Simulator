@@ -62,4 +62,5 @@ echo "[*] Using Python: $(which python)"
 echo "[*] Evaluating DINOv2 Caries Model..."
 python tools/evaluate_zenodo_caries.py \
     --config "$CONFIG" \
-    --work-dir "$WORK_DIR"
+    --work-dir "$WORK_DIR" \
+    --hf-subfolder "dinov2b_caries_b8"

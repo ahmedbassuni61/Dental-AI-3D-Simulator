@@ -308,15 +308,7 @@ default_hooks = dict(
     visualization=dict(type='DetVisualizationHook'),
 )
 
-custom_hooks = [
-    dict(type='VisualProgressBarHook'),
-    dict(
-        type='CariesTelemetryAndHubHook',
-        subfolder='dinov2b_caries_b8',
-        wandb_project='DinoDental',
-        wandb_group='zenodo_caries',
-    ),
-]
+custom_hooks = []
 
 env_cfg = dict(
     cudnn_benchmark=False,
