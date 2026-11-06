@@ -189,7 +189,7 @@ test_pipeline = [
 ]
 
 train_dataloader = dict(
-    batch_size=2,
+    batch_size=8,
     num_workers=4,
     persistent_workers=True,
     sampler=dict(type='DefaultSampler', shuffle=True),
@@ -206,7 +206,7 @@ train_dataloader = dict(
 )
 
 val_dataloader = dict(
-    batch_size=2,
+    batch_size=8,
     num_workers=4,
     persistent_workers=True,
     drop_last=False,
@@ -223,7 +223,7 @@ val_dataloader = dict(
 )
 
 test_dataloader = dict(
-    batch_size=2,
+    batch_size=8,
     num_workers=4,
     persistent_workers=True,
     drop_last=False,
@@ -260,7 +260,7 @@ test_evaluator = dict(
 # ==============================================================================
 optim_wrapper = dict(
     type='OptimWrapper',
-    accumulative_counts=2,        # Accumulate gradients over 2 iterations (effective batch = 4)
+    accumulative_counts=2,        # Accumulate gradients over 2 iterations (8 x 2 = effective batch 16)
     optimizer=dict(type='AdamW', lr=1e-4, betas=(0.9, 0.999), weight_decay=0.05),
     paramwise_cfg=dict(
         custom_keys={
@@ -312,7 +312,7 @@ custom_hooks = [
     dict(type='VisualProgressBarHook'),
     dict(
         type='CariesTelemetryAndHubHook',
-        subfolder='dinov2b_caries',
+        subfolder='dinov2b_caries_b8',
         wandb_project='DinoDental',
         wandb_group='zenodo_caries',
     ),

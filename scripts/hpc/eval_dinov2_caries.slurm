@@ -52,7 +52,10 @@ export DINOV2_PATH="$HOME/dinov2"
 export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
 
 CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov2b_fasterrcnn.py"
-WORK_DIR="work_dirs/dinov2b_caries_zenodo"
+WORK_DIR="${1:-work_dirs/dinov2b_caries_zenodo_b8}"
+if [ ! -d "$WORK_DIR" ] && [ -d "work_dirs/dinov2b_caries_zenodo" ]; then
+    WORK_DIR="work_dirs/dinov2b_caries_zenodo"
+fi
 
 # 3. Run Benchmark Evaluation
 echo "[*] Using Python: $(which python)"

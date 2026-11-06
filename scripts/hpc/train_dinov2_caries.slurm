@@ -69,14 +69,14 @@ export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 
 # Explicitly route Hugging Face & W&B telemetry
-export HF_SUBFOLDER="dinov2b_caries"
-export WANDB_RUN_PREFIX="dinov2b_caries"
+export HF_SUBFOLDER="dinov2b_caries_b8"
+export WANDB_RUN_PREFIX="dinov2b_caries_b8"
 export WANDB_PROJECT="DinoDental"
 export WANDB_GROUP="zenodo_caries"
 
 # 5. Launch Training
 CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov2b_fasterrcnn.py"
-WORK_DIR="work_dirs/dinov2b_caries_zenodo"
+WORK_DIR="work_dirs/dinov2b_caries_zenodo_b8"
 
 echo "[*] Launching MMDetection training with config: $CONFIG"
 echo "[*] Target Work Directory: $WORK_DIR"
