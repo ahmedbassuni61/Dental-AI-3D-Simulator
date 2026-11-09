@@ -58,4 +58,4 @@ fi
 
 # 4. Run Evaluation on Front, Upper, and Lower
 echo "[*] Launching YOLO26m view evaluation..."
-python tools/evaluate_yolo_views.py
+python tools/evaluate_yolo_views.py --imgsz 1024 --batch 8 --half

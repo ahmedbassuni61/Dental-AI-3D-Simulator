@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Evaluate YOLO26m view models (front, upper, lower) on the IOP-Compass test cohort."""
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -36,8 +37,15 @@ def download_weights(view: str) -> Path:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Evaluate YOLO26m view models")
+    parser.add_argument("--imgsz", type=int, default=1024, help="Image resolution (default: 1024)")
+    parser.add_argument("--batch", type=int, default=8, help="Batch size (default: 8)")
+    parser.add_argument("--device", type=str, default="0", help="CUDA device (default: 0)")
+    parser.add_argument("--half", action="store_true", default=True, help="Use FP16 half precision")
+    args = parser.parse_args()
+
     print("=" * 80)
-    print("      YOLO26m Intraoral Multi-View Evaluation (Front, Upper, Lower)")
+    print(f"      YOLO26m Intraoral Multi-View Evaluation (Front, Upper, Lower) [imgsz={args.imgsz}]")
     print("=" * 80)
 
     results = {}
@@ -54,9 +62,10 @@ def main():
         metrics = model.val(
             data=str(cfg_file),
             split="test",
-            imgsz=640,
-            batch=16,
-            device="0",
+            imgsz=args.imgsz,
+            batch=args.batch,
+            device=args.device,
+            half=args.half,
             plots=True,
             save_json=False,
         )
