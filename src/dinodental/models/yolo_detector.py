@@ -4,6 +4,7 @@ YOLO26 features:
 - Native end-to-end NMS-free one-to-one detection head
 - Lighter detection head without DFL
 - Small-Target-Aware Label Assignment (STAL) optimized for dental landmarks
+- Anatomical FDI sequence and deduplication post-processing
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ class ToothDetectionResult:
 
 
 class YoloToothDetector:
-    """YOLO26 FDI Tooth Detector."""
+    """YOLO26 FDI Tooth Detector with clinical sequence constraints."""
 
     def __init__(
         self,
@@ -60,10 +61,12 @@ class YoloToothDetector:
         device: str = "cpu",
         conf: float = 0.25,
         iou: float = 0.7,
+        apply_fdi_postprocessing: bool = True,
     ):
         self.device = device
         self.conf = conf
         self.iou = iou
+        self.apply_fdi_postprocessing = apply_fdi_postprocessing
         self._models: dict[str, YOLO] = {}
 
         if isinstance(weights, (str, Path)):
@@ -81,12 +84,13 @@ class YoloToothDetector:
         device: str | int = "cpu",
         conf: float = 0.25,
         iou: float = 0.7,
+        apply_fdi_postprocessing: bool = True,
         revision: str = "main",
     ) -> YoloToothDetector:
         """Convenience loader for the 4 view-specific YOLO26n models from Hugging Face."""
         from ..utils.hf_hub import download_view_weights
         weights = download_view_weights(repo_id=repo_id, subfolder=subfolder, revision=revision)
-        return cls(weights=weights, device=str(device), conf=conf, iou=iou)
+        return cls(weights=weights, device=str(device), conf=conf, iou=iou, apply_fdi_postprocessing=apply_fdi_postprocessing)
 
     def _get_model(self, view_label: str) -> tuple[YOLO, bool]:
         """Returns the appropriate YOLO model and whether to mirror horizontally."""
@@ -108,6 +112,60 @@ class YoloToothDetector:
 
         # Fallback to first available model
         return next(iter(self._models.values())), False
+
+    def _apply_fdi_postprocessing(
+        self, detections: list[ToothDetection], view_label: str
+    ) -> list[ToothDetection]:
+        """Apply clinical FDI deduplication and anatomical midline alignment."""
+        if len(detections) <= 1:
+            return detections
+
+        # 1. Deduplication per FDI class: keep highest confidence detection
+        seen: dict[int, ToothDetection] = {}
+        no_fdi: list[ToothDetection] = []
+        for det in sorted(detections, key=lambda d: d.score, reverse=True):
+            if det.fdi is None:
+                no_fdi.append(det)
+            elif det.fdi not in seen:
+                seen[det.fdi] = det
+
+        filtered = list(seen.values()) + no_fdi
+        if len(filtered) < 2:
+            return filtered
+
+        # 2. Midline mirror swap correction for frontal views
+        if view_label in ("frontal", "front", "Center"):
+            y_centers = [(d.bbox[1] + d.bbox[3]) / 2.0 for d in filtered]
+            y_split = float(np.median(y_centers))
+
+            upper_dets = [d for d in filtered if ((d.bbox[1] + d.bbox[3]) / 2.0) < y_split]
+            lower_dets = [d for d in filtered if ((d.bbox[1] + d.bbox[3]) / 2.0) >= y_split]
+
+            # Upper central incisors 11 & 21
+            det_11 = next((d for d in upper_dets if d.fdi == 11), None)
+            det_21 = next((d for d in upper_dets if d.fdi == 21), None)
+            if det_11 and det_21:
+                # 11 (patient right, image left) MUST have smaller x_center than 21 (patient left, image right)
+                x_11 = (det_11.bbox[0] + det_11.bbox[2]) / 2.0
+                x_21 = (det_21.bbox[0] + det_21.bbox[2]) / 2.0
+                if x_11 > x_21:
+                    det_11.fdi, det_21.fdi = det_21.fdi, det_11.fdi
+                    det_11.class_id, det_21.class_id = det_21.class_id, det_11.class_id
+
+            # Lower central incisors 41 & 31
+            det_41 = next((d for d in lower_dets if d.fdi == 41), None)
+            det_31 = next((d for d in lower_dets if d.fdi == 31), None)
+            if det_41 and det_31:
+                # 41 (patient right, image left) MUST have smaller x_center than 31 (patient left, image right)
+                x_41 = (det_41.bbox[0] + det_41.bbox[2]) / 2.0
+                x_31 = (det_31.bbox[0] + det_31.bbox[2]) / 2.0
+                if x_41 > x_31:
+                    det_41.fdi, det_31.fdi = det_31.fdi, det_41.fdi
+                    det_41.class_id, det_31.class_id = det_31.class_id, det_41.class_id
+
+        # Sort detections horizontally (image left to right) for clean clinical presentation
+        filtered.sort(key=lambda d: (d.bbox[0] + d.bbox[2]) / 2.0)
+        return filtered
 
     def predict(self, image_bgr: np.ndarray, view_label: str = "frontal") -> ToothDetectionResult:
         """Run tooth detection and return FDI predictions."""
@@ -175,5 +233,7 @@ class YoloToothDetector:
                 )
             )
 
-        return ToothDetectionResult(detections=detections, image_shape=(h, w))
+        if self.apply_fdi_postprocessing:
+            detections = self._apply_fdi_postprocessing(detections, view_label)
 
+        return ToothDetectionResult(detections=detections, image_shape=(h, w))
