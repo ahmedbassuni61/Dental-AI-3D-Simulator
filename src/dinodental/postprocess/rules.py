@@ -20,6 +20,7 @@ class PostProcessParams:
     side_far_border_frac: float = 0.10
     side_far_max_width_frac: float = 0.07
     keep_only_best_component_per_label: bool = True
+    overlap_iou_threshold: float | None = None
 
 
 def fill_mask_holes(mask: np.ndarray) -> np.ndarray:
@@ -205,10 +206,11 @@ def postprocess_instances(
         cleaned_masks, cleaned_fdis, cleaned_scores
     )
 
-    # 4. Resolve physical spatial overlaps (two different tooth numbers competing for the same physical tooth)
-    clean_masks, clean_fdis, clean_scores = resolve_spatial_overlap(
-        clean_masks, clean_fdis, clean_scores, iou_threshold=0.45
-    )
+    # 4. Optionally resolve physical spatial overlaps (disabled by default to preserve valid multi-label teeth)
+    if p.overlap_iou_threshold is not None:
+        clean_masks, clean_fdis, clean_scores = resolve_spatial_overlap(
+            clean_masks, clean_fdis, clean_scores, iou_threshold=p.overlap_iou_threshold
+        )
 
     # 5. Build composite FDI raster
     raster = np.zeros((h, w), dtype=np.uint8)

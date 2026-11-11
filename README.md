@@ -55,7 +55,9 @@ DinoDental/
 │   ├── 06_reproduction_guide.md
 │   ├── 07_tp_moe_architecture_enhancement.md
 │   ├── 08_iop_compass_yolo26_fdi_benchmark.md
-│   └── 09_modular_multimodel_pipeline_and_reporting.md
+│   ├── 09_modular_multimodel_pipeline_and_reporting.md
+│   ├── 10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md
+│   └── 11_sam_variants_and_dinodental_guide.md
 ├── src/
 │   └── dinodental/
 │       ├── data/                     # Dataset adapters, YOLO converters & patient splits
@@ -247,3 +249,13 @@ Detailed technical documentation and empirical benchmark analyses are available 
 - **[07. TP-MoE & ConvSwiGLU Architecture](docs/07_tp_moe_architecture_enhancement.md)**
 - **[08. IOP-Compass YOLO26 32-Class FDI Benchmark](docs/08_iop_compass_yolo26_fdi_benchmark.md)**
 - **[09. Modular Multi-Model Pipeline & Reporting](docs/09_modular_multimodel_pipeline_and_reporting.md)**
+- **[10. View-Specific YOLO26m (Wisdom Focal Loss) & Native 1024 MobileSAM](docs/10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md)**
+- **[11. SAM Variants & DinoDental Guide](docs/11_sam_variants_and_dinodental_guide.md)**
+
+### Latest Native `1024` Test Cohort Results (`N=100` Patients, Zero Leakage)
+
+| View | YOLO26m Precision / Recall | YOLO26m mAP@50 / 50-95 | Raw `mobile_sam.pt` DSC Mean (Med) | Post-Proc DSC Mean (Med) | Paper Table 1 DSC Mean (Med) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Upper Occlusal** | **`0.9843`** / `0.9796` | **`0.9905`** / **`0.9771`** | **`0.9697 ± 0.059`** (`0.9865`) | `0.9695 ± 0.061` (**`0.9867`**) | `0.9830 ± 0.036` (`0.9950`) |
+| **Lower Occlusal** | `0.9384` / **`0.9341`** | **`0.9506`** / **`0.9351`** | **`0.9450 ± 0.113`** (`0.9777`) | `0.9375 ± 0.121` (**`0.9778`**) | `0.9730 ± 0.060` (`0.9930`) |
+| **Frontal Smile** | **`0.9147`** / `0.9058` | `0.9531` / **`0.8879`** | **`0.9111 ± 0.081`** (**`0.9361`**) | `0.9008 ± 0.094` (`0.9356`) | `0.9200 ± 0.063` (`0.9310`) |

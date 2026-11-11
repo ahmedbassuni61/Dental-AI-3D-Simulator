@@ -56,6 +56,18 @@ class TestPipeline(unittest.TestCase):
         self.assertFalse(clean_masks[0][2, 2])  # speckle removed
         self.assertTrue((raster == 11).any())
 
+        # Cross-class overlap: default (None) keeps both; explicit threshold (0.45) suppresses lower-score mask
+        m_a = np.zeros((100, 100), dtype=bool)
+        m_a[20:60, 20:60] = True
+        m_b = np.zeros((100, 100), dtype=bool)
+        m_b[20:60, 22:62] = True
+        k_masks, k_fdis, _, _ = postprocess_instances([m_a, m_b], [46, 47], [0.60, 0.80], params=PostProcessParams())
+        self.assertEqual(sorted(k_fdis), [46, 47])
+        s_masks, s_fdis, _, _ = postprocess_instances(
+            [m_a, m_b], [46, 47], [0.60, 0.80], params=PostProcessParams(overlap_iou_threshold=0.45)
+        )
+        self.assertEqual(s_fdis, [47])
+
     def test_pipeline_inference_flow(self):
         if not SAMPLE_IMG.exists():
             self.skipTest(f"Sample image not found: {SAMPLE_IMG}")

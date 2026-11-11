@@ -59,7 +59,7 @@ class YoloToothDetector:
         self,
         weights: str | Path | dict[str, str | Path],
         device: str = "cpu",
-        conf: float = 0.25,
+        conf: float = 0.20,
         iou: float = 0.7,
         apply_fdi_postprocessing: bool = True,
     ):

@@ -19,6 +19,8 @@ This documentation records all research findings, model adaptations, architectur
 | **[7. TP-MoE & ConvSwiGLU Architecture](07_tp_moe_architecture_enhancement.md)** | Architectural upgrade transplanted from UETrack: Token-Pooling MoE, ConvSwiGLU neck, and micro-anchors. |
 | **[8. IOP-Compass YOLO26 32-Class FDI Benchmark](08_iop_compass_yolo26_fdi_benchmark.md)** | Full run benchmark: 93.5% mAP@50 and 89.5% Recall across all 32 individual permanent FDI tooth classes on 5,000 multi-view images. |
 | **[9. Modular Multi-Model Pipeline & Reporting](09_modular_multimodel_pipeline_and_reporting.md)** | Modular end-to-end architecture (Bite2Text inspired): view routing, YOLO-SAM tooth detection, odontogram analysis, DINOv2 per-tooth fault classification, and clinical report assembly. |
+| **[10. View-Specific YOLO26m (Wisdom Focal Loss) & Native 1024 MobileSAM](10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md)** | MOHESR-HPC benchmark on 100 hold-out test patients (`imgsz=1024`): **99.05% mAP@50** Upper / **95.06%** Lower / **95.31%** Front, plus Raw vs. Post-Processing MobileSAM DSC against *SegmentAnyTooth* Table 1. |
+| **[11. SAM Variants & DinoDental Guide](11_sam_variants_and_dinodental_guide.md)** | Comparison of SAM 1, MobileSAM, Light HQ-SAM, SAM 2/2.1, SAM 3/3.1, and EfficientSAM3, with DinoDental compatibility and recommendation table. |
 
 ---
 
@@ -63,6 +65,10 @@ This documentation records all research findings, model adaptations, architectur
 |    - 90.4% mAP@50 and 98.2% Patient Screening Sensitivity on multi-patient caries detection.      |
 |    - Turnkey Kaggle clinical UI with multi-perspective YOLO, SAM-B status, and odontogram reports. |
 +----------------------------------------------------------------------------------------------------+
+| 9. View-Specific YOLO26m (Wisdom-Weighted Focal Loss) & Native 1024 MobileSAM (N=100 Test Set)     |
+|    - Surpassed HF baselines at 1024: Upper 0.9905 mAP@50, Lower 0.9506 mAP@50, Front 0.9147 P.     |
+|    - End-to-End MobileSAM DSC: Upper 0.9867 Median (0.9697 Mean), Lower 0.9778 Med, Front 0.9361.  |
++----------------------------------------------------------------------------------------------------+
 ```
 
 ---
@@ -81,7 +87,9 @@ DinoDental/
 │   ├── 06_reproduction_guide.md
 │   ├── 07_tp_moe_architecture_enhancement.md
 │   ├── 08_iop_compass_yolo26_fdi_benchmark.md
-│   └── 09_modular_multimodel_pipeline_and_reporting.md
+│   ├── 09_modular_multimodel_pipeline_and_reporting.md
+│   ├── 10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md
+│   └── 11_sam_variants_and_dinodental_guide.md
 ├── src/
 │   └── dinodental/
 │       ├── data/                 # Adapters, YOLO exporters, patient splits & manifests
