@@ -1,27 +1,35 @@
-# 🦷 DinoDental: Modular Multi-Model Dental AI & Clinical Diagnostic Report Engine
+# 🦷 DinoDental: Multi-Model Dental AI & Clinical Diagnostic Report Engine
 
-[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-28%20Passing-brightgreen.svg)]()
+[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-47%20Passing-brightgreen.svg)]()
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-blue.svg)]()
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-orange.svg)]()
 [![HuggingFace](https://img.shields.io/badge/%F0%9F%A4%97%20Hub-DinoDental-yellow.svg)](https://huggingface.co/ahmedbassuni61/DinoDental)
 
-A clinical-grade, modular deep learning pipeline for multi-view intraoral photographs (IOPs) and dental diagnostics. Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into specialized modular networks:
+A clinical-grade, modular deep learning pipeline for multi-view intraoral photographs (IOPs), sub-millimeter tooth segmentation, dental caries detection, and automated clinical diagnostic report generation.
 
-1. **View-Specific Tooth FDI Detection**: Ultralytics YOLO trained on view-specific FDI taxonomies:
-   - **Frontal View**: 32 FDI classes (full permanent dentition)
-   - **Upper Occlusal View**: 16 maxillary FDI classes (`18..11, 21..28`)
-   - **Lower Occlusal View**: 16 mandibular FDI classes (`48..41, 31..38`)
-2. **Sub-Millimeter Tooth Segmentation**: Promptable Segment Anything Model (SAM / MobileSAM / SAM-HQ) guided by YOLO bounding boxes.
-3. **Odontogram & Missing Teeth Analysis**: Automatic permanent dentition inventory tracking across all 4 quadrants (`Q1..Q4`) and third molar eruption assessment.
-4. **DINOv2 Per-Tooth Fault Classification**: Vision Transformer (ViT-S/14, ViT-B/14, ViT-L/14) classifying pathologies directly on cropped tooth instances:
-   - `caries`: Active dental decay and cavitation
-   - `restoration`: Composite resin and amalgam fillings
-   - `crown`: Full-coverage prosthetic crowns
-   - `abrasion`: Enamel wear, abfraction, and attrition
-   - `calculus`: Supragingival and subgingival tartar
-   - `fracture`: Enamel and tooth structure cracks
-5. **Arch Alignment & Crowding Analysis**: Rule-based crowding estimation and midline displacement assessment.
-6. **Clinical Diagnostic Report Assembly**: Automated synthesis of findings into comprehensive diagnostic imaging reports (Markdown, narrative text, and structured JSON).
+Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into specialized modular networks:
+
+1. **Photographic View Classifier & 3-Model Auto-Routing** (`DentalViewClassifier`):
+   EfficientNet-B3 network automatically classifies input intraoral photographs into canonical perspectives and routes them to the corresponding view-specialized detector:
+   - **Frontal View**: Routed to Frontal model (32 FDI classes: `18..11, 21..28, 48..41, 31..38`)
+   - **Upper Occlusal View**: Routed to Maxillary model (16 FDI classes: `18..11, 21..28`)
+   - **Lower Occlusal View**: Routed to Mandibular model (16 FDI classes: `48..41, 31..38`)
+2. **View-Specific Tooth FDI Detection** (`YoloToothDetector`):
+   Ultralytics YOLO26m detectors trained with perspective-specific FDI taxonomies and sequence-aware post-processing (`post_0.15_0.15_iou_off`) to prevent bilateral quadrant inversion.
+3. **Sub-Millimeter Tooth Instance Segmentation** (`SamToothSegmenter`):
+   Promptable Segment Anything Model (SAM 2.1 Tiny `sam2.1_t.pt` / MobileSAM) guided by YOLO bounding boxes to isolate marginal boundaries of each individual tooth.
+4. **Odontogram & Missing Teeth Analysis** (`analyze_odontogram`):
+   Permanent dentition inventory tracking across all 4 quadrants (`Q1..Q4`), third molar (wisdom teeth `#18, #28, #38, #48`) assessment, and dentition completeness percentage.
+5. **DINOv3-Base Faster R-CNN Caries Detection** (`CariesDinoV3Detector`):
+   High-precision dental caries detector (`dinov3b_caries/best.pt`) powered by DINOv3-Base, identifying active decay lesions and cavitations (with clinical support for deciduous `d` vs. permanent `D` lesions).
+6. **Spatial Pathology-to-Tooth Binding** (`attach_faults_to_instances`):
+   Spatial intersection, containment scoring, and SAM mask bonuses that link detected caries directly to specific FDI tooth instances.
+7. **Arch Alignment & Crowding Analysis** (`ArchAlignmentResult`):
+   Automated crowding assessment and dental midline displacement estimation.
+8. **Clinical Diagnostic Report Assembly** (`generate_dental_report`):
+   Automated synthesis of all findings into comprehensive clinical diagnostic imaging reports (Markdown narrative and structured JSON).
+9. **Interactive Gradio Clinical Web Application** (`app_gradio.py`):
+   Real-time clinical dashboard with automated view routing, interactive overlays (YOLO boxes, SAM masks, Caries heatmap), odontogram table, and one-click report downloads.
 
 ---
 
@@ -29,15 +37,61 @@ A clinical-grade, modular deep learning pipeline for multi-view intraoral photog
 
 ```mermaid
 flowchart TD
-    A["Intraoral Photographs (Front, Upper, Lower)"] --> B["View-Specific YOLO Detectors<br/>Front: 32 FDI | Upper: 16 FDI | Lower: 16 FDI"]
-    B --> C["Promptable SAM Segmenter<br/>Sub-Millimeter Tooth Masks"]
-    C --> D["Odontogram Analyzer<br/>Quadrant Breakdown & Missing Teeth"]
-    C --> E["DINOv2 Vision Transformer<br/>Direct Tooth Crop Classification"]
-    D --> F["attach_faults_to_instances()<br/>Bind Pathologies to FDI Tooth Instances"]
-    E --> F
-    F --> G["DentalReportGenerator<br/>Comprehensive Clinical Diagnostic Report"]
-    Arch["Arch Alignment & Crowding Analyzer"] --> G
+    Img["Intraoral Photograph (Front / Upper / Lower)"] --> VCls["View Classifier (EfficientNet-B3)<br/>Auto-Routes to Specialized Model"]
+    
+    subgraph Routing ["Perspective-Specialized Tooth Localization"]
+        VCls -->|"Front"| YFront["YOLO26m Frontal (32 FDI)"]
+        VCls -->|"Upper"| YUpper["YOLO26m Upper (16 FDI)"]
+        VCls -->|"Lower"| YLower["YOLO26m Lower (16 FDI)"]
+    end
+    
+    YFront & YUpper & YLower --> SAM["SAM 2.1 Tiny Segmenter<br/>Prompted by YOLO Boxes"]
+    SAM --> ToothInstances["Individual FDI Tooth Instances<br/>(BBoxes, Masks, FDI Numbers)"]
+    
+    ToothInstances --> Odontogram["Odontogram Engine<br/>Missing Teeth & Q1-Q4 Inventory"]
+    
+    Img --> CariesDet["DINOv3-Base Caries Detector<br/>Faster R-CNN (dinov3b_caries/best.pt)"]
+    CariesDet --> CariesLesions["Detected Caries Lesions<br/>(Bounding Boxes & Confidences)"]
+    
+    ToothInstances & CariesLesions --> SpatialBinding["Spatial Mask-Aware Binding<br/>attach_faults_to_instances()"]
+    
+    ToothInstances --> ArchCrowding["Arch Crowding & Midline Analyzer"]
+    
+    Odontogram & SpatialBinding & ArchCrowding --> Report["Clinical Diagnostic Report Generator<br/>(Markdown, Narrative & JSON)"]
+    Report --> Gradio["Interactive Gradio Web Dashboard<br/>(app_gradio.py)"]
 ```
+
+---
+
+## 📊 Empirical Benchmarks
+
+### 1. Strict FDI-24 Benchmark vs. Bitemark / Yoonha Eo ($N=300$ Held-Out Test Images)
+
+Both systems evaluated across **300 held-out patient images** ($N=100$ per view, patient-disjoint split) on the 24 overlapping FDI classes under strict Hungarian bipartite matching:
+
+| View | Model Architecture | Resolution | Strict FDI-24 Mean DSC | Strict FDI-24 Median DSC | Strict FDI-24 F1 | Matched Mean DSC | Agnostic Mean DSC |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Upper Occlusal** | **DinoDental (YOLO26m + SAM 2.1 Tiny)** | **1024** | **`0.9731`** | **`0.9876`** | **`0.9854`** | **`0.9852`** | **`0.9826`** |
+| Upper Occlusal | Bitemark (YOLO11m-seg) | 768 | `0.8472` | `0.8853` | `0.8679` | `0.9367` | `0.9059` |
+| Upper Occlusal | Bitemark (YOLO11m-seg) | 1024 | `0.8199` | `0.8137` | `0.8513` | `0.9291` | `0.8743` |
+| **Lower Occlusal** | **DinoDental (YOLO26m + SAM 2.1 Tiny)** | **1024** | **`0.9576`** | **`0.9848`** | **`0.9623`** | **`0.9824`** | **`0.9695`** |
+| Lower Occlusal | Bitemark (YOLO11m-seg) | 768 | `0.7739` | `0.7990` | `0.8110` | `0.9174` | `0.8617` |
+| Lower Occlusal | Bitemark (YOLO11m-seg) | 1024 | `0.7782` | `0.8049` | `0.8032` | `0.9299` | `0.8668` |
+| **Frontal View** | **DinoDental (YOLO26m + SAM 2.1 Tiny)** | **1024** | **`0.9244`** | **`0.9653`** | **`0.9247`** | **`0.9523`** | **`0.9535`** |
+| Frontal View | Bitemark (YOLO11m-seg) | 768 | `0.6037` | `0.6328` | `0.7510` | `0.9324` | `0.6431` |
+| Frontal View | Bitemark (YOLO11m-seg) | 1024 | `0.6107` | `0.6385` | `0.7523` | `0.9406` | `0.6530` |
+
+- **Upper Occlusal**: DinoDental leads with **`0.9731`** vs. Bitemark's `0.8472` (**$+12.6\%$ absolute gain**).
+- **Lower Occlusal**: DinoDental achieves **`0.9576`** vs. Bitemark's `0.7782` (**$+17.9\%$ absolute gain**).
+- **Frontal View**: DinoDental achieves **`0.9244`** vs. Bitemark's `0.6107` (**$+31.4\%$ absolute gain**).
+
+### 2. Native `1024` Test Cohort Results ($N=100$ Patients, Zero Leakage)
+
+| View | YOLO26m Precision / Recall | YOLO26m mAP@50 / 50-95 | Raw `mobile_sam.pt` DSC Mean (Med) | Post-Proc DSC Mean (Med) | Paper Table 1 DSC Mean (Med) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Upper Occlusal** | **`0.9843`** / `0.9796` | **`0.9905`** / **`0.9771`** | **`0.9697 ± 0.059`** (`0.9865`) | `0.9695 ± 0.061` (**`0.9867`**) | `0.9830 ± 0.036` (`0.9950`) |
+| **Lower Occlusal** | `0.9384` / **`0.9341`** | **`0.9506`** / **`0.9351`** | **`0.9450 ± 0.113`** (`0.9777`) | `0.9375 ± 0.121` (**`0.9778`**) | `0.9730 ± 0.060` (`0.9930`) |
+| **Frontal Smile** | **`0.9147`** / `0.9058` | `0.9531` / **`0.8879`** | **`0.9111 ± 0.081`** (**`0.9361`**) | `0.9008 ± 0.094` (`0.9356`) | `0.9200 ± 0.063` (`0.9310`) |
 
 ---
 
@@ -57,7 +111,10 @@ DinoDental/
 │   ├── 08_iop_compass_yolo26_fdi_benchmark.md
 │   ├── 09_modular_multimodel_pipeline_and_reporting.md
 │   ├── 10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md
-│   └── 11_sam_variants_and_dinodental_guide.md
+│   ├── 11_sam_variants_and_dinodental_guide.md
+│   ├── 12_bitemark_yoloseg_vs_dinodental_benchmark.md   # Strict FDI-24 empirical comparison
+│   └── benchmarks/
+│       └── bitemark_compare_results.json               # Full JSON benchmark metrics
 ├── src/
 │   └── dinodental/
 │       ├── data/                     # Dataset adapters, YOLO converters & patient splits
@@ -70,36 +127,43 @@ DinoDental/
 │       │   ├── matching.py           # 1-to-1 Hungarian bipartite matching
 │       │   └── metrics.py            # Micro-pooled FDI-aware instance F1
 │       ├── models/                   # Modular neural network wrappers
-│       │   ├── fault_encoder.py      # DINOv2 backbone & multi-label fault classifier
-│       │   ├── sam_segmenter.py      # Promptable SAM / MobileSAM / SAM-HQ
+│       │   ├── caries_detector.py    # DINOv3-Base Faster R-CNN Caries detector
+│       │   ├── fault_encoder.py      # Spatial caries-to-tooth instance mapper
+│       │   ├── sam_segmenter.py      # Promptable SAM 2.1 Tiny / MobileSAM / SAM-HQ
+│       │   ├── sam2_finetune.py      # SAM 2 fine-tuning and LoRA adapter
 │       │   ├── tooth_pipeline.py     # ToothFdiPipeline (YOLO + SAM)
-│       │   ├── view_classifier.py    # Multi-view classifier & Hungarian routing
+│       │   ├── view_classifier.py    # EfficientNet-B3 3-model auto-routing classifier
 │       │   └── yolo_detector.py      # View-specific YOLO detector (front, upper, lower)
 │       ├── odontogram/               # Permanent dentition & arch analysis
 │       │   ├── arch.py               # Crowding estimation & midline deviation
 │       │   └── fdi.py                # FDI tooth numbering & missing teeth analyzer
 │       ├── postprocess/              # Deterministic clinical post-processing rules
-│       │   └── rules.py              # Spatial overlap resolution & boundary cleanup
+│       │   └── rules.py              # Sequence swap & boundary cleanup (post_0.15_0.15_iou_off)
 │       ├── report/                   # Clinical diagnostic report engine
 │       │   ├── generator.py          # Clinical report narrative & Markdown assembler
 │       │   └── schema.py             # Finding, ToothWithFaults, DentalReport schemas
 │       ├── utils/                    # Hugging Face sync, W&B logger, visualization
 │       │   ├── drive_downloader.py   # Dataset acquisition utility
 │       │   ├── hf_hub.py             # Automated HF checkpoint synchronization
-│       │   ├── visualization.py      # 45-degree tilted FDI label & mask overlays
+│       │   ├── visualization.py      # Tilted FDI label & mask overlays
 │       │   └── wandb_logger.py       # Weights & Biases telemetry streaming
 │       └── pipeline.py               # DinoDentalPipeline end-to-end orchestrator
-├── tests/                            # Complete unit test suite (28 passing tests)
+├── tests/                            # Complete unit test suite (47 passing tests)
 │   ├── test_adapter.py
 │   ├── test_converter.py
+│   ├── test_gradio_integration.py    # Gradio UI & view auto-routing integration test
 │   ├── test_hf_sync.py
 │   ├── test_matching_metrics.py
-│   ├── test_modular_pipeline.py      # End-to-end multi-view & fault pipeline test
+│   ├── test_modular_pipeline.py      # End-to-end multi-view & caries pipeline test
 │   ├── test_odontogram_report.py     # FDI, missing teeth, and report engine test
 │   ├── test_pipeline.py
-│   ├── test_roi_fault.py             # DINOv2 fault classification test
+│   ├── test_roi_fault.py
+│   ├── test_sam2_finetune.py         # SAM 2 LoRA fine-tuning unit tests
 │   └── test_view_models.py           # 32 / 16 / 16 FDI mapping & SAM test
-└── yolo-sam2.ipynb                   # Turnkey distributed Kaggle training notebook
+├── app_gradio.py                     # Interactive Gradio Clinical Web Application
+└── scripts/hpc/
+    ├── run_gradio.slurm              # HPC launch script for Gradio Web App
+    └── compare_bitemark.slurm        # HPC replication script for Bitemark benchmark
 ```
 
 ---
@@ -115,76 +179,79 @@ pip install -r dinov3_environment_requirements.txt
 pip install -e .
 ```
 
-### 2. End-to-End Diagnostic Inference
+### 2. Launch Interactive Gradio Web Application
+
+```bash
+# Run locally (CPU or CUDA)
+python app_gradio.py --device cuda:0 --server-port 7860
+
+# Or submit as a Slurm job on HPC cluster
+sbatch scripts/hpc/run_gradio.slurm
+```
+
+The Gradio web application provides:
+- **⚡ Auto-Detect (View Classifier)**: Automatically classifies the photographic perspective and routes to the specialized model.
+- **Side-by-Side Visualizations**: Segmented tooth masks, YOLO detection boxes, DINOv3 caries lesions.
+- **Interactive Odontogram**: Missing teeth identification and quadrant status breakdown.
+- **Downloadable Clinical Report**: Full clinical narrative in Markdown and structured JSON.
+
+### 3. Programmatic End-to-End Diagnostic Inference
 
 ```python
 from dinodental import DinoDentalPipeline, DentalCaseInput
 
-# Initialize pipeline with view-specific trained weights and DINOv2
+# Initialize pipeline with view-specific weights, SAM 2.1 Tiny, and DINOv3 Caries
 pipeline = DinoDentalPipeline.build_with_view_weights(
-    view_weights={
-        "front": "weights/best_front.pt",   # 32 FDI classes
-        "upper": "weights/best_upper.pt",   # 16 FDI classes
-        "lower": "weights/best_lower.pt",   # 16 FDI classes
-    },
-    sam_weights="sam_b.pt",
-    dinov2_backbone="dinov2_vits14",
-    fault_threshold=0.50,
+    device="cuda:0",
+    yolo_conf=0.15,
+    caries_score_thr=0.25,
 )
 
-# Run full diagnosis on a multi-view case
-case_input = DentalCaseInput(
-    case_id="PATIENT_0042",
-    images={
-        "front": "data/patient_0042_front.png",
-        "upper": "data/patient_0042_upper.png",
-        "lower": "data/patient_0042_lower.png",
-    },
+# Run full diagnosis on a single photograph (with automatic view classification)
+output = pipeline.run_image(
+    image="data/sample_intraoral.png",
+    view_label="auto",  # Automatically classifies front, upper, or lower
+    case_id="PATIENT_0103",
 )
 
-output = pipeline.run_case(case_input)
-
-# View clinical diagnostic report
+# Access clinical diagnostic report
 print(output.report.full_text)
 ```
 
-### 3. Sample Clinical Diagnostic Report
+### 4. Sample Clinical Diagnostic Report
 
 ```markdown
 # Dental Diagnostic Imaging & Odontogram Report
 
-**Case / Patient ID:** `PATIENT_0042`  
-**Views Evaluated:** `front`, `upper`, `lower`  
-**Completeness:** 28/32 Permanent Teeth (87.5%)  
+**Case / Patient ID:** `PATIENT_0103`  
+**Views Evaluated:** `lower`  
+**Completeness:** 14/16 Mandibular Teeth (87.5%)  
 
 ---
 
 ## 1. Dentition Status & Odontogram
 
-- **Present Permanent Teeth (28):** #17, #16, #15, #14, #13, #12, #11, #21, #22, #23, #24, #25, #26, #27, #37, #36, #35, #34, #33, #32, #31, #41, #42, #43, #44, #45, #46, #47
-- **Missing Teeth (4):** #18, #28, #38, #48
-- **Third Molars (Wisdom Teeth):** #18: Absent, #28: Absent, #38: Absent, #48: Absent
+- **Present Teeth (14):** #47, #46, #44, #43, #42, #41, #31, #32, #33, #34, #35, #36, #37, #38
+- **Missing Teeth (2):** #48, #45
+- **Third Molars (Wisdom Teeth):** #48: Absent, #38: Present
 
 ### Quadrant Breakdown
-- **Maxillary Right (Q1):** Present: [#17, #16, #15, #14, #13, #12, #11] | Missing: [#18]
-- **Maxillary Left (Q2):** Present: [#21, #22, #23, #24, #25, #26, #27] | Missing: [#28]
-- **Mandibular Left (Q3):** Present: [#31, #32, #33, #34, #35, #36, #37] | Missing: [#38]
-- **Mandibular Right (Q4):** Present: [#41, #42, #43, #44, #45, #46, #47] | Missing: [#48]
+- **Mandibular Left (Q3):** Present: [#31, #32, #33, #34, #35, #36, #37, #38] | Missing: []
+- **Mandibular Right (Q4):** Present: [#41, #42, #43, #44, #46, #47] | Missing: [#48, #45]
 
 ---
 
-## 2. Tooth-by-Tooth Pathology Findings (DINOv2)
+## 2. Tooth-by-Tooth Pathology Findings (DINOv3)
 
-| FDI | Anatomical Name | Detected Fault(s) | Severity | Highest Confidence |
+| FDI | Anatomical Name | Detected Pathology | Severity | Highest Confidence |
 |:---:|:---|:---|:---:|:---:|
-| **#16** | Maxillary Right First Molar (FDI #16) | • **Caries** (92.4%)<br>• **Restoration** (86.1%) | Severe<br>Moderate | 92.4% |
-| **#41** | Mandibular Right Central Incisor (FDI #41) | • **Calculus** (74.2%) | Moderate | 74.2% |
+| **#46** | Mandibular Right First Molar (FDI #46) | • **Dental Caries** (88.4%) | Detected | 88.4% |
+| **#36** | Mandibular Left First Molar (FDI #36)  | • **Dental Caries** (79.2%) | Detected | 79.2% |
 
 ---
 
 ## 3. Arch Alignment & Occlusion
 
-- **Maxillary Arch Crowding:** `Mild`
 - **Mandibular Arch Crowding:** `None`
 - **Dental Midline Status:** `Centered` (displacement: `0.0 mm`)
 
@@ -192,70 +259,26 @@ print(output.report.full_text)
 
 ## 4. Clinical Impressions & Recommendations
 
-1. **Restorative Intervention:** Dental caries identified on #16. Recommend clinical radiographic bitewing confirmation and appropriate restorative treatment.
-2. **Periodontal Maintenance:** Supragingival/subgingival calculus observed on #41. Recommend scaling and prophylaxis.
+1. **Restorative Intervention:** Active dental caries identified on #46, #36. Recommend radiographic bitewing confirmation and restorative intervention.
+2. **Missing Tooth Assessment:** #45 is absent. Evaluate for prior extraction or congenitally missing tooth.
 ```
-
----
-
-## 🔬 Clinical Dual-Model Diagnostics & Odontogram UI
-
-DinoDental features an interactive, end-to-end clinical diagnostic cell for Kaggle and Jupyter notebooks. It brings together **YOLO FDI Tooth Localization**, **DINOv3-Base Caries Detection**, **SAM-B Instance Status Segmentation**, and the **Automated Odontogram Report Generator**.
-
-### 1. Mandibular Arch Diagnosis (Missing Tooth #45 Detected)
-
-![Mandibular Arch Clinical Diagnosis](docs/assets/clinical_diagnostics_lower_arch.png)
-
-- **Perspective Routing**: Specialized Mandibular Model (`yolo26m_views/lower`)
-- **Missing Tooth Identification**: Correctly diagnoses **Missing Tooth #45** (Second Premolar) on Quadrant 4.
-- **Pathology Segmentation**:
-  - Teeth `#38`, `#37`, `#36`, `#46`, `#47`, `#48` highlighted in **RED** (Active Caries).
-  - Intact tooth `#35` preserved as **GREEN** (Sound) via dominant host mask matching.
-
----
-
-### 2. Maxillary Arch Diagnosis (100% Upper Dentition Completeness)
-
-![Maxillary Arch Clinical Diagnosis](docs/assets/clinical_diagnostics_upper_arch.png)
-
-- **Perspective Routing**: Specialized Maxillary Model (`yolo26m_views/upper`)
-- **Dentition Completeness**: Full 16/16 maxillary teeth present (**100.0%**), third molars `#18` and `#28` erupted.
-- **Pathology Segmentation**: Molar/premolar lesions segmented in **RED**, healthy anterior incisors in **GREEN**.
 
 ---
 
 ## 🧪 Testing
 
-Run the full automated test suite (28 tests):
+Run the automated test suite (47 tests):
 
 ```bash
 python -m unittest discover tests -v
 ```
 
-All 28 tests verify coordinate conversion, FDI numbering, multi-view splitting, Hungarian matching, DINOv2 fault classification, and end-to-end report assembly.
-
----
-
-## 📖 Complete Documentation
-
-Detailed technical documentation and empirical benchmark analyses are available in **[`docs/`](docs/README.md)**:
-
-- **[01. Overview & Architecture](docs/01_overview_and_architecture.md)**
-- **[02. AlphaDent Dataset & Preprocessing](docs/02_dataset_and_alphadent.md)**
-- **[03. Benchmarks & Results (9-Class vs. 4-Class)](docs/03_benchmarks_and_results.md)**
-- **[04. Small Object Detection Analysis](docs/04_small_object_detection.md)**
-- **[05. Hugging Face Hub Integration & UI](docs/05_huggingface_and_inference_ui.md)**
-- **[06. Step-by-Step Reproduction Guide](docs/06_reproduction_guide.md)**
-- **[07. TP-MoE & ConvSwiGLU Architecture](docs/07_tp_moe_architecture_enhancement.md)**
-- **[08. IOP-Compass YOLO26 32-Class FDI Benchmark](docs/08_iop_compass_yolo26_fdi_benchmark.md)**
-- **[09. Modular Multi-Model Pipeline & Reporting](docs/09_modular_multimodel_pipeline_and_reporting.md)**
-- **[10. View-Specific YOLO26m (Wisdom Focal Loss) & Native 1024 MobileSAM](docs/10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md)**
-- **[11. SAM Variants & DinoDental Guide](docs/11_sam_variants_and_dinodental_guide.md)**
-
-### Latest Native `1024` Test Cohort Results (`N=100` Patients, Zero Leakage)
-
-| View | YOLO26m Precision / Recall | YOLO26m mAP@50 / 50-95 | Raw `mobile_sam.pt` DSC Mean (Med) | Post-Proc DSC Mean (Med) | Paper Table 1 DSC Mean (Med) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Upper Occlusal** | **`0.9843`** / `0.9796` | **`0.9905`** / **`0.9771`** | **`0.9697 ± 0.059`** (`0.9865`) | `0.9695 ± 0.061` (**`0.9867`**) | `0.9830 ± 0.036` (`0.9950`) |
-| **Lower Occlusal** | `0.9384` / **`0.9341`** | **`0.9506`** / **`0.9351`** | **`0.9450 ± 0.113`** (`0.9777`) | `0.9375 ± 0.121` (**`0.9778`**) | `0.9730 ± 0.060` (`0.9930`) |
-| **Frontal Smile** | **`0.9147`** / `0.9058` | `0.9531` / **`0.8879`** | **`0.9111 ± 0.081`** (**`0.9361`**) | `0.9008 ± 0.094` (`0.9356`) | `0.9200 ± 0.063` (`0.9310`) |
+All 47 tests verify:
+- View-specific FDI class mappings (32 front, 16 upper, 16 lower)
+- EfficientNet-B3 3-model auto-routing classifier
+- SAM 2.1 Tiny instance segmentation and LoRA fine-tuning
+- DINOv3-Base caries detector checkpoint resolution and classification
+- Spatial mask-aware caries-to-tooth instance binding
+- Hungarian bipartite matching and micro-pooled metrics
+- Odontogram quadrant breakdown and missing teeth identification
+- Gradio interface components and end-to-end pipeline execution

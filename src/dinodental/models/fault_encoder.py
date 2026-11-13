@@ -316,7 +316,18 @@ def assign_detected_faults_to_teeth(
             containment = inter_area / fault_area
             center_inside = (tx1 <= fcx <= tx2) and (ty1 <= fcy <= ty2)
 
-            overlap_score = containment + (0.5 if center_inside else 0.0)
+            mask_bonus = 0.0
+            if tooth.mask is not None and isinstance(tooth.mask, np.ndarray) and tooth.mask.ndim == 2 and tooth.mask.any():
+                mh, mw = tooth.mask.shape[:2]
+                mx1 = max(0, min(mw, int(round(fx1))))
+                my1 = max(0, min(mh, int(round(fy1))))
+                mx2 = max(mx1, min(mw, int(round(fx2))))
+                my2 = max(my1, min(mh, int(round(fy2))))
+                if mx2 > mx1 and my2 > my1:
+                    m_pixels = float(np.sum(tooth.mask[my1:my2, mx1:mx2]))
+                    mask_bonus = min(0.35, m_pixels / fault_area)
+
+            overlap_score = containment + (0.5 if center_inside else 0.0) + mask_bonus
 
             if overlap_score > best_score:
                 best_score = overlap_score

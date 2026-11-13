@@ -20,3 +20,4 @@ tooth_rois/
 # Secrets and credentials
 *secrets*
 *.env
+sftp_*.txt

@@ -21,6 +21,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[9. Modular Multi-Model Pipeline & Reporting](09_modular_multimodel_pipeline_and_reporting.md)** | Modular end-to-end architecture (Bite2Text inspired): view routing, YOLO-SAM tooth detection, odontogram analysis, DINOv2 per-tooth fault classification, and clinical report assembly. |
 | **[10. View-Specific YOLO26m (Wisdom Focal Loss) & Native 1024 MobileSAM](10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md)** | MOHESR-HPC benchmark on 100 hold-out test patients (`imgsz=1024`): **99.05% mAP@50** Upper / **95.06%** Lower / **95.31%** Front, plus Raw vs. Post-Processing MobileSAM DSC against *SegmentAnyTooth* Table 1. |
 | **[11. SAM Variants & DinoDental Guide](11_sam_variants_and_dinodental_guide.md)** | Comparison of SAM 1, MobileSAM, Light HQ-SAM, SAM 2/2.1, SAM 3/3.1, and EfficientSAM3, with DinoDental compatibility and recommendation table. |
+| **[12. DinoDental vs. Bitemark (Yoonha Eo et al.) Benchmark](12_bitemark_yoloseg_vs_dinodental_benchmark.md)** | 300-image strict FDI-24 empirical comparison against Yoonha Eo's YOLO11m-seg: **+12.6%** Upper (0.9731 vs 0.8472), **+17.9%** Lower (0.9576 vs 0.7782), **+31.4%** Front (0.9244 vs 0.6107). |
 
 ---
 
@@ -68,6 +69,15 @@ This documentation records all research findings, model adaptations, architectur
 | 9. View-Specific YOLO26m (Wisdom-Weighted Focal Loss) & Native 1024 MobileSAM (N=100 Test Set)     |
 |    - Surpassed HF baselines at 1024: Upper 0.9905 mAP@50, Lower 0.9506 mAP@50, Front 0.9147 P.     |
 |    - End-to-End MobileSAM DSC: Upper 0.9867 Median (0.9697 Mean), Lower 0.9778 Med, Front 0.9361.  |
++----------------------------------------------------------------------------------------------------+
+| 10. Strict FDI-24 Benchmark vs. Yoonha Eo Bitemark (300 Test Images, N=100 Per View)               |
+|    - Upper Arch Mean DSC: 0.9731 (DinoDental) vs. 0.8472 (Bitemark) (+12.6% absolute gain).        |
+|    - Lower Arch Mean DSC: 0.9576 (DinoDental) vs. 0.7782 (Bitemark) (+17.9% absolute gain).        |
+|    - Front View Mean DSC: 0.9244 (DinoDental) vs. 0.6107 (Bitemark) (+31.4% absolute gain).        |
++----------------------------------------------------------------------------------------------------+
+| 11. Multi-View Auto-Routing Gradio Web Application (app_gradio.py)                                 |
+|    - EfficientNet-B3 automated view classification routing across specialized 32/16/16 view models.|
+|    - Real-time interactive dashboard with YOLO boxes, SAM 2.1 masks, DINOv3 caries, and reports.   |
 +----------------------------------------------------------------------------------------------------+
 ```
 

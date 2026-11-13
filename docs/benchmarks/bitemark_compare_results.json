@@ -1,0 +1,212 @@
+{
+  "front": {
+    "dinodental_yolo26m_sam2t_1024": {
+      "n_images": 100,
+      "ms_per_img": 4587.5,
+      "fdi24": {
+        "mean_dsc": 0.9244,
+        "median_dsc": 0.9653,
+        "iqr_dsc": 0.0537,
+        "fdi_p": 0.91,
+        "fdi_r": 0.9398,
+        "fdi_f1": 0.9247,
+        "gt_teeth": 2259,
+        "pred_teeth": 2333,
+        "tp_fdi": 2123
+      },
+      "matched_mean_dsc": 0.9523,
+      "agnostic_mean_dsc": 0.9535
+    },
+    "bitemark_yolo11m_768_conf0.20": {
+      "n_images": 100,
+      "ms_per_img": 192.1,
+      "fdi24": {
+        "mean_dsc": 0.6027,
+        "median_dsc": 0.6325,
+        "iqr_dsc": 0.0572,
+        "fdi_p": 0.925,
+        "fdi_r": 0.633,
+        "fdi_f1": 0.7516,
+        "gt_teeth": 2259,
+        "pred_teeth": 1546,
+        "tp_fdi": 1430
+      },
+      "matched_mean_dsc": 0.9341,
+      "agnostic_mean_dsc": 0.6412
+    },
+    "bitemark_yolo11m_768_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 192.1,
+      "fdi24": {
+        "mean_dsc": 0.6037,
+        "median_dsc": 0.6328,
+        "iqr_dsc": 0.0572,
+        "fdi_p": 0.922,
+        "fdi_r": 0.6335,
+        "fdi_f1": 0.751,
+        "gt_teeth": 2259,
+        "pred_teeth": 1552,
+        "tp_fdi": 1431
+      },
+      "matched_mean_dsc": 0.9324,
+      "agnostic_mean_dsc": 0.6431
+    },
+    "bitemark_yolo11m_1024_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 185.5,
+      "fdi24": {
+        "mean_dsc": 0.6107,
+        "median_dsc": 0.6385,
+        "iqr_dsc": 0.0557,
+        "fdi_p": 0.9194,
+        "fdi_r": 0.6366,
+        "fdi_f1": 0.7523,
+        "gt_teeth": 2259,
+        "pred_teeth": 1564,
+        "tp_fdi": 1438
+      },
+      "matched_mean_dsc": 0.9406,
+      "agnostic_mean_dsc": 0.653
+    }
+  },
+  "upper": {
+    "dinodental_yolo26m_sam2t_1024": {
+      "n_images": 100,
+      "ms_per_img": 2640.4,
+      "fdi24": {
+        "mean_dsc": 0.9731,
+        "median_dsc": 0.9876,
+        "iqr_dsc": 0.004,
+        "fdi_p": 0.9845,
+        "fdi_r": 0.9862,
+        "fdi_f1": 0.9854,
+        "gt_teeth": 1162,
+        "pred_teeth": 1164,
+        "tp_fdi": 1146
+      },
+      "matched_mean_dsc": 0.9852,
+      "agnostic_mean_dsc": 0.9826
+    },
+    "bitemark_yolo11m_768_conf0.20": {
+      "n_images": 100,
+      "ms_per_img": 144.9,
+      "fdi24": {
+        "mean_dsc": 0.8463,
+        "median_dsc": 0.8853,
+        "iqr_dsc": 0.161,
+        "fdi_p": 0.8591,
+        "fdi_r": 0.8812,
+        "fdi_f1": 0.87,
+        "gt_teeth": 1162,
+        "pred_teeth": 1192,
+        "tp_fdi": 1024
+      },
+      "matched_mean_dsc": 0.9375,
+      "agnostic_mean_dsc": 0.9036
+    },
+    "bitemark_yolo11m_768_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 144.9,
+      "fdi24": {
+        "mean_dsc": 0.8472,
+        "median_dsc": 0.8853,
+        "iqr_dsc": 0.1618,
+        "fdi_p": 0.8542,
+        "fdi_r": 0.8821,
+        "fdi_f1": 0.8679,
+        "gt_teeth": 1162,
+        "pred_teeth": 1200,
+        "tp_fdi": 1025
+      },
+      "matched_mean_dsc": 0.9367,
+      "agnostic_mean_dsc": 0.9059
+    },
+    "bitemark_yolo11m_1024_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 145.3,
+      "fdi24": {
+        "mean_dsc": 0.8199,
+        "median_dsc": 0.8137,
+        "iqr_dsc": 0.0884,
+        "fdi_p": 0.855,
+        "fdi_r": 0.8477,
+        "fdi_f1": 0.8513,
+        "gt_teeth": 1162,
+        "pred_teeth": 1152,
+        "tp_fdi": 985
+      },
+      "matched_mean_dsc": 0.9291,
+      "agnostic_mean_dsc": 0.8743
+    }
+  },
+  "lower": {
+    "dinodental_yolo26m_sam2t_1024": {
+      "n_images": 100,
+      "ms_per_img": 2507.6,
+      "fdi24": {
+        "mean_dsc": 0.9576,
+        "median_dsc": 0.9848,
+        "iqr_dsc": 0.0078,
+        "fdi_p": 0.9582,
+        "fdi_r": 0.9665,
+        "fdi_f1": 0.9623,
+        "gt_teeth": 1163,
+        "pred_teeth": 1173,
+        "tp_fdi": 1124
+      },
+      "matched_mean_dsc": 0.9824,
+      "agnostic_mean_dsc": 0.9695
+    },
+    "bitemark_yolo11m_768_conf0.20": {
+      "n_images": 100,
+      "ms_per_img": 134.1,
+      "fdi24": {
+        "mean_dsc": 0.7739,
+        "median_dsc": 0.799,
+        "iqr_dsc": 0.1641,
+        "fdi_p": 0.8117,
+        "fdi_r": 0.8117,
+        "fdi_f1": 0.8117,
+        "gt_teeth": 1163,
+        "pred_teeth": 1163,
+        "tp_fdi": 944
+      },
+      "matched_mean_dsc": 0.9183,
+      "agnostic_mean_dsc": 0.8617
+    },
+    "bitemark_yolo11m_768_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 134.1,
+      "fdi24": {
+        "mean_dsc": 0.7739,
+        "median_dsc": 0.799,
+        "iqr_dsc": 0.1641,
+        "fdi_p": 0.8103,
+        "fdi_r": 0.8117,
+        "fdi_f1": 0.811,
+        "gt_teeth": 1163,
+        "pred_teeth": 1165,
+        "tp_fdi": 944
+      },
+      "matched_mean_dsc": 0.9174,
+      "agnostic_mean_dsc": 0.8617
+    },
+    "bitemark_yolo11m_1024_conf0.15": {
+      "n_images": 100,
+      "ms_per_img": 148.6,
+      "fdi24": {
+        "mean_dsc": 0.7782,
+        "median_dsc": 0.8049,
+        "iqr_dsc": 0.0904,
+        "fdi_p": 0.7975,
+        "fdi_r": 0.8091,
+        "fdi_f1": 0.8032,
+        "gt_teeth": 1163,
+        "pred_teeth": 1180,
+        "tp_fdi": 941
+      },
+      "matched_mean_dsc": 0.9299,
+      "agnostic_mean_dsc": 0.8668
+    }
+  }
+}

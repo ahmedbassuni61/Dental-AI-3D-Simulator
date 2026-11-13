@@ -24,6 +24,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from dinodental.data.adapter import parse_annotation
 from dinodental.data.converter_yolo import ALL_FDI_LABELS, VIEW_CLASS_TO_FDI, VIEW_FDI_LABELS
+from dinodental.models.sam2_finetune import load_ultralytics_sam
 from dinodental.postprocess.rules import PostProcessParams, postprocess_instances
 
 WISDOM_FDIS = {18, 28, 38, 48}
@@ -241,13 +242,15 @@ def main():
     parser.add_argument("--max-patients", type=int, default=100, help="Number of test patients to evaluate")
     parser.add_argument("--device", type=str, default="0", help="CUDA device")
     parser.add_argument("--imgsz", type=int, default=1024, help="YOLO inference resolution (default: 1024)")
+    parser.add_argument("--sam-weights", type=str, default="mobile_sam.pt", help="SAM checkpoint path/name")
+    parser.add_argument("--out-prefix", type=str, default="mobilesam", help="Output JSON filename prefix")
     parser.add_argument("--postproc", action="store_true", help="Apply DinoDental FDI + mask post-processing")
     parser.add_argument("--compare-postproc", action="store_true", help="Evaluate both Raw and Post-Processed side-by-side")
     parser.add_argument("--save-visuals", action="store_true", default=True, help="Save overlay visualizations")
     args = parser.parse_args()
 
     print("=" * 100)
-    print(f"   Evaluating YOLO26m (imgsz={args.imgsz}) + MobileSAM End-to-End Pixel DSC on Test Set")
+    print(f"   Evaluating YOLO26m (imgsz={args.imgsz}) + {args.sam_weights} End-to-End Pixel DSC on Test Set")
     print("=" * 100)
 
     raw_dir = Path("/scratch/alexgp008/IOP-Compass")
@@ -255,7 +258,7 @@ def main():
     out_dir = REPO_ROOT / "runs" / "mobilesam_eval"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    report_file = out_dir / "mobilesam_dsc_summary.json"
+    report_file = out_dir / f"{args.out_prefix}_dsc_summary.json"
     results_by_view = {}
     if report_file.exists():
         try:
@@ -264,7 +267,7 @@ def main():
         except Exception:
             results_by_view = {}
 
-    cmp_file = out_dir / "mobilesam_1024_postproc_comparison.json"
+    cmp_file = out_dir / f"{args.out_prefix}_1024_postproc_comparison.json"
     comparison_by_view = {}
     if cmp_file.exists():
         try:
@@ -274,9 +277,9 @@ def main():
             comparison_by_view = {}
     pp_params = PostProcessParams()
 
-    # Load MobileSAM once
-    print("[*] Loading MobileSAM model...")
-    sam = SAM("mobile_sam.pt")
+    # Load SAM once
+    print(f"[*] Loading SAM model: {args.sam_weights}...")
+    sam = load_ultralytics_sam(args.sam_weights)
 
     run_raw = not args.postproc or args.compare_postproc
     run_post = args.postproc or args.compare_postproc
@@ -424,7 +427,6 @@ def main():
 
     with open(report_file, "w", encoding="utf-8") as f:
         json.dump(results_by_view, f, indent=2)
-    cmp_file = out_dir / "mobilesam_1024_postproc_comparison.json"
     with open(cmp_file, "w", encoding="utf-8") as f:
         json.dump(comparison_by_view, f, indent=2)
     print(f"\n[+] Saved DSC summary to {report_file}")

@@ -20,8 +20,10 @@ import numpy as np
 class CariesDinoV3Detector:
     """Inference wrapper for DINOv3-Base Faster R-CNN dental caries detector."""
 
-    CLASSES = ["d", "D"]
-    PALETTE = [(50, 180, 240), (220, 20, 60)]  # d: gold/cyan, D: crimson red
+    CLASSES_1 = ["Caries"]
+    CLASSES_2 = ["d", "D"]
+    CLASSES = CLASSES_1
+    PALETTE = [(220, 20, 60), (50, 180, 240)]
 
     def __init__(
         self,
@@ -35,16 +37,19 @@ class CariesDinoV3Detector:
         self.device = device
         self.score_thr = score_thr
         self.hf_repo = hf_repo
+        self.repo_root = Path(__file__).resolve().parents[3]
         self.env_python = self._resolve_env_python(env_python)
         self.config_path = self._resolve_config(config_path)
         self.checkpoint_path = self._resolve_checkpoint(checkpoint_path)
         self.model = None
+        self._active_classes: list[str] = list(self.CLASSES_1)
         self._use_subprocess = False
 
     def _resolve_env_python(self, env_arg: str | Path | None) -> Path:
         if env_arg and Path(env_arg).exists():
             return Path(env_arg)
         candidates = [
+            Path.home() / "envs" / "dinodental" / "bin" / "python",
             Path("/opt/conda/envs/dinodental/bin/python"),
             Path("/opt/conda/envs/dinodental/bin/python3"),
         ]
@@ -58,10 +63,10 @@ class CariesDinoV3Detector:
         if config_arg and Path(config_arg).exists():
             return Path(config_arg)
 
-        # Standard repository search
         candidates = [
-            Path("/kaggle/working/DinoDental/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
+            self.repo_root / "detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py",
             Path("detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
+            Path("/kaggle/working/DinoDental/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
             Path("/kaggle/working/custom_caries_config.py"),
         ]
         for c in candidates:
@@ -70,51 +75,81 @@ class CariesDinoV3Detector:
 
         return Path(config_arg or candidates[0])
 
+    def _resolve_hf_token(self) -> str | None:
+        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or os.environ.get("Hugging_face")
+        if token:
+            return token
+        secrets_file = Path.home() / ".secrets.env"
+        if secrets_file.exists():
+            try:
+                for line in secrets_file.read_text(encoding="utf-8").splitlines():
+                    m = re.match(r'^\s*(?:export\s+)?(HF_TOKEN|Hugging_face)\s*=\s*["\']?([^"\'\s]+)', line)
+                    if m and m.group(2):
+                        return m.group(2)
+            except Exception:
+                pass
+        try:
+            from kaggle_secrets import UserSecretsClient
+            return UserSecretsClient().get_secret("Hugging_face") or UserSecretsClient().get_secret("HF_TOKEN")
+        except Exception:
+            return None
+
     def _resolve_checkpoint(self, checkpoint_arg: str | Path | None) -> Path:
         if checkpoint_arg and Path(checkpoint_arg).exists():
             return Path(checkpoint_arg)
 
-        # Local search candidates
+        target = str(checkpoint_arg or "")
+        # Local search candidates (if not explicitly requesting a different HF file)
+        if not target or target == "dinov3b_caries/best.pt":
+            for cand in (
+                self.repo_root / "models" / "best_caries_1class.pt",
+                self.repo_root / "ckpts" / "dinov3b_caries" / "best.pt",
+                self.repo_root / "work_dirs" / "dinov3b_caries" / "best.pt",
+                Path("/kaggle/working/work_dirs/dinov3b_caries_zenodo/best.pt"),
+            ):
+                if cand.exists():
+                    return cand
+
         local_candidates = [
+            self.repo_root / "work_dirs" / "dinov3b_caries_zenodo",
             Path("/kaggle/working/work_dirs/dinov3b_caries_zenodo"),
             Path("work_dirs/dinov3b_caries_zenodo"),
-            Path("/kaggle/working/work_dirs/dinov3b_test_run"),
         ]
-        for ldir in local_candidates:
-            if ldir.exists():
-                bests = sorted(ldir.glob("best_coco_bbox_mAP_*.pth"), key=os.path.getmtime, reverse=True)
-                if bests:
-                    return bests[0]
-                pts = sorted(ldir.glob("best*.pt*"), key=os.path.getmtime, reverse=True)
-                if pts:
-                    return pts[0]
+        if not target:
+            for ldir in local_candidates:
+                if ldir.exists():
+                    bests = sorted(ldir.glob("best_coco_bbox_mAP_*.pth"), key=os.path.getmtime, reverse=True)
+                    if bests:
+                        return bests[0]
+                    pts = sorted(ldir.glob("best*.pt*"), key=os.path.getmtime, reverse=True)
+                    if pts:
+                        return pts[0]
 
-        # Hugging Face Hub download
-        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or os.environ.get("Hugging_face")
-        try:
-            from kaggle_secrets import UserSecretsClient
-            token = token or UserSecretsClient().get_secret("Hugging_face")
-        except Exception:
-            pass
-
+        token = self._resolve_hf_token()
         try:
             from huggingface_hub import HfApi, hf_hub_download
             api = HfApi(token=token)
             files = api.list_repo_files(repo_id=self.hf_repo)
 
-            target = str(checkpoint_arg or "")
             match = None
-            for f in files:
-                if target and (f == target or Path(f).name == Path(target).name):
-                    match = f
-                    break
+            target_norm = target.replace("\\", "/").lstrip("./")
+            if target_norm:
+                if target_norm in files:
+                    match = target_norm
+                elif "/" in target_norm:
+                    suffix = f"/{target_norm}"
+                    match = next((f for f in files if f == target_norm or f.endswith(suffix)), None)
+                else:
+                    match = next((f for f in files if Path(f).name == target_norm), None)
 
             if not match:
                 def get_epoch_num(fn: str) -> int:
                     m = re.search(r"epoch_(\d+)", fn)
                     return int(m.group(1)) if m else -1
 
-                if "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
+                if "dinov3b_caries/best.pt" in files:
+                    match = "dinov3b_caries/best.pt"
+                elif "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
                     match = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
                 else:
                     caries_candidates = [
@@ -131,7 +166,43 @@ class CariesDinoV3Detector:
         except Exception as e:
             print(f"[!] Hugging Face checkpoint resolution notice: {e}")
 
-        return Path(checkpoint_arg or "caries_checkpoint.pth")
+        return Path(checkpoint_arg or "dinov3b_caries/best.pt")
+
+    def _resolve_dinov3_paths(self) -> tuple[str | None, str | None]:
+        repo_cands = [
+            os.environ.get("DINOV3_PATH"),
+            str(self.repo_root / "dinov3"),
+            str(Path.home() / "dinov3"),
+            "/kaggle/working/dinov3",
+        ]
+        repo_dir = next((c for c in repo_cands if c and Path(c).exists()), None)
+
+        ckpt_name = "dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
+        ckpt_cands = [
+            str(self.repo_root / "ckpts" / ckpt_name),
+            str(Path.home() / "ckpts" / ckpt_name),
+            f"/kaggle/working/ckpts/{ckpt_name}",
+        ]
+        pretrained_ckpt = next((c for c in ckpt_cands if Path(c).exists()), None)
+        return repo_dir, pretrained_ckpt
+
+    @staticmethod
+    def _resolve_active_classes(model: Any) -> list[str]:
+        roi_head = getattr(model, "roi_head", None)
+        bbox_head = getattr(roi_head, "bbox_head", None) if roi_head is not None else None
+        num_classes = getattr(bbox_head, "num_classes", None)
+        meta = getattr(model, "dataset_meta", None)
+        meta_classes = meta.get("classes") if isinstance(meta, dict) else None
+        if meta_classes:
+            cls_list = [str(c) for c in meta_classes]
+            # MMDetection falls back to 80 COCO classes when checkpoint meta lacks classes.
+            if num_classes is None or len(cls_list) == num_classes:
+                return cls_list
+        if num_classes == 1:
+            return list(CariesDinoV3Detector.CLASSES_1)
+        if num_classes == 2:
+            return list(CariesDinoV3Detector.CLASSES_2)
+        return list(CariesDinoV3Detector.CLASSES_1)
 
     def _ensure_model(self):
         if self.model is not None or self._use_subprocess:
@@ -139,15 +210,37 @@ class CariesDinoV3Detector:
 
         import glob
         import sys
+        det_root = str(self.repo_root / "detection")
+        for p in (det_root, str(self.repo_root)):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+
+        dinov3_dir, pretrained_ckpt = self._resolve_dinov3_paths()
+        if dinov3_dir:
+            os.environ.setdefault("DINOV3_PATH", dinov3_dir)
+            if dinov3_dir not in sys.path:
+                sys.path.insert(0, dinov3_dir)
+
         for sp in glob.glob("/opt/conda/envs/dinodental/lib/python*/site-packages"):
             if sp not in sys.path:
                 sys.path.append(sp)
 
         try:
             import torch
+            from mmengine.config import Config
             from mmdet.apis import init_detector
-            device = self.device if torch.cuda.is_available() else "cpu"
-            self.model = init_detector(str(self.config_path), str(self.checkpoint_path), device=device)
+
+            cfg = Config.fromfile(str(self.config_path))
+            backbone_cfg = cfg.model.get("backbone", {}) if hasattr(cfg, "model") else {}
+            if dinov3_dir and isinstance(backbone_cfg, dict):
+                backbone_cfg["repo_or_dir"] = dinov3_dir
+            if pretrained_ckpt and isinstance(backbone_cfg, dict):
+                backbone_cfg["pretrained"] = pretrained_ckpt
+
+            dev = self.device if torch.cuda.is_available() else "cpu"
+            self.model = init_detector(cfg, str(self.checkpoint_path), device=dev)
+            self._active_classes = self._resolve_active_classes(self.model)
+            self.model.dataset_meta = {"classes": tuple(self._active_classes)}
             return
         except Exception as e:
             # Fall back to subprocess bridge using conda environment python
@@ -202,7 +295,10 @@ class CariesDinoV3Detector:
             env = os.environ.copy()
             env["MPLBACKEND"] = "Agg"
             env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-            if "DINOV3_PATH" not in env:
+            dinov3_dir, _ = self._resolve_dinov3_paths()
+            if dinov3_dir:
+                env["DINOV3_PATH"] = dinov3_dir
+            elif "DINOV3_PATH" not in env:
                 env["DINOV3_PATH"] = "/kaggle/working/dinov3"
             repo_det = str(predict_script.parent.parent)
             repo_root = str(predict_script.parent.parent.parent)
@@ -221,18 +317,26 @@ class CariesDinoV3Detector:
 
             detections: list[dict[str, Any]] = []
             for d in raw_detections:
-                c_name = d.get("class_name", "d")
+                c_name = str(d.get("class_name", "Caries"))
                 s = float(d.get("score", 0.0))
                 if s >= thr:
                     detections.append({
                         "class_name": c_name,
-                        "fault_name": "deciduous_caries" if c_name == "d" else "permanent_caries",
+                        "fault_name": self._map_fault_name(c_name),
                         "bbox": [float(x) for x in d.get("bbox", [])],
                         "score": s,
                         "confidence": s,
                     })
 
             return detections
+
+    @staticmethod
+    def _map_fault_name(c_name: str) -> str:
+        if c_name == "d":
+            return "deciduous_caries"
+        if c_name == "D":
+            return "permanent_caries"
+        return "caries" if "caries" in c_name.lower() else c_name.lower()
 
     def predict(
         self,
@@ -242,7 +346,7 @@ class CariesDinoV3Detector:
         """Run caries detection on an image.
 
         Returns list of detections with:
-            [{'class_name': 'd'|'D', 'bbox': [x1, y1, x2, y2], 'score': float}, ...]
+            [{'class_name': 'Caries'|'d'|'D', 'fault_name': ..., 'bbox': [x1, y1, x2, y2], 'score': float}, ...]
         """
         self._ensure_model()
         thr = self.score_thr if score_thr is None else score_thr
@@ -268,14 +372,15 @@ class CariesDinoV3Detector:
         labels = pred.labels
 
         detections: list[dict[str, Any]] = []
+        classes = self._active_classes or self.CLASSES_1
         for box, score, lbl in zip(bboxes, scores, labels):
             s = float(score)
             if s >= thr:
                 c_idx = int(lbl)
-                c_name = self.CLASSES[c_idx] if c_idx < len(self.CLASSES) else f"Class_{c_idx}"
+                c_name = classes[c_idx] if c_idx < len(classes) else f"Class_{c_idx}"
                 detections.append({
                     "class_name": c_name,
-                    "fault_name": "deciduous_caries" if c_name == "d" else "permanent_caries",
+                    "fault_name": self._map_fault_name(c_name),
                     "bbox": [float(c) for c in box],
                     "score": s,
                     "confidence": s,

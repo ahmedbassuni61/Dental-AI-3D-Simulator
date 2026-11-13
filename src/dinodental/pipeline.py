@@ -18,6 +18,8 @@ from typing import Any, Mapping, Sequence
 import cv2
 import numpy as np
 
+from .data.converter_yolo import VIEW_FDI_LABELS
+from .models.caries_detector import CariesDinoV3Detector
 from .models.fault_encoder import (
     DinoV2FaultClassifier,
     attach_faults_to_instances,
@@ -27,7 +29,8 @@ from .models.tooth_pipeline import ToothFdiPipeline, ToothPipelinePrediction
 from .models.view_classifier import CANONICAL_VIEWS, DentalViewClassifier
 from .models.yolo_detector import YoloToothDetector
 from .odontogram.arch import ArchAlignmentResult, estimate_arch_crowding_from_boxes
-from .odontogram.fdi import OdontogramStatus, analyze_odontogram
+from .odontogram.fdi import PERMANENT_TEETH_32, OdontogramStatus, analyze_odontogram
+from .postprocess.rules import PostProcessParams
 from .report.generator import generate_dental_report
 from .report.schema import DentalReport, ToothWithFaults
 
@@ -52,6 +55,7 @@ class DentalCaseOutput:
     teeth: list[ToothWithFaults]
     view_predictions: dict[str, ToothPipelinePrediction] = field(default_factory=dict)
     arch_alignment: ArchAlignmentResult | None = None
+    fault_detections_by_view: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,51 +82,83 @@ class DinoDentalPipeline:
         fault_classifier: DinoV2FaultClassifier | None = None,
         view_classifier: DentalViewClassifier | None = None,
         fault_threshold: float = 0.5,
+        caries_detector: CariesDinoV3Detector | None = None,
     ):
         self.tooth_pipeline = tooth_pipeline
         self.fault_classifier = fault_classifier or DinoV2FaultClassifier()
         self.view_classifier = view_classifier or DentalViewClassifier()
         self.fault_threshold = fault_threshold
+        self.caries_detector = caries_detector
 
     @classmethod
     def build_with_view_weights(
         cls,
         view_weights: dict[str, str | Path] | str | Path | None = None,
-        sam_weights: str | Path | None = None,
+        sam_weights: str | Path | None = "sam2.1_t.pt",
         dinov2_backbone: str = "dinov2_vits14",
         dinov2_weights: str | Path | None = None,
         fault_threshold: float = 0.5,
         device: str = "cpu",
+        yolo_conf: float = 0.15,
+        yolo_imgsz: int = 1024,
+        use_dinov3_caries: bool = True,
+        caries_checkpoint: str | Path | None = "dinov3b_caries/best.pt",
+        caries_config: str | Path | None = None,
+        caries_score_thr: float = 0.25,
+        view_classifier_weights: str | Path | None = None,
     ) -> DinoDentalPipeline:
-        """Construct standard pipeline with trained YOLO weights (front, upper, lower) and SAM."""
+        """Construct integrated clinical pipeline with view-specific YOLO26m, untrained SAM 2.1 Tiny, and DINOv3 Caries."""
         if view_weights is None:
             try:
-                detector = YoloToothDetector.from_hf_views(
+                detector = YoloToothDetector.from_yolo26m_views(
                     views=("front", "upper", "lower"),
+                    conf=yolo_conf,
+                    imgsz=yolo_imgsz,
                     device=device,
                 )
             except Exception:
-                detector = YoloToothDetector(weights="yolo11n.pt", device=device)
+                detector = YoloToothDetector(weights="yolo11n.pt", conf=yolo_conf, imgsz=yolo_imgsz, device=device)
         elif isinstance(view_weights, (str, Path)):
-            detector = YoloToothDetector(weights=view_weights, device=device)
+            detector = YoloToothDetector(weights=view_weights, conf=yolo_conf, imgsz=yolo_imgsz, device=device)
         elif isinstance(view_weights, dict):
-            detector = YoloToothDetector(weights=view_weights, device=device)
+            detector = YoloToothDetector(weights=view_weights, conf=yolo_conf, imgsz=yolo_imgsz, device=device)
         else:
             raise TypeError(f"Invalid view_weights type: {type(view_weights)}")
 
         segmenter = SamToothSegmenter(weights=sam_weights, device=device)
-        tooth_pipe = ToothFdiPipeline(detector=detector, segmenter=segmenter)
+        postproc_params = PostProcessParams(overlap_iou_threshold=None)
+        tooth_pipe = ToothFdiPipeline(
+            detector=detector,
+            segmenter=segmenter,
+            postprocess_params=postproc_params,
+        )
+        caries_det = (
+            CariesDinoV3Detector(
+                config_path=caries_config,
+                checkpoint_path=caries_checkpoint,
+                device=device,
+                score_thr=caries_score_thr,
+            )
+            if use_dinov3_caries
+            else None
+        )
         fault_cls = DinoV2FaultClassifier(
             backbone_type=dinov2_backbone,
             checkpoint_path=dinov2_weights,
+            pretrained=False if use_dinov3_caries else True,
         )
-        view_cls = DentalViewClassifier()
+        view_cls = DentalViewClassifier(
+            weights_path=view_classifier_weights,
+            device=device,
+            pretrained=False,
+        )
 
         return cls(
             tooth_pipeline=tooth_pipe,
             fault_classifier=fault_cls,
             view_classifier=view_cls,
             fault_threshold=fault_threshold,
+            caries_detector=caries_det,
         )
 
     # Convenience alias
@@ -148,18 +184,23 @@ class DinoDentalPipeline:
         view_label: str | None = None,
         case_id: str = "SINGLE_VIEW",
         fault_detections: Sequence[dict[str, Any]] | None = None,
+        caries_score_thr: float | None = None,
     ) -> DentalCaseOutput:
         """Run complete detection, fault classification, and reporting on a single image."""
         img_bgr = self._ensure_bgr_image(image)
 
-        # 1. Determine view if not provided
-        if view_label is None or view_label not in CANONICAL_VIEWS:
-            view_label, _ = self.view_classifier.predict_image(img_bgr)
+        # 1. Determine view if not provided (normalize 'front' / 'auto')
+        raw_view = (view_label or "").strip().lower()
+        if not raw_view or raw_view == "auto":
+            raw_view, _ = self.view_classifier.predict_image(img_bgr)
+        elif raw_view not in CANONICAL_VIEWS and raw_view != "front":
+            if not any(k in raw_view for k in ("upper", "lower", "front", "right", "left")):
+                raw_view, _ = self.view_classifier.predict_image(img_bgr)
 
         # Normalize view label to front (32), upper (16), lower (16)
-        if "upper" in view_label.lower():
+        if "upper" in raw_view:
             v_key = "upper"
-        elif "lower" in view_label.lower():
+        elif "lower" in raw_view:
             v_key = "lower"
         else:
             v_key = "front"
@@ -167,21 +208,33 @@ class DinoDentalPipeline:
         # 2. Detect teeth & segment masks with view model
         pred = self.tooth_pipeline.predict(img_bgr, view_label=v_key)
 
-        # 3. Analyze odontogram from detected teeth
+        # 3. Perspective-aware odontogram analysis
         detected_fdis = [i.fdi for i in pred.instances if i.fdi is not None]
-        odontogram = analyze_odontogram(detected_fdis)
+        expected_fdis = VIEW_FDI_LABELS.get(v_key, PERMANENT_TEETH_32)
+        odontogram = analyze_odontogram(detected_fdis, expected=expected_fdis)
 
-        # 4. Attach detected or classified faults onto each tooth instance (spatial mapping)
+        # 4. Run DINOv3 caries detector if enabled and explicit detections were not passed
+        resolved_faults = (
+            list(fault_detections)
+            if fault_detections is not None
+            else (
+                self.caries_detector.predict(img_bgr, score_thr=caries_score_thr)
+                if self.caries_detector is not None
+                else None
+            )
+        )
+
+        # 5. Attach detected or classified faults onto each tooth instance (spatial mapping)
         teeth_with_faults = attach_faults_to_instances(
             instances=pred.instances,
             image_bgr=img_bgr,
             fault_classifier=self.fault_classifier,
-            detected_faults=fault_detections,
+            detected_faults=resolved_faults,
             threshold=self.fault_threshold,
             view_label=v_key,
         )
 
-        # 5. Arch crowding
+        # 6. Arch crowding
         boxes = [i.bbox for i in pred.instances]
         crowding = estimate_arch_crowding_from_boxes(boxes)
         arch = ArchAlignmentResult(
@@ -191,7 +244,7 @@ class DinoDentalPipeline:
             midline_status="Centered",
         )
 
-        # 6. Generate clinical report
+        # 7. Generate clinical report
         report = generate_dental_report(
             case_id=case_id,
             odontogram=odontogram,
@@ -207,6 +260,7 @@ class DinoDentalPipeline:
             teeth=teeth_with_faults,
             view_predictions={v_key: pred},
             arch_alignment=arch,
+            fault_detections_by_view={v_key: list(resolved_faults or [])},
         )
 
     def run_case(
@@ -226,6 +280,7 @@ class DinoDentalPipeline:
         lower_boxes: list[tuple[float, float, float, float]] = []
 
         # Process each view with its respective 32/16/16 model
+        collected_faults_by_view: dict[str, list[dict[str, Any]]] = {}
         for view, img_bgr in case_images.items():
             norm_view = view.lower()
             if "upper" in norm_view:
@@ -252,7 +307,14 @@ class DinoDentalPipeline:
                 lower_boxes.extend(pred.boxes)
 
             # Attach detected faults or classify per detected tooth
-            view_faults = fault_detections_by_view.get(v_label) if fault_detections_by_view else None
+            if fault_detections_by_view is not None:
+                view_faults = fault_detections_by_view.get(v_label)
+            elif self.caries_detector is not None:
+                view_faults = self.caries_detector.predict(img_bgr)
+            else:
+                view_faults = None
+            collected_faults_by_view[v_label] = list(view_faults or [])
+
             view_teeth = attach_faults_to_instances(
                 instances=pred.instances,
                 image_bgr=img_bgr,
@@ -298,4 +360,5 @@ class DinoDentalPipeline:
             teeth=unified_teeth,
             view_predictions=view_preds,
             arch_alignment=arch,
+            fault_detections_by_view=collected_faults_by_view,
         )

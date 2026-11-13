@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import cv2
 import numpy as np
@@ -61,11 +61,13 @@ class YoloToothDetector:
         device: str = "cpu",
         conf: float = 0.20,
         iou: float = 0.7,
+        imgsz: int = 1024,
         apply_fdi_postprocessing: bool = True,
     ):
         self.device = device
         self.conf = conf
         self.iou = iou
+        self.imgsz = int(imgsz)
         self.apply_fdi_postprocessing = apply_fdi_postprocessing
         self._models: dict[str, YOLO] = {}
 
@@ -84,13 +86,81 @@ class YoloToothDetector:
         device: str | int = "cpu",
         conf: float = 0.25,
         iou: float = 0.7,
+        imgsz: int = 1024,
         apply_fdi_postprocessing: bool = True,
         revision: str = "main",
     ) -> YoloToothDetector:
-        """Convenience loader for the 4 view-specific YOLO26n models from Hugging Face."""
+        """Convenience loader for the view-specific YOLO models from Hugging Face."""
         from ..utils.hf_hub import download_view_weights
         weights = download_view_weights(repo_id=repo_id, subfolder=subfolder, revision=revision)
-        return cls(weights=weights, device=str(device), conf=conf, iou=iou, apply_fdi_postprocessing=apply_fdi_postprocessing)
+        return cls(
+            weights=weights,
+            device=str(device),
+            conf=conf,
+            iou=iou,
+            imgsz=imgsz,
+            apply_fdi_postprocessing=apply_fdi_postprocessing,
+        )
+
+    @classmethod
+    def from_yolo26m_views(
+        cls,
+        views: tuple[str, ...] = ("front", "upper", "lower"),
+        repo_id: str = "ahmedbassuni61/DinoDental",
+        subfolder: str = "yolo26m_views",
+        device: str | int = "cpu",
+        conf: float = 0.15,
+        iou: float = 0.7,
+        imgsz: int = 1024,
+        apply_fdi_postprocessing: bool = True,
+        search_roots: Sequence[str | Path] | None = None,
+        revision: str = "main",
+    ) -> YoloToothDetector:
+        """Load view-specific YOLO26m checkpoints (local HPC/repo first, HF fallback).
+
+        Uses `conf=0.15` to match the validated `post_0.15_0.15_iou_off` configuration.
+        """
+        from ..utils.hf_hub import download_view_weights
+
+        repo_root = Path(__file__).resolve().parents[3]
+        roots = [Path(r) for r in search_roots] if search_roots else [
+            repo_root / "runs" / "train_scratch",
+            repo_root / "ckpts" / "yolo26m_views",
+        ]
+
+        weights: dict[str, str] = {}
+        missing: list[str] = []
+        for view in views:
+            found = None
+            for root in roots:
+                for cand in (root / view / "best.pt", root / view / "weights" / "best.pt"):
+                    if cand.exists() and cand.is_file():
+                        found = str(cand)
+                        break
+                if found:
+                    break
+            if found:
+                weights[view] = found
+            else:
+                missing.append(view)
+
+        if missing:
+            downloaded = download_view_weights(
+                repo_id=repo_id,
+                subfolder=subfolder,
+                views=tuple(missing),
+                revision=revision,
+            )
+            weights.update(downloaded)
+
+        return cls(
+            weights=weights,
+            device=str(device),
+            conf=conf,
+            iou=iou,
+            imgsz=imgsz,
+            apply_fdi_postprocessing=apply_fdi_postprocessing,
+        )
 
     def _get_model(self, view_label: str) -> tuple[YOLO, bool]:
         """Returns the appropriate YOLO model and whether to mirror horizontally."""
@@ -133,35 +203,26 @@ class YoloToothDetector:
         if len(filtered) < 2:
             return filtered
 
-        # 2. Midline mirror swap correction for frontal views
-        if view_label in ("frontal", "front", "Center"):
-            y_centers = [(d.bbox[1] + d.bbox[3]) / 2.0 for d in filtered]
-            y_split = float(np.median(y_centers))
+        # 2. Midline mirror swap correction across front, upper, and lower views
+        view_key = view_label.lower()
+        if "upper" in view_key:
+            midline_pairs = [(11, 21)]
+        elif "lower" in view_key or "down" in view_key:
+            midline_pairs = [(41, 31)]
+        elif view_key in ("frontal", "front", "center"):
+            midline_pairs = [(11, 21), (41, 31)]
+        else:
+            midline_pairs = []
 
-            upper_dets = [d for d in filtered if ((d.bbox[1] + d.bbox[3]) / 2.0) < y_split]
-            lower_dets = [d for d in filtered if ((d.bbox[1] + d.bbox[3]) / 2.0) >= y_split]
-
-            # Upper central incisors 11 & 21
-            det_11 = next((d for d in upper_dets if d.fdi == 11), None)
-            det_21 = next((d for d in upper_dets if d.fdi == 21), None)
-            if det_11 and det_21:
-                # 11 (patient right, image left) MUST have smaller x_center than 21 (patient left, image right)
-                x_11 = (det_11.bbox[0] + det_11.bbox[2]) / 2.0
-                x_21 = (det_21.bbox[0] + det_21.bbox[2]) / 2.0
-                if x_11 > x_21:
-                    det_11.fdi, det_21.fdi = det_21.fdi, det_11.fdi
-                    det_11.class_id, det_21.class_id = det_21.class_id, det_11.class_id
-
-            # Lower central incisors 41 & 31
-            det_41 = next((d for d in lower_dets if d.fdi == 41), None)
-            det_31 = next((d for d in lower_dets if d.fdi == 31), None)
-            if det_41 and det_31:
-                # 41 (patient right, image left) MUST have smaller x_center than 31 (patient left, image right)
-                x_41 = (det_41.bbox[0] + det_41.bbox[2]) / 2.0
-                x_31 = (det_31.bbox[0] + det_31.bbox[2]) / 2.0
-                if x_41 > x_31:
-                    det_41.fdi, det_31.fdi = det_31.fdi, det_41.fdi
-                    det_41.class_id, det_31.class_id = det_31.class_id, det_41.class_id
+        for right_fdi, left_fdi in midline_pairs:
+            det_right = next((d for d in filtered if d.fdi == right_fdi), None)
+            det_left = next((d for d in filtered if d.fdi == left_fdi), None)
+            if det_right and det_left:
+                x_right = (det_right.bbox[0] + det_right.bbox[2]) / 2.0
+                x_left = (det_left.bbox[0] + det_left.bbox[2]) / 2.0
+                if x_right > x_left:
+                    det_right.fdi, det_left.fdi = det_left.fdi, det_right.fdi
+                    det_right.class_id, det_left.class_id = det_left.class_id, det_right.class_id
 
         # Sort detections horizontally (image left to right) for clean clinical presentation
         filtered.sort(key=lambda d: (d.bbox[0] + d.bbox[2]) / 2.0)
@@ -178,6 +239,7 @@ class YoloToothDetector:
 
         results = model.predict(
             img,
+            imgsz=self.imgsz,
             conf=self.conf,
             iou=self.iou,
             device=self.device,

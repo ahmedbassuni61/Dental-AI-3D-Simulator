@@ -33,12 +33,29 @@ class SamToothSegmenter:
         self._mode = "none"  # 'hq_tiny', 'ultralytics', or 'fallback'
         self._is_loaded = False
 
+    def _resolved_device(self) -> str:
+        dev = str(self.device).strip()
+        wants_cuda = ("cuda" in dev.lower()) or dev.isdigit()
+        if wants_cuda and not torch.cuda.is_available():
+            return "cpu"
+        return dev
+
+    def _resolved_weights_path(self) -> str:
+        w_path = Path(str(self.weights))
+        if w_path.exists():
+            return str(w_path)
+        repo_cand = Path(__file__).resolve().parents[3] / w_path
+        if repo_cand.exists():
+            return str(repo_cand)
+        return str(self.weights)
+
     def _load(self):
         if self._is_loaded:
             return
 
         if self.weights is not None:
-            w_str = str(self.weights).lower()
+            resolved_weights = self._resolved_weights_path()
+            w_str = resolved_weights.lower()
 
             # 1. Try Light HQ-SAM ViT-Tiny
             if "vit_tiny" in w_str or "segmentanytooth" in w_str or "hq" in w_str:
@@ -47,12 +64,10 @@ class SamToothSegmenter:
                     from segment_anything_hq.modeling import Sam
                     from segment_anything_hq.utils.transforms import ResizeLongestSide
 
-                    ckpt_path = str(self.weights)
+                    ckpt_path = resolved_weights
                     model_type = "vit_tiny"
                     sam = sam_model_registry[model_type](checkpoint=ckpt_path)
-                    target_dev = "cuda" if "cuda" in self.device or self.device in ("0", "1") else "cpu"
-                    if target_dev == "cuda" and not torch.cuda.is_available():
-                        target_dev = "cpu"
+                    target_dev = "cuda" if self._resolved_device() != "cpu" else "cpu"
                     sam = sam.to(target_dev)
                     sam.eval()
                     self._sam = sam
@@ -61,15 +76,16 @@ class SamToothSegmenter:
                 except Exception as e:
                     print(f"[!] Notice: Could not load via segment_anything_hq ({e}). Trying Ultralytics SAM...")
 
-            # 2. Try Ultralytics SAM (sam_b.pt, mobile_sam.pt, etc.)
+            # 2. Try Ultralytics SAM (sam_b.pt, mobile_sam.pt, sam2.1_t.pt, custom SAM2 ckpts)
             if self._sam is None:
                 try:
-                    from ultralytics import SAM
-                    self._sam = SAM(str(self.weights))
+                    from .sam2_finetune import load_ultralytics_sam
+
+                    self._sam = load_ultralytics_sam(resolved_weights)
                     self._mode = "ultralytics"
-                    print(f"[+] Loaded Ultralytics SAM ({self.weights}) on {self.device}.")
+                    print(f"[+] Loaded Ultralytics SAM ({resolved_weights}) on {self._resolved_device()}.")
                 except Exception as e:
-                    print(f"[!] Warning: Could not initialize SAM ({self.weights}): {e}")
+                    print(f"[!] Warning: Could not initialize SAM ({resolved_weights}): {e}")
                     self._sam = None
                     self._mode = "fallback"
         else:
@@ -173,7 +189,7 @@ class SamToothSegmenter:
                 results = self._sam.predict(
                     image_bgr,
                     bboxes=boxes.tolist(),
-                    device=self.device,
+                    device=self._resolved_device(),
                     verbose=False,
                 )[0]
                 if results.masks is not None:
