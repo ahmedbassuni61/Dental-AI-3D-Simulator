@@ -22,7 +22,9 @@ else
 fi
 
 export PATH="$HOME/envs/dinodental/bin:$PATH"
+export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental:$PYTHONPATH"
 export PYTHONNOUSERSITE=1
+python -m pip install --no-cache-dir "numpy<2.0.0"
 
 cd "$HOME/DinoDental"
 
