@@ -66,13 +66,19 @@ class WisdomWeightedFocalBCE(nn.Module):
 
 
 def inject_wisdom_loss(view: str = "lower", wisdom_weight: float = 2.5, gamma: float = 1.5):
-    """Patch Ultralytics DetectionModel to use WisdomWeightedFocalBCE."""
+    """Patch Ultralytics DetectionModel to use WisdomWeightedFocalBCE.
+    
+    Correctly maps wisdom tooth classes in each clinical view:
+    - lower: 48 (idx 0) and 38 (idx 15)
+    - upper: 18 (idx 0) and 28 (idx 15)
+    - front: 18 (idx 0), 28 (idx 15), 38 (idx 16), 48 (idx 31)
+    """
     wisdom_map = {
-        "lower": [7, 15],          # FDI 38, 48
-        "upper": [7, 15],          # FDI 18, 28
-        "front": [7, 15, 23, 31],  # FDI 18, 28, 38, 48
+        "lower": [0, 15],          # FDI 48 (idx 0), FDI 38 (idx 15)
+        "upper": [0, 15],          # FDI 18 (idx 0), FDI 28 (idx 15)
+        "front": [0, 15, 16, 31],  # FDI 18 (idx 0), 28 (idx 15), 38 (idx 16), 48 (idx 31)
     }
-    indices = wisdom_map.get(view.lower(), [7, 15])
+    indices = wisdom_map.get(view.lower(), [0, 15])
     orig_init_criterion = DetectionModel.init_criterion
 
     def custom_init_criterion(self):
