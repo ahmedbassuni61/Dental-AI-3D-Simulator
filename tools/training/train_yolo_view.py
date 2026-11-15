@@ -210,6 +210,15 @@ def main():
     parser.add_argument("--no-wisdom-boost", dest="wisdom_boost", action="store_false", help="Disable Wisdom Boost")
     parser.add_argument("--wisdom-weight", type=float, default=2.5, help="Positive loss weight multiplier for wisdom teeth")
     parser.add_argument("--focal-gamma", type=float, default=1.5, help="Focal loss gamma focusing parameter")
+    parser.add_argument("--mosaic", type=float, default=0.5, help="Mosaic augmentation probability")
+    parser.add_argument("--close-mosaic", type=int, default=10, help="Epochs before end to disable mosaic")
+    parser.add_argument("--mixup", type=float, default=0.0, help="Mixup augmentation probability")
+    parser.add_argument("--erasing", type=float, default=0.2, help="Random erasing probability (simulates missing teeth)")
+    parser.add_argument("--degrees", type=float, default=10.0, help="Rotation degrees augmentation")
+    parser.add_argument("--translate", type=float, default=0.15, help="Translation augmentation fraction")
+    parser.add_argument("--scale", type=float, default=0.20, help="Scale augmentation fraction")
+    parser.add_argument("--run-name", type=str, default="yolo26m_run", help="Subdirectory name for run")
+    parser.add_argument("--project-dir", type=str, default=None, help="Root project output directory")
     args = parser.parse_args()
 
     view = args.view.lower()
@@ -218,16 +227,17 @@ def main():
         print(f"[!] Dataset config not found: {data_yaml}")
         sys.exit(1)
 
-    project_dir = REPO_ROOT / "runs" / "train_scratch" / view
-    run_name = "yolo26m_run"
+    project_dir = Path(args.project_dir) if args.project_dir else (REPO_ROOT / "runs" / "train_scratch" / view)
+    run_name = args.run_name
     target_run_dir = project_dir / run_name
 
     print("=" * 80)
-    print(f"   Starting YOLO26m Training for View: [{view.upper()}]")
+    print(f"   Starting YOLO26m Training for View: [{view.upper()}] | Run: {run_name}")
     print(f"   Base Model: {args.base_model} | Dataset: {data_yaml}")
     print(f"   Resolution: {args.imgsz}x{args.imgsz} | Batch: {args.batch} | Epochs: {args.epochs} | Patience: {args.patience}")
     print(f"   Wisdom Boost: {args.wisdom_boost} (Weight={args.wisdom_weight}x, Gamma={args.focal_gamma})")
-    print(f"   fliplr: 0.0 | flipud: 0.0 | mixup: 0.1 | mosaic: 0.5 | shear: 2.0")
+    print(f"   mosaic: {args.mosaic} | close_mosaic: {args.close_mosaic} | mixup: {args.mixup} | erasing: {args.erasing}")
+    print(f"   degrees: {args.degrees} | scale: {args.scale} | translate: {args.translate}")
     print("=" * 80)
 
     # 1. Inject Wisdom-Weighted Focal Loss
@@ -293,11 +303,13 @@ def main():
         save=True,
         save_period=10,
         plots=True,
-        mosaic=0.5,
-        mixup=0.1,
-        degrees=10.0,
-        translate=0.2,
-        scale=0.15,
+        mosaic=args.mosaic,
+        close_mosaic=args.close_mosaic,
+        mixup=args.mixup,
+        erasing=args.erasing,
+        degrees=args.degrees,
+        translate=args.translate,
+        scale=args.scale,
         shear=2.0,
         flipud=0.0,
         fliplr=0.0,  # CRITICAL: Strict 0.0 for bilateral FDI tooth anatomy

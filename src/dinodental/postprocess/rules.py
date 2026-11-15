@@ -221,3 +221,72 @@ def postprocess_instances(
     return clean_masks, clean_fdis, clean_scores, raster
 
 
+
+
+def filter_by_arch_polynomial(
+    masks: list[np.ndarray],
+    fdis: list[int | None],
+    scores: list[float],
+    max_dist_ratio: float = 0.85,
+    min_instances_to_fit: int = 5,
+) -> tuple[list[np.ndarray], list[int | None], list[float]]:
+    """Prunes outlier teeth that deviate from the parabolic dental arch curve.
+
+    Fits a 2nd-degree parabolic curve (y = ax^2 + bx + c) through tooth centroids
+    with coarse outlier rejection, and drops predictions whose orthogonal distance
+    to the dental arch curve exceeds `max_dist_ratio * median_tooth_diameter`.
+    """
+    if len(masks) < min_instances_to_fit:
+        return masks, fdis, scores
+
+    centers = []
+    diagonals = []
+    valid_indices = []
+
+    for idx, m in enumerate(masks):
+        ys, xs = np.where(m)
+        if len(xs) > 0:
+            cx = float(np.mean(xs))
+            cy = float(np.mean(ys))
+            centers.append((cx, cy))
+            diag = float(np.sqrt((np.max(xs) - np.min(xs))**2 + (np.max(ys) - np.min(ys))**2))
+            diagonals.append(diag)
+            valid_indices.append(idx)
+
+    if len(centers) < min_instances_to_fit:
+        return masks, fdis, scores
+
+    centers_arr = np.array(centers, dtype=np.float32)
+    median_diag = float(np.median(diagonals)) if diagonals else 50.0
+    max_allowed_dist = max_dist_ratio * median_diag
+
+    # Fit 2nd-degree parabola with coarse outlier rejection
+    try:
+        poly = np.polyfit(centers_arr[:, 0], centers_arr[:, 1], 2)
+        p = np.poly1d(poly)
+        coarse_res = np.abs(centers_arr[:, 1] - p(centers_arr[:, 0]))
+        inlier_mask = coarse_res < 2.0 * median_diag
+        if inlier_mask.sum() >= 4 and inlier_mask.sum() < len(centers_arr):
+            poly = np.polyfit(centers_arr[inlier_mask, 0], centers_arr[inlier_mask, 1], 2)
+            p = np.poly1d(poly)
+    except Exception:
+        return masks, fdis, scores
+
+    min_x, max_x = float(np.min(centers_arr[:, 0])) - 60.0, float(np.max(centers_arr[:, 0])) + 60.0
+    xs_curve = np.linspace(min_x, max_x, 1000)
+    ys_curve = p(xs_curve)
+    curve_pts = np.column_stack([xs_curve, ys_curve])
+
+    keep_set = set()
+    for orig_idx, c in zip(valid_indices, centers_arr):
+        dist = float(np.min(np.linalg.norm(curve_pts - c, axis=1)))
+        if dist <= max_allowed_dist:
+            keep_set.add(orig_idx)
+
+    # Preserve any empty instances if they existed
+    for idx in range(len(masks)):
+        if idx not in valid_indices:
+            keep_set.add(idx)
+
+    keep_sorted = sorted(keep_set)
+    return [masks[i] for i in keep_sorted], [fdis[i] for i in keep_sorted], [scores[i] for i in keep_sorted]
