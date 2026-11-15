@@ -21,6 +21,8 @@ class PostProcessParams:
     side_far_max_width_frac: float = 0.07
     keep_only_best_component_per_label: bool = True
     overlap_iou_threshold: float | None = None
+    arch_filter_enabled: bool = True
+    arch_max_dist_ratio: float = 0.85
 
 
 def fill_mask_holes(mask: np.ndarray) -> np.ndarray:
@@ -206,7 +208,13 @@ def postprocess_instances(
         cleaned_masks, cleaned_fdis, cleaned_scores
     )
 
-    # 4. Optionally resolve physical spatial overlaps (disabled by default to preserve valid multi-label teeth)
+    # 4. Filter by parabolic dental arch polynomial (for occlusal upper & lower views)
+    if p.arch_filter_enabled and str(view_label).lower() in ('upper', 'lower', 'upper_occlusal', 'lower_occlusal'):
+        clean_masks, clean_fdis, clean_scores = filter_by_arch_polynomial(
+            clean_masks, clean_fdis, clean_scores, max_dist_ratio=p.arch_max_dist_ratio
+        )
+
+    # 5. Optionally resolve physical spatial overlaps (disabled by default to preserve valid multi-label teeth)
     if p.overlap_iou_threshold is not None:
         clean_masks, clean_fdis, clean_scores = resolve_spatial_overlap(
             clean_masks, clean_fdis, clean_scores, iou_threshold=p.overlap_iou_threshold
