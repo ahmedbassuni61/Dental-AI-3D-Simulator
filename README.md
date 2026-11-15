@@ -113,6 +113,7 @@ DinoDental/
 │   ├── 10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md
 │   ├── 11_sam_variants_and_dinodental_guide.md
 │   ├── 12_bitemark_yoloseg_vs_dinodental_benchmark.md   # Strict FDI-24 empirical comparison
+│   ├── 13_rigorous_5fold_cross_validation_benchmark.md  # 15-model 5-Fold Cross-Validation benchmark
 │   └── benchmarks/
 │       └── bitemark_compare_results.json               # Full JSON benchmark metrics
 ├── src/
@@ -262,6 +263,24 @@ print(output.report.full_text)
 1. **Restorative Intervention:** Active dental caries identified on #46, #36. Recommend radiographic bitewing confirmation and restorative intervention.
 2. **Missing Tooth Assessment:** #45 is absent. Evaluate for prior extraction or congenitally missing tooth.
 ```
+
+---
+
+## 🔬 Rigorous 5-Fold Cross-Validation Benchmark (1,000 Patients)
+
+To definitively demonstrate generalizability and rule out split bias, DinoDental underwent complete patient-disjoint **5-Fold Cross-Validation ($K=5$)** across all 1,000 IOP-Compass patients on compute node `gpu3` (NVIDIA A100 GPU):
+- **100 Patients Held Out** strictly as an unseen blind test set across all folds (`Patient_3` through `Patient_990`).
+- **900 Patients Partitioned** into 5 disjoint folds (720 train / 180 val per fold).
+- **15 Independent YOLO26m Models** trained from scratch with `WisdomWeightedFocalBCE`.
+- **Zero-Shot Frozen MobileSAM** (`mobile_sam.pt`, no gradient updates) evaluated on 4,200 full-resolution images.
+
+| Intraoral View | SegmentAnyTooth Paper Mean DSC | Paper Median (IQR) | DinoDental Val Mean DSC (5-Fold $\mu \pm \sigma$) | DinoDental Blind Test Mean DSC (100 Patients) | DinoDental Test Median DSC (IQR) | Detection mAP@50 | Detection mAP@50-95 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Upper (Maxillary)** | $0.983 \pm 0.036$ | $0.995$ ($0.004$) | **$0.9631 \pm 0.0067$** | **$0.9715 \pm 0.0013$** | **$0.9864$** ($0.0064$) | **$0.9862 \pm 0.0042$** | **$0.9737 \pm 0.0051$** |
+| **Lower (Mandibular)** | $0.973 \pm 0.060$ | $0.993$ ($0.007$) | **$0.9483 \pm 0.0073$** | **$0.9486 \pm 0.0014$** | **$0.9808$** ($0.0194$) | **$0.9619 \pm 0.0017$** | **$0.9437 \pm 0.0037$** |
+| **Front (Frontal)** | $0.920 \pm 0.063$ | $0.931$ ($0.073$) | **$0.9137 \pm 0.0032$** | **$0.9158 \pm 0.0027$** | **$0.9457$** ($0.0769$) | **$0.9061 \pm 0.0196$** | **$0.8404 \pm 0.0133$** |
+
+*See [`docs/13_rigorous_5fold_cross_validation_benchmark.md`](docs/13_rigorous_5fold_cross_validation_benchmark.md) for full per-fold tables, third molar breakdowns, and reproduction commands.*
 
 ---
 

@@ -22,6 +22,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[10. View-Specific YOLO26m (Wisdom Focal Loss) & Native 1024 MobileSAM](10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md)** | MOHESR-HPC benchmark on 100 hold-out test patients (`imgsz=1024`): **99.05% mAP@50** Upper / **95.06%** Lower / **95.31%** Front, plus Raw vs. Post-Processing MobileSAM DSC against *SegmentAnyTooth* Table 1. |
 | **[11. SAM Variants & DinoDental Guide](11_sam_variants_and_dinodental_guide.md)** | Comparison of SAM 1, MobileSAM, Light HQ-SAM, SAM 2/2.1, SAM 3/3.1, and EfficientSAM3, with DinoDental compatibility and recommendation table. |
 | **[12. DinoDental vs. Bitemark (Yoonha Eo et al.) Benchmark](12_bitemark_yoloseg_vs_dinodental_benchmark.md)** | 300-image strict FDI-24 empirical comparison against Yoonha Eo's YOLO11m-seg: **+12.6%** Upper (0.9731 vs 0.8472), **+17.9%** Lower (0.9576 vs 0.7782), **+31.4%** Front (0.9244 vs 0.6107). |
+| **[13. Rigorous 5-Fold Cross-Validation Benchmark](13_rigorous_5fold_cross_validation_benchmark.md)** | Patient-disjoint 5-Fold cross-validation across 1,000 IOP-Compass patients (15 models retrained from scratch) with frozen MobileSAM: Upper Test Mean DSC **0.9715 ± 0.0013**, Lower **0.9486 ± 0.0014**, Front **0.9158 ± 0.0027** (Median **0.9457** vs. Paper 0.9310). |
 
 ---
 
@@ -78,6 +79,11 @@ This documentation records all research findings, model adaptations, architectur
 | 11. Multi-View Auto-Routing Gradio Web Application (app_gradio.py)                                 |
 |    - EfficientNet-B3 automated view classification routing across specialized 32/16/16 view models.|
 |    - Real-time interactive dashboard with YOLO boxes, SAM 2.1 masks, DINOv3 caries, and reports.   |
++----------------------------------------------------------------------------------------------------+
+| 12. Full 15-Model Patient-Disjoint 5-Fold Cross-Validation on HPC gpu3 (Job ID 15134)              |
+|    - 16h 36m execution: 15 YOLO26m models trained from scratch + zero-shot frozen MobileSAM.      |
+|    - 100 blind holdout test patients: Upper 0.9715 ± 0.0013, Lower 0.9486 ± 0.0014, Front 0.9158.  |
+|    - Frontal Test Median DSC reached 0.9457 (surpassing SegmentAnyTooth paper benchmark of 0.9310).|
 +----------------------------------------------------------------------------------------------------+
 ```
 
