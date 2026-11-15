@@ -24,7 +24,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from dinodental.data.adapter import parse_annotation
 from dinodental.data.converter_yolo import ALL_FDI_LABELS, VIEW_CLASS_TO_FDI, VIEW_FDI_LABELS
-from dinodental.models.sam2_finetune import load_ultralytics_sam
+from dinodental.models.sam_segmenter import load_ultralytics_sam
 from dinodental.postprocess.rules import PostProcessParams, postprocess_instances
 
 WISDOM_FDIS = {18, 28, 38, 48}

@@ -38,7 +38,7 @@ from compare_bitemark_yoloseg import (
     _record_fdi24_from_matrices,
     _summarize_bucket,
 )
-from dinodental.models.sam2_finetune import load_ultralytics_sam
+from dinodental.models.sam_segmenter import load_ultralytics_sam
 from dinodental.postprocess.rules import PostProcessParams, clean_single_mask
 from evaluate_mobilesam_dsc import VIEW_FILE_TOKENS, _resolve_fdi, load_gt_polygons
 from sweep_postproc_thresholds import (

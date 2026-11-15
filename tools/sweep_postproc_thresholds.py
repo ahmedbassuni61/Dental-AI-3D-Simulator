@@ -19,7 +19,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from dinodental.models.sam2_finetune import load_ultralytics_sam
+from dinodental.models.sam_segmenter import load_ultralytics_sam
 from dinodental.postprocess.rules import PostProcessParams, clean_single_mask, filter_by_view_validity
 from evaluate_mobilesam_dsc import (
     PAPER_BENCHMARKS,

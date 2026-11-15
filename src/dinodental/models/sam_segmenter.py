@@ -79,8 +79,6 @@ class SamToothSegmenter:
             # 2. Try Ultralytics SAM (sam_b.pt, mobile_sam.pt, sam2.1_t.pt, custom SAM2 ckpts)
             if self._sam is None:
                 try:
-                    from .sam2_finetune import load_ultralytics_sam
-
                     self._sam = load_ultralytics_sam(resolved_weights)
                     self._mode = "ultralytics"
                     print(f"[+] Loaded Ultralytics SAM ({resolved_weights}) on {self._resolved_device()}.")
@@ -279,4 +277,36 @@ class SamToothSegmenter:
                 host_m = tooth_masks[i]
             masks.append(self.extract_lesion_mask(image_bgr, box, host_mask=host_m))
         return masks
+
+
+_KNOWN_SAM_SUFFIXES = (
+    "sam_h.pt",
+    "sam_l.pt",
+    "sam_b.pt",
+    "mobile_sam.pt",
+    "sam2_t.pt",
+    "sam2_s.pt",
+    "sam2_b.pt",
+    "sam2_l.pt",
+    "sam2.1_t.pt",
+    "sam2.1_s.pt",
+    "sam2.1_b.pt",
+    "sam2.1_l.pt",
+)
+
+
+def load_ultralytics_sam(weights: str | Path, base_sam2_weights: str = "sam2.1_t.pt"):
+    """Load stock or fine-tuned Ultralytics SAM/SAM2 checkpoints safely by any filename."""
+    from ultralytics import SAM
+
+    w_str = str(weights)
+    if w_str.endswith(_KNOWN_SAM_SUFFIXES):
+        return SAM(w_str)
+
+    w_path = Path(w_str)
+    if not w_path.exists():
+        raise FileNotFoundError(f"Checkpoint not found: {w_path}")
+
+    return SAM(w_str)
+
 
