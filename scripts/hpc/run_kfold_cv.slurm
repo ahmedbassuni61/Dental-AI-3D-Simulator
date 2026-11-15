@@ -31,7 +31,7 @@ echo "==========================================================================
 
 # Step 1: Ensure K-Fold Splits are present (idempotent)
 echo "[*] Step 1: Checking K-Fold split manifests..."
-python tools/generate_kfold_splits.py \
+python tools/data_prep/generate_kfold_splits.py \
     --yolo-dir /scratch/alexgp008/yolo_views \
     --out-dir /scratch/alexgp008/yolo_views/kfold \
     --n-splits 5 \
@@ -39,7 +39,7 @@ python tools/generate_kfold_splits.py \
 
 # Step 2: Run Full Cross-Validation across Upper, Lower, and Front Views sequentially
 echo "[*] Step 2: Executing 5-Fold Cross-Validation across views (upper -> lower -> front)..."
-python tools/cross_validate_pipeline.py \
+python tools/benchmarks/cross_validate_pipeline.py \
     --views upper lower front \
     --n-splits 5 \
     --epochs 150 \

@@ -13,7 +13,7 @@ import torch
 
 from dinodental.data.converter_yolo import VIEW_FDI_LABELS
 from dinodental.models.fault_encoder import (
-    DinoV2FaultClassifier,
+    assign_detected_faults_to_teeth,
     attach_faults_to_instances,
 )
 from dinodental.models.sam_segmenter import SamToothSegmenter
@@ -55,44 +55,29 @@ class TestModularPipeline(unittest.TestCase):
         self.assertEqual(len(VIEW_FDI_LABELS["upper"]), 16)
         self.assertEqual(len(VIEW_FDI_LABELS["lower"]), 16)
 
-    def test_dinov2_fault_classifier_forward(self):
-        """Verify DINOv2 fault classifier outputs valid probabilities without TP-MoE."""
-        model = DinoV2FaultClassifier(
-            backbone_type="dinov2_vits14",
-            embed_dim=128,
-            pretrained=False,
-        )
-        x = torch.randn(2, 3, 224, 224)
-        out = model(x)
-        self.assertIn("embedding", out)
-        self.assertIn("logits", out)
-        self.assertIn("probs", out)
-        self.assertEqual(out["embedding"].shape, (2, 128))
-        self.assertEqual(out["logits"].shape, (2, len(model.fault_classes)))
-        self.assertEqual(out["probs"].shape, (2, len(model.fault_classes)))
-        self.assertTrue((out["probs"] >= 0.0).all() and (out["probs"] <= 1.0).all())
-
     def test_attach_faults_to_instances(self):
-        """Verify attaching detected faults directly to tooth instances."""
+        """Verify attaching detected faults directly to tooth instances via spatial containment."""
         img = np.ones((400, 400, 3), dtype=np.uint8) * 180
         detector = MockViewDetector()
         det_result = detector.predict(img, view_label="upper")
 
-        classifier = DinoV2FaultClassifier(
-            backbone_type="dinov2_vits14",
-            embed_dim=128,
-            pretrained=False,
-        )
+        mock_detected_faults = [
+            {"class_name": "caries", "bbox": [det_result.detections[0].bbox[0] + 5, det_result.detections[0].bbox[1] + 5,
+                                               det_result.detections[0].bbox[2] - 5, det_result.detections[0].bbox[3] - 5], "score": 0.94}
+        ]
 
         teeth = attach_faults_to_instances(
             instances=det_result.detections,
             image_bgr=img,
-            fault_classifier=classifier,
-            threshold=0.01,  # threshold low so random weights trigger annotations
+            detected_faults=mock_detected_faults,
+            threshold=0.5,
             view_label="upper",
         )
 
         self.assertEqual(len(teeth), len(det_result.detections))
+        self.assertEqual(len(teeth[0].faults), 1)
+        self.assertEqual(teeth[0].faults[0].fault_name, "caries")
+        self.assertAlmostEqual(teeth[0].faults[0].confidence, 0.94)
         for t in teeth:
             self.assertIn(t.fdi, (16, 11, 21, 26))
             self.assertIn("FDI #", t.tooth_name)
@@ -104,15 +89,9 @@ class TestModularPipeline(unittest.TestCase):
         detector = MockViewDetector()
         segmenter = SamToothSegmenter(weights=None)  # heuristic fallback
         tooth_pipe = ToothFdiPipeline(detector=detector, segmenter=segmenter)
-        fault_cls = DinoV2FaultClassifier(
-            backbone_type="dinov2_vits14",
-            embed_dim=128,
-            pretrained=False,
-        )
 
         pipeline = DinoDentalPipeline(
             tooth_pipeline=tooth_pipe,
-            fault_classifier=fault_cls,
             fault_threshold=0.5,
         )
 

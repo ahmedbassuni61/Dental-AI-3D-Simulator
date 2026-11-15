@@ -18,7 +18,7 @@ export PYTHONUNBUFFERED=1
 cd "$HOME/DinoDental"
 export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental/tools:$HOME/DinoDental:${PYTHONPATH:-}"
 
-python -u tools/optimize_bitemark_inference.py \
+python -u tools/benchmarks/optimize_bitemark_inference.py \
     --views front upper lower \
     --max-patients 100 \
     --device 0 \

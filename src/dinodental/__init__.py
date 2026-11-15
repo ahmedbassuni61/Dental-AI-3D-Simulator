@@ -3,7 +3,7 @@
 Workflow:
 1. Multi-view tooth FDI detection (Front: 32, Upper: 16, Lower: 16) with YOLO & SAM
 2. Odontogram permanent dentition analysis & missing teeth detection
-3. Pathology & fault detection with AlphaDent 4-class (YOLO26m), Zenodo Caries (DINOv3-Base), or DINOv2
+3. Caries & pathology detection with Zenodo Caries (DINOv3-Base) and AlphaDent 4-class (YOLO26m)
 4. Diagnostic imaging and clinical report generation
 """
 

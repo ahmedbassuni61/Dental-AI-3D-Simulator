@@ -102,6 +102,7 @@ class CariesDinoV3Detector:
         # Local search candidates (if not explicitly requesting a different HF file)
         if not target or target == "dinov3b_caries/best.pt":
             for cand in (
+                self.repo_root / "weights" / "dinov3_caries" / "best.pt",
                 self.repo_root / "models" / "best_caries_1class.pt",
                 self.repo_root / "ckpts" / "dinov3b_caries" / "best.pt",
                 self.repo_root / "work_dirs" / "dinov3b_caries" / "best.pt",

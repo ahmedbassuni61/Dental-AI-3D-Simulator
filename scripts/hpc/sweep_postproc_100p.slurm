@@ -25,4 +25,4 @@ export PATH="$HOME/envs/dinodental/bin:$PATH"
 export PYTHONNOUSERSITE=1
 
 cd "$HOME/DinoDental"
-python tools/sweep_postproc_thresholds.py --views lower front upper --max-patients 100 --imgsz 1024 --device 0
+python tools/sweeps/sweep_postproc_thresholds.py --views lower front upper --max-patients 100 --imgsz 1024 --device 0

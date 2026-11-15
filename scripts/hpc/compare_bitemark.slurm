@@ -18,7 +18,7 @@ export PYTHONUNBUFFERED=1
 cd "$HOME/DinoDental"
 export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental/tools:$HOME/DinoDental:${PYTHONPATH:-}"
 
-python -u tools/compare_bitemark_yoloseg.py \
+python -u tools/benchmarks/compare_bitemark_yoloseg.py \
     --views front upper lower \
     --max-patients 100 \
     --device 0 \

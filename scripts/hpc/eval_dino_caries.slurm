@@ -57,6 +57,6 @@ WORK_DIR="work_dirs/dinov3b_caries_zenodo"
 # 3. Run Benchmark Evaluation
 echo "[*] Using Python: $(which python)"
 echo "[*] Evaluating DINOv3 Caries Model..."
-python tools/evaluate_zenodo_caries.py \
+python tools/benchmarks/evaluate_zenodo_caries.py \
     --config "$CONFIG" \
     --work-dir "$WORK_DIR"

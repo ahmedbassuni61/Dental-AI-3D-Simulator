@@ -48,7 +48,7 @@ echo "==========================================================================
 # =====================================================================
 echo ""
 echo ">>> [STAGE 1/4] LOWER ARCH: Training YOLO26m for ${EPOCHS} epochs with Wisdom-Weighted Focal Loss..."
-python tools/train_yolo_view.py \
+python tools/training/train_yolo_view.py \
     --view lower \
     --epochs ${EPOCHS} \
     --patience ${PATIENCE} \
@@ -61,14 +61,14 @@ python tools/train_yolo_view.py \
     --focal-gamma ${FOCAL_GAMMA}
 
 echo ">>> [STAGE 1/4] LOWER ARCH: Evaluating MobileSAM DSC on test cohort..."
-python tools/evaluate_mobilesam_dsc.py --views lower --weights runs/train_scratch/lower/best.pt --device ${DEVICE}
+python tools/benchmarks/evaluate_mobilesam_dsc.py --views lower --weights runs/train_scratch/lower/best.pt --device ${DEVICE}
 
 # =====================================================================
 # STEP 2: FRONTAL VIEW (TRAIN -> EVAL TEST SET)
 # =====================================================================
 echo ""
 echo ">>> [STAGE 2/4] FRONTAL VIEW: Training YOLO26m for ${EPOCHS} epochs with Wisdom-Weighted Focal Loss..."
-python tools/train_yolo_view.py \
+python tools/training/train_yolo_view.py \
     --view front \
     --epochs ${EPOCHS} \
     --patience ${PATIENCE} \
@@ -81,14 +81,14 @@ python tools/train_yolo_view.py \
     --focal-gamma ${FOCAL_GAMMA}
 
 echo ">>> [STAGE 2/4] FRONTAL VIEW: Evaluating MobileSAM DSC on test cohort..."
-python tools/evaluate_mobilesam_dsc.py --views front --weights runs/train_scratch/front/best.pt --device ${DEVICE}
+python tools/benchmarks/evaluate_mobilesam_dsc.py --views front --weights runs/train_scratch/front/best.pt --device ${DEVICE}
 
 # =====================================================================
 # STEP 3: UPPER ARCH (TRAIN -> EVAL TEST SET)
 # =====================================================================
 echo ""
 echo ">>> [STAGE 3/4] UPPER ARCH: Training YOLO26m for ${EPOCHS} epochs with Wisdom-Weighted Focal Loss..."
-python tools/train_yolo_view.py \
+python tools/training/train_yolo_view.py \
     --view upper \
     --epochs ${EPOCHS} \
     --patience ${PATIENCE} \
@@ -101,14 +101,14 @@ python tools/train_yolo_view.py \
     --focal-gamma ${FOCAL_GAMMA}
 
 echo ">>> [STAGE 3/4] UPPER ARCH: Evaluating MobileSAM DSC on test cohort..."
-python tools/evaluate_mobilesam_dsc.py --views upper --weights runs/train_scratch/upper/best.pt --device ${DEVICE}
+python tools/benchmarks/evaluate_mobilesam_dsc.py --views upper --weights runs/train_scratch/upper/best.pt --device ${DEVICE}
 
 # =====================================================================
 # STEP 4: FINAL MULTI-VIEW BENCHMARK REPORT
 # =====================================================================
 echo ""
 echo ">>> [STAGE 4/4] GENERATING FINAL COMPARISON REPORT VS PAPER..."
-python tools/generate_final_comparison.py
+python tools/benchmarks/generate_final_comparison.py
 
 echo ""
 echo "[+] Full 3-View Production Pipeline completed successfully!"

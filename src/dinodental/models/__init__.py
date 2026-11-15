@@ -1,13 +1,10 @@
-"""Modular neural networks and pipelines for tooth detection, segmentation, and fault classification."""
+"""Modular neural networks and pipelines for tooth detection, segmentation, and caries diagnosis."""
 
+from .caries_detector import CariesDinoV3Detector
 from .fault_encoder import (
-    DinoV2Backbone,
-    DinoV2FaultClassifier,
-    ToothFaultClassifier,
     assign_detected_faults_to_teeth,
     attach_faults_to_instances,
 )
-from .caries_detector import CariesDinoV3Detector
 from .sam_segmenter import (
     SamToothSegmenter,
     load_ultralytics_sam,
@@ -29,9 +26,6 @@ from .yolo_detector import (
 
 __all__ = [
     "CariesDinoV3Detector",
-    "DinoV2Backbone",
-    "DinoV2FaultClassifier",
-    "ToothFaultClassifier",
     "assign_detected_faults_to_teeth",
     "attach_faults_to_instances",
     "SamToothSegmenter",

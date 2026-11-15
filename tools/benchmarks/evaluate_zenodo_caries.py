@@ -221,11 +221,11 @@ def main():
     # 0. Ensure annotations are sanitized & unified
     try:
         cur_file = Path(__file__).resolve()
-        repo_root = cur_file.parent.parent
+        repo_root = cur_file.parents[2]
         for p in [str(repo_root), str(repo_root / "tools"), "/kaggle/working/DinoDental", "/kaggle/working/DinoDental/tools"]:
             if p not in sys.path:
                 sys.path.insert(0, p)
-        from tools.sanitize_zenodo_annotations import sanitize_annotations
+        from tools.data_prep.sanitize_zenodo_annotations import sanitize_annotations
         sanitize_annotations(merge_classes=True)
     except Exception as e:
         print(f"[Sanitizer Notice] {e}")

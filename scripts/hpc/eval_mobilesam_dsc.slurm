@@ -28,4 +28,4 @@ python -m pip install --no-cache-dir "numpy<2.0.0"
 cd "$HOME/DinoDental"
 
 echo "[*] Running End-to-End YOLO26m + MobileSAM DSC Evaluation on $(hostname)..."
-python tools/evaluate_mobilesam_dsc.py --views lower front upper --max-patients 100 --device 0
+python tools/benchmarks/evaluate_mobilesam_dsc.py --views lower front upper --max-patients 100 --device 0

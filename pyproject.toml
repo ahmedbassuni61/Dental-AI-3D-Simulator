@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dinodental"
-version = "0.3.0"
-description = "YOLO26 and SAM Tooth Detection, FDI Identification & Segmentation for Multi-View Intraoral Photographs"
+version = "0.4.0"
+description = "Multi-Model Dental AI: YOLO26 FDI Detection, Zero-Shot SAM Segmentation, and DINOv3 Caries Diagnosis"
 readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
 dependencies = [
     "ultralytics>=8.3.0",
     "torch>=2.1.0",
@@ -21,7 +22,22 @@ dependencies = [
     "matplotlib>=3.7.0",
     "tqdm>=4.66.0",
     "pillow>=10.0.0",
+    "gradio>=4.0.0",
+    "huggingface-hub>=0.20.0",
 ]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "black>=23.0.0",
+    "flake8>=6.0.0",
+]
+telemetry = [
+    "wandb>=0.15.0",
+]
+
+[project.scripts]
+dinodental-ui = "app_gradio:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

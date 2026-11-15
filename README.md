@@ -1,6 +1,6 @@
 # 🦷 DinoDental: Multi-Model Dental AI & Clinical Diagnostic Report Engine
 
-[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-47%20Passing-brightgreen.svg)]()
+[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-36%20Passing-brightgreen.svg)]()
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-blue.svg)]()
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-orange.svg)]()
 [![HuggingFace](https://img.shields.io/badge/%F0%9F%A4%97%20Hub-DinoDental-yellow.svg)](https://huggingface.co/ahmedbassuni61/DinoDental)
@@ -10,7 +10,7 @@ A clinical-grade, modular deep learning pipeline for multi-view intraoral photog
 Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into specialized modular networks:
 
 1. **Photographic View Classifier & 3-Model Auto-Routing** (`DentalViewClassifier`):
-   EfficientNet-B3 network automatically classifies input intraoral photographs into canonical perspectives and routes them to the corresponding view-specialized detector:
+   ResNet-50 network automatically classifies input intraoral photographs into canonical perspectives and routes them to the corresponding view-specialized detector:
    - **Frontal View**: Routed to Frontal model (32 FDI classes: `18..11, 21..28, 48..41, 31..38`)
    - **Upper Occlusal View**: Routed to Maxillary model (16 FDI classes: `18..11, 21..28`)
    - **Lower Occlusal View**: Routed to Mandibular model (16 FDI classes: `48..41, 31..38`)
@@ -37,7 +37,7 @@ Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples
 
 ```mermaid
 flowchart TD
-    Img["Intraoral Photograph (Front / Upper / Lower)"] --> VCls["View Classifier (EfficientNet-B3)<br/>Auto-Routes to Specialized Model"]
+    Img["Intraoral Photograph (Front / Upper / Lower)"] --> VCls["View Classifier (ResNet-50)<br/>Auto-Routes to Specialized Model"]
     
     subgraph Routing ["Perspective-Specialized Tooth Localization"]
         VCls -->|"Front"| YFront["YOLO26m Frontal (32 FDI)"]
@@ -50,7 +50,7 @@ flowchart TD
     
     ToothInstances --> Odontogram["Odontogram Engine<br/>Missing Teeth & Q1-Q4 Inventory"]
     
-    Img --> CariesDet["DINOv3-Base Caries Detector<br/>Faster R-CNN (dinov3b_caries/best.pt)"]
+    Img --> CariesDet["DINOv3-Base Caries Detector<br/>Faster R-CNN (weights/dinov3_caries)"]
     CariesDet --> CariesLesions["Detected Caries Lesions<br/>(Bounding Boxes & Confidences)"]
     
     ToothInstances & CariesLesions --> SpatialBinding["Spatial Mask-Aware Binding<br/>attach_faults_to_instances()"]
@@ -59,6 +59,68 @@ flowchart TD
     
     Odontogram & SpatialBinding & ArchCrowding --> Report["Clinical Diagnostic Report Generator<br/>(Markdown, Narrative & JSON)"]
     Report --> Gradio["Interactive Gradio Web Dashboard<br/>(app_gradio.py)"]
+```
+
+---
+
+## 📁 Repository Layout
+
+```text
+DinoDental/
+├── app_gradio.py                     # Interactive Gradio Clinical Web Application (HF Spaces entrypoint)
+├── weights/                          # ALL model weights and checkpoints (isolated from code)
+│   ├── README.md                     # Weight downloads & automatic Hugging Face caching guide
+│   ├── .gitignore                    # Protects repo against multi-GB weight commits
+│   ├── view_classifier/view.pt       # ResNet-50 3-view auto-routing model
+│   ├── yolo_views/                   # YOLO26m view checkpoints (front / lower / upper best.pt)
+│   ├── sam/                          # Pretrained MobileSAM and SAM 2.1 Tiny checkpoints
+│   └── dinov3_caries/                # DINOv3-Base Faster R-CNN champion weights
+├── src/
+│   └── dinodental/
+│       ├── models/                   # Neural network architectures, segmenters & detectors
+│       │   ├── README.md             # Model architectures and API reference
+│       │   ├── view_classifier.py    # ResNet-50 perspective classifier
+│       │   ├── yolo_detector.py      # View-specific YOLO26m detectors (32 / 16 / 16 FDI)
+│       │   ├── sam_segmenter.py      # Promptable MobileSAM / SAM 2.1 Tiny segmenter
+│       │   ├── caries_detector.py    # DINOv3-Base Faster R-CNN Caries detector
+│       │   ├── fault_encoder.py      # Spatial caries-to-tooth bounding & mask overlap
+│       │   └── tooth_pipeline.py     # Unified ToothFdiPipeline (YOLO + SAM)
+│       ├── odontogram/               # Permanent dentition & arch analysis
+│       │   ├── arch.py               # Crowding estimation & midline deviation
+│       │   └── fdi.py                # FDI tooth numbering & missing teeth analyzer
+│       ├── postprocess/              # Deterministic clinical post-processing rules
+│       │   └── rules.py              # Sequence swap & boundary cleanup (post_0.15_0.15_iou_off)
+│       ├── report/                   # Clinical diagnostic report engine
+│       │   ├── generator.py          # Clinical report narrative & Markdown assembler
+│       │   └── schema.py             # Finding, ToothWithFaults, DentalReport schemas
+│       ├── data/                     # Dataset adapters, YOLO converters & patient splits
+│       │   ├── adapter.py            # IOP-Compass JSON and image parser
+│       │   ├── converter_yolo.py     # 32 / 16 / 16 FDI class mappings & YOLO exporter
+│       │   ├── manifest.py           # Dataset integrity audit
+│       │   ├── rasterize.py          # Polygon to binary mask rasterizer
+│       │   └── splits.py             # Patient-disjoint split generator
+│       ├── evaluation/               # Hungarian matching & micro-pooled metrics
+│       │   ├── matching.py           # 1-to-1 Hungarian bipartite matching
+│       │   └── metrics.py            # Micro-pooled FDI-aware instance F1
+│       ├── utils/                    # Hugging Face sync, W&B logger, visualization
+│       │   ├── hf_hub.py             # Automated HF checkpoint synchronization
+│       │   ├── visualization.py      # Tilted FDI label & mask overlays
+│       │   └── wandb_logger.py       # Weights & Biases telemetry streaming
+│       └── pipeline.py               # DinoDentalPipeline end-to-end clinical orchestrator
+├── tools/                            # Active operational & benchmarking CLI tools
+│   ├── README.md                     # Tools usage and CLI quickstart guide
+│   ├── benchmarks/                   # cross_validate_pipeline.py, compare_bitemark, etc.
+│   ├── training/                     # train_yolo_view.py
+│   ├── data_prep/                    # generate_kfold_splits.py, convert_alphadent.py, etc.
+│   ├── sweeps/                       # sweep_postproc_thresholds.py
+│   └── hub/                          # upload_to_hf.py
+├── scripts/                          # Entrypoints & HPC execution scripts
+│   └── hpc/                          # Slurm batch scripts for HPC clusters (gpu3)
+├── tests/                            # Complete unit test suite (36 passing tests)
+├── configs/                          # Dataset & model YAML configurations
+├── docs/                             # 13 comprehensive benchmark & engineering documentation files
+├── pyproject.toml                    # PEP 621 modern Python packaging configuration
+└── requirements.txt                  # Python dependencies
 ```
 
 ---

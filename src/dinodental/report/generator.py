@@ -180,7 +180,7 @@ def generate_dental_report(
         "",
         "---",
         "",
-        "## 2. Tooth-by-Tooth Pathology Findings (DINOv2 + Multi-Model)",
+        "## 2. Tooth-by-Tooth Pathology Findings",
         "",
     ])
 

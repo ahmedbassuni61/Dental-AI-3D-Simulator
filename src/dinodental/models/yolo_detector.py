@@ -124,8 +124,9 @@ class YoloToothDetector:
 
         repo_root = Path(__file__).resolve().parents[3]
         roots = [Path(r) for r in search_roots] if search_roots else [
-            repo_root / "runs" / "train_scratch",
+            repo_root / "weights" / "yolo_views",
             repo_root / "ckpts" / "yolo26m_views",
+            repo_root / "runs" / "train_scratch",
         ]
 
         weights: dict[str, str] = {}

@@ -1,0 +1,12 @@
+# Ignore large binary weights from git tracking
+*.pt
+*.pth
+*.bin
+*.onnx
+*.safetensors
+*.tar
+*.gz
+
+# Always track documentation and directory placeholders
+!.gitignore
+!README.md

@@ -63,7 +63,7 @@ for view, nc in [('lower', 16), ('front', 32), ('upper', 16)]:
 
 echo ""
 echo ">>> [2/3] Evaluating MobileSAM DSC at Native 1024: RAW vs. POST-PROCESSING vs. PAPER..."
-python tools/evaluate_mobilesam_dsc.py \
+python tools/benchmarks/evaluate_mobilesam_dsc.py \
     --views lower front upper \
     --weights-dir runs/train_scratch \
     --imgsz 1024 \
@@ -72,6 +72,6 @@ python tools/evaluate_mobilesam_dsc.py \
 
 echo ""
 echo ">>> [3/3] Generating Consolidated Comparison Report..."
-python tools/generate_final_comparison.py
+python tools/benchmarks/generate_final_comparison.py
 
 echo "[+] Native 1024 + Post-Processing Evaluation Complete!"

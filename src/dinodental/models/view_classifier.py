@@ -32,7 +32,10 @@ CANONICAL_VIEWS: tuple[str, ...] = ("right", "front", "left", "upper", "lower")
 TARGET_3VIEWS: tuple[str, ...] = ("front", "upper", "lower")
 
 DEFAULT_WEIGHT_CANDIDATES = (
+    Path(__file__).resolve().parents[3] / "weights" / "view_classifier" / "view.pt",
+    Path(__file__).resolve().parents[3] / "weights" / "view.pt",
     Path(__file__).resolve().parents[3] / "models" / "view.pt",
+    Path("/nfs/slurm/alexgp008/DinoDental/weights/view_classifier/view.pt"),
     Path("/nfs/slurm/alexgp008/DinoDental/models/view.pt"),
     Path("/nfs/slurm/alexgp008/bitemark/models/final2/w/view.pt"),
 )

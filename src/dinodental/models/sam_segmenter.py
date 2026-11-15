@@ -44,9 +44,14 @@ class SamToothSegmenter:
         w_path = Path(str(self.weights))
         if w_path.exists():
             return str(w_path)
-        repo_cand = Path(__file__).resolve().parents[3] / w_path
-        if repo_cand.exists():
-            return str(repo_cand)
+        repo_root = Path(__file__).resolve().parents[3]
+        for cand in (
+            repo_root / "weights" / "sam" / w_path.name,
+            repo_root / "weights" / w_path.name,
+            repo_root / w_path,
+        ):
+            if cand.exists():
+                return str(cand)
         return str(self.weights)
 
     def _load(self):

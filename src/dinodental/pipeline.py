@@ -20,10 +20,7 @@ import numpy as np
 
 from .data.converter_yolo import VIEW_FDI_LABELS
 from .models.caries_detector import CariesDinoV3Detector
-from .models.fault_encoder import (
-    DinoV2FaultClassifier,
-    attach_faults_to_instances,
-)
+from .models.fault_encoder import attach_faults_to_instances
 from .models.sam_segmenter import SamToothSegmenter
 from .models.tooth_pipeline import ToothFdiPipeline, ToothPipelinePrediction
 from .models.view_classifier import CANONICAL_VIEWS, DentalViewClassifier
@@ -79,24 +76,22 @@ class DinoDentalPipeline:
     def __init__(
         self,
         tooth_pipeline: ToothFdiPipeline,
-        fault_classifier: DinoV2FaultClassifier | None = None,
         view_classifier: DentalViewClassifier | None = None,
         fault_threshold: float = 0.5,
         caries_detector: CariesDinoV3Detector | None = None,
+        fault_classifier: Any = None,
     ):
         self.tooth_pipeline = tooth_pipeline
-        self.fault_classifier = fault_classifier or DinoV2FaultClassifier()
         self.view_classifier = view_classifier or DentalViewClassifier()
         self.fault_threshold = fault_threshold
         self.caries_detector = caries_detector
+        self.fault_classifier = fault_classifier
 
     @classmethod
     def build_with_view_weights(
         cls,
         view_weights: dict[str, str | Path] | str | Path | None = None,
         sam_weights: str | Path | None = "sam2.1_t.pt",
-        dinov2_backbone: str = "dinov2_vits14",
-        dinov2_weights: str | Path | None = None,
         fault_threshold: float = 0.5,
         device: str = "cpu",
         yolo_conf: float = 0.15,
@@ -106,6 +101,7 @@ class DinoDentalPipeline:
         caries_config: str | Path | None = None,
         caries_score_thr: float = 0.25,
         view_classifier_weights: str | Path | None = None,
+        **kwargs: Any,
     ) -> DinoDentalPipeline:
         """Construct integrated clinical pipeline with view-specific YOLO26m, untrained SAM 2.1 Tiny, and DINOv3 Caries."""
         if view_weights is None:
@@ -142,11 +138,6 @@ class DinoDentalPipeline:
             if use_dinov3_caries
             else None
         )
-        fault_cls = DinoV2FaultClassifier(
-            backbone_type=dinov2_backbone,
-            checkpoint_path=dinov2_weights,
-            pretrained=False if use_dinov3_caries else True,
-        )
         view_cls = DentalViewClassifier(
             weights_path=view_classifier_weights,
             device=device,
@@ -155,7 +146,6 @@ class DinoDentalPipeline:
 
         return cls(
             tooth_pipeline=tooth_pipe,
-            fault_classifier=fault_cls,
             view_classifier=view_cls,
             fault_threshold=fault_threshold,
             caries_detector=caries_det,
