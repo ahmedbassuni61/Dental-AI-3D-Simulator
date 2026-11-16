@@ -264,10 +264,14 @@ class TestGradioAndIntegration(unittest.TestCase):
         self.assertIn(14, out2.odontogram.present_fdis)
 
     def test_interactive_choices_and_visual_previews(self):
-        # FDI add choices prioritize missing teeth
+        # FDI add choices contain ONLY missing teeth
         add_choices = app_gradio.make_fdi_add_choices("upper", existing_fdis={16, 11})
-        self.assertGreater(len(add_choices), 0)
-        self.assertIn("Missing - Recommended", add_choices[0][0])
+        add_fdis = [fdi for _, fdi in add_choices]
+        self.assertNotIn(16, add_fdis)
+        self.assertNotIn(11, add_fdis)
+        self.assertIn(14, add_fdis)
+        self.assertIn(18, add_fdis)
+        self.assertEqual(len(add_choices), 14)  # 16 upper teeth - 2 present = 14 missing
 
         # Visual preview drawing with box and click marker
         canvas = np.zeros((200, 200, 3), dtype=np.uint8)

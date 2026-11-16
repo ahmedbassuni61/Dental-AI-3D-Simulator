@@ -174,17 +174,10 @@ def draw_preview_box(
 
 
 def make_fdi_add_choices(view_key: str, existing_fdis: set[int]) -> list[tuple[str, int]]:
-    """Generate intelligent FDI dropdown choices with missing teeth prioritized at the top."""
+    """Generate FDI dropdown choices containing ONLY the missing teeth for the current perspective."""
     expected = VIEW_FDI_LABELS.get(view_key, ALL_FDI_LABELS)
     missing = [fdi for fdi in expected if fdi not in existing_fdis]
-    present = [fdi for fdi in expected if fdi in existing_fdis]
-
-    choices: list[tuple[str, int]] = []
-    for fdi in missing:
-        choices.append((f"Tooth #{fdi} (Missing - Recommended)", fdi))
-    for fdi in present:
-        choices.append((f"Tooth #{fdi}", fdi))
-    return choices
+    return [(f"Tooth #{fdi}", fdi) for fdi in missing]
 
 
 def render_diagnostic_panels(
