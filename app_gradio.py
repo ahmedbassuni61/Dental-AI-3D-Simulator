@@ -7,7 +7,6 @@ Combines:
 2. Official untrained SAM 2.1 Tiny (`sam2.1_t.pt`) tooth instance segmentation
 3. DINOv3-Base Faster R-CNN unified caries detector (`dinov3b_caries/best.pt`)
 4. Spatial containment + IoU + SAM-mask caries-to-tooth binding & clinical report
-5. Interactive SAM Tooth Editing: click-to-square Add & Segment + interactive Tooth Removal
 """
 
 from __future__ import annotations
@@ -32,14 +31,8 @@ if str(SRC_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from dinodental.data.converter_yolo import ALL_FDI_LABELS, VIEW_FDI_LABELS
-from dinodental.models.fault_encoder import attach_faults_to_instances
-from dinodental.models.tooth_pipeline import ToothInstancePrediction, ToothPipelinePrediction
 from dinodental.models.view_classifier import DentalViewClassifier
-from dinodental.odontogram.arch import ArchAlignmentResult, estimate_arch_crowding_from_boxes
-from dinodental.odontogram.fdi import PERMANENT_TEETH_32, analyze_odontogram
 from dinodental.pipeline import DentalCaseOutput, DinoDentalPipeline
-from dinodental.report.generator import generate_dental_report
 
 _PIPELINE_LOCK = threading.Lock()
 _CACHED_PIPELINE: DinoDentalPipeline | None = None
@@ -133,51 +126,6 @@ def _draw_tag(
         thickness,
         cv2.LINE_AA,
     )
-
-
-def draw_preview_box(
-    base_rgb: np.ndarray,
-    box: tuple[int, int, int, int] | None,
-    marker: tuple[int, int] | None = None,
-    color: tuple[int, int, int] = (255, 220, 0),
-) -> np.ndarray:
-    """Overlay a clean yellow bounding box preview on SAM image when defining a tooth."""
-    canvas = base_rgb.copy()
-    h, w = canvas.shape[:2]
-
-    if box is not None:
-        x1, y1, x2, y2 = [int(round(v)) for v in box]
-        x1 = max(0, min(w - 1, x1))
-        y1 = max(0, min(h - 1, y1))
-        x2 = max(x1 + 1, min(w, x2))
-        y2 = max(y1 + 1, min(h, y2))
-
-        # Main box
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
-
-        # Corner brackets
-        c_len = max(6, min(22, (x2 - x1) // 4, (y2 - y1) // 4))
-        cv2.line(canvas, (x1, y1), (x1 + c_len, y1), color, 4)
-        cv2.line(canvas, (x1, y1), (x1, y1 + c_len), color, 4)
-        cv2.line(canvas, (x2, y1), (x2 - c_len, y1), color, 4)
-        cv2.line(canvas, (x2, y1), (x2, y1 + c_len), color, 4)
-        cv2.line(canvas, (x1, y2), (x1 + c_len, y2), color, 4)
-        cv2.line(canvas, (x1, y2), (x1, y2 - c_len), color, 4)
-        cv2.line(canvas, (x2, y2), (x2 - c_len, y2), color, 4)
-        cv2.line(canvas, (x2, y2), (x2, y2 - c_len), color, 4)
-
-    if marker is not None:
-        mx, my = [int(round(v)) for v in marker]
-        cv2.drawMarker(canvas, (mx, my), color, markerType=cv2.MARKER_CROSS, markerSize=18, thickness=2)
-
-    return canvas
-
-
-def make_fdi_add_choices(view_key: str, existing_fdis: set[int]) -> list[tuple[str, int]]:
-    """Generate FDI dropdown choices containing ONLY the missing teeth for the current perspective."""
-    expected = VIEW_FDI_LABELS.get(view_key, ALL_FDI_LABELS)
-    missing = [fdi for fdi in expected if fdi not in existing_fdis]
-    return [(f"Tooth #{fdi}", fdi) for fdi in missing]
 
 
 def render_diagnostic_panels(
@@ -324,88 +272,22 @@ def _to_json_safe(obj: Any) -> Any:
     return obj
 
 
-def rebuild_case_output(
-    pipe: DinoDentalPipeline,
-    img_bgr: np.ndarray,
-    view_key: str,
-    instances: list[ToothInstancePrediction],
-    caries_dets: list[dict[str, Any]],
-    case_id: str,
-) -> tuple[DentalCaseOutput, np.ndarray, np.ndarray, np.ndarray, np.ndarray, str, dict[str, Any]]:
-    """Rebuild complete diagnostic case results and visual panels after interactive tooth edits."""
-    detected_fdis = [i.fdi for i in instances if i.fdi is not None]
-    expected_fdis = VIEW_FDI_LABELS.get(view_key, ALL_FDI_LABELS)
-    odontogram = analyze_odontogram(detected_fdis, expected=expected_fdis)
-
-    teeth_with_faults = attach_faults_to_instances(
-        instances=instances,
-        image_bgr=img_bgr,
-        fault_classifier=pipe.fault_classifier,
-        detected_faults=caries_dets,
-        threshold=pipe.fault_threshold,
-        view_label=view_key,
-    )
-
-    boxes = [i.bbox for i in instances]
-    crowding = estimate_arch_crowding_from_boxes(boxes)
-    arch = ArchAlignmentResult(
-        upper_crowding=crowding if view_key == "upper" else "none",
-        lower_crowding=crowding if view_key == "lower" else "none",
-        midline_displacement_mm=0.0,
-        midline_status="Centered",
-    )
-
-    report = generate_dental_report(
-        case_id=case_id,
-        odontogram=odontogram,
-        teeth_with_faults=teeth_with_faults,
-        arch_alignment=arch,
-        views_examined=[view_key],
-    )
-
-    pred = ToothPipelinePrediction(
-        instances=instances,
-        image_shape=img_bgr.shape[:2],
-    )
-
-    output = DentalCaseOutput(
-        case_id=case_id,
-        report=report,
-        odontogram=odontogram,
-        teeth=teeth_with_faults,
-        view_predictions={view_key: pred},
-        arch_alignment=arch,
-        fault_detections_by_view={view_key: list(caries_dets or [])},
-    )
-
-    sam_rgb, yolo_rgb, caries_rgb, grid_rgb = render_diagnostic_panels(img_bgr, output, view_key)
-
-    report_md = (
-        f"*View: `{view_key.upper()}` | Interactive Dentition: `{len(instances)}` teeth "
-        f"(Missing: `{len(odontogram.missing_fdis)}`)*\n\n"
-        + report.full_text
-    )
-
-    payload = output.to_dict()
-    payload["caries_detections"] = caries_dets
-    return output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, _to_json_safe(payload)
-
-
-def _run_diagnosis_core(
+def run_diagnosis(
     image_rgb: np.ndarray | None,
     view_label: str,
     caries_thr: float,
     yolo_conf: float,
     case_id: str,
     device: str = "cuda:0",
-) -> tuple[DentalCaseOutput, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, str, dict[str, Any]]:
-    """Internal core engine executing YOLO26m + SAM 2.1 Tiny + DINOv3 Caries."""
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None, str, dict[str, Any]]:
+    """Gradio callback running YOLO26m + SAM 2.1 Tiny + DINOv3 Caries end-to-end."""
     if image_rgb is None:
         raise gr.Error("Please upload an intraoral dental image first.")
 
     t0 = time.perf_counter()
     pipe = get_pipeline(device=device, yolo_conf=yolo_conf, caries_thr=caries_thr)
 
+    # Apply interactive threshold updates per request
     pipe.tooth_pipeline.detector.conf = float(yolo_conf)
     if pipe.caries_detector is not None:
         pipe.caries_detector.score_thr = float(caries_thr)
@@ -464,32 +346,11 @@ def _run_diagnosis_core(
     payload["caries_detections"] = caries_list
     if detected_view_info is not None:
         payload["view_classification"] = detected_view_info
-
-    return output, clean_view, image_bgr, sam_rgb, yolo_rgb, caries_rgb, grid_rgb, report_md, _to_json_safe(payload)
-
-
-def run_diagnosis(
-    image_rgb: np.ndarray | None,
-    view_label: str,
-    caries_thr: float,
-    yolo_conf: float,
-    case_id: str,
-    device: str = "cuda:0",
-) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None, str, dict[str, Any]]:
-    """Gradio callback running YOLO26m + SAM 2.1 Tiny + DINOv3 Caries end-to-end (backward compatible)."""
-    output, clean_view, image_bgr, sam_rgb, yolo_rgb, caries_rgb, grid_rgb, report_md, payload = _run_diagnosis_core(
-        image_rgb=image_rgb,
-        view_label=view_label,
-        caries_thr=caries_thr,
-        yolo_conf=yolo_conf,
-        case_id=case_id,
-        device=device,
-    )
-    return grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, payload
+    return grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, _to_json_safe(payload)
 
 
 def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default_caries_thr: float = 0.25) -> gr.Blocks:
-    """Build the Gradio Blocks application with interactive SAM tooth editing & default SAM tab."""
+    """Build the Gradio Blocks application with SAM 2.1 as default active panel."""
     with gr.Blocks(title="DinoDental Clinical AI Diagnostics") as demo:
         gr.Markdown(
             """
@@ -498,20 +359,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             1. **Tooth Detection (`FDI`):** View-Specific **YOLO26m** (`front` 32 / `upper` 16 / `lower` 16) with `post_0.15_0.15_iou_off`
             2. **Tooth Segmentation:** Official Untrained **SAM 2.1 Tiny** (`sam2.1_t.pt`)
             3. **Caries Detection:** **DINOv3-Base Faster R-CNN** (`dinov3b_caries/best.pt`, unified 1-class `Caries`)
-            4. **Interactive Dental Editing:** Click directly on the SAM image to square-box & segment missed teeth or remove false positives!
             """
         )
-
-        # Session states for interactive editing
-        st_image_bgr = gr.State(None)
-        st_view_key = gr.State("front")
-        st_case_id = gr.State("PATIENT-EXAM-01")
-        st_instances = gr.State([])
-        st_original_instances = gr.State([])
-        st_caries_dets = gr.State([])
-        st_click_corners = gr.State([])
-        st_current_box = gr.State(None)
-        st_base_sam_rgb = gr.State(None)
 
         with gr.Row():
             with gr.Column(scale=1):
@@ -547,58 +396,16 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 run_btn = gr.Button("Run Clinical Diagnostics", variant="primary")
 
             with gr.Column(scale=2):
-                with gr.Tabs() as diagnostic_tabs:
-                    # Tab 1: Default Panel is SAM 2.1 Tooth Segmentation
-                    with gr.Tab("SAM 2.1 Tooth Segmentation (Sound vs Caries)", id="tab_sam"):
-                        out_sam = gr.Image(
-                            type="numpy",
-                            label="SAM 2.1 Final Pipeline (Green = Sound, Red = Caries) — Click on image to define tooth box or select tooth",
-                            interactive=False,
-                        )
-                    with gr.Tab("4-Panel Clinical Overview", id="tab_grid"):
-                        out_grid = gr.Image(
-                            type="numpy",
-                            label="Original | YOLO26m | DINOv3 Caries | SAM 2.1 Status",
-                            interactive=False,
-                        )
+                with gr.Tabs():
+                    # Default Panel is the final pipeline SAM output
+                    with gr.Tab("SAM 2.1 Status (Sound vs Caries)", id="tab_sam"):
+                        out_sam = gr.Image(type="numpy", label="Green = Sound | Red = Caries + Lesion Boxes")
+                    with gr.Tab("4-Panel Diagnostic Overview", id="tab_grid"):
+                        out_grid = gr.Image(type="numpy", label="Original | YOLO26m | DINOv3 Caries | SAM 2.1 Status")
                     with gr.Tab("YOLO26m FDI Detections", id="tab_yolo"):
-                        out_yolo = gr.Image(
-                            type="numpy",
-                            label="YOLO26m Tooth Boxes & FDI Labels",
-                            interactive=False,
-                        )
+                        out_yolo = gr.Image(type="numpy", label="YOLO26m Tooth Boxes & FDI Labels")
                     with gr.Tab("DINOv3 Caries Localizations", id="tab_caries"):
-                        out_caries = gr.Image(
-                            type="numpy",
-                            label="DINOv3-Base Caries Detections",
-                            interactive=False,
-                        )
-
-                # Streamlined Interactive Tooth Editing Section
-                with gr.Group():
-                    with gr.Row():
-                        tool_mode = gr.Radio(
-                            choices=[
-                                ("➕ Add Tooth Mode", "add"),
-                                ("❌ Remove Tooth Mode", "remove"),
-                            ],
-                            value="add",
-                            label="Action Mode",
-                            interactive=True,
-                        )
-                    edit_status = gr.Markdown(
-                        "💡 **Add Mode:** Click Corner 1, then Corner 2 on the SAM image to make a square around the tooth. Then select FDI and click '➕ Add Tooth'."
-                    )
-                    with gr.Row():
-                        fdi_add_dropdown = gr.Dropdown(
-                            label="Tooth Number (FDI) to Add",
-                            choices=[(f"Tooth #{t}", t) for t in ALL_FDI_LABELS],
-                            value=None,
-                            interactive=True,
-                            scale=3,
-                        )
-                        add_btn = gr.Button("➕ Add Tooth", variant="primary", scale=2)
-                        revert_btn = gr.Button("🔄 Revert to AI Detections", scale=2)
+                        out_caries = gr.Image(type="numpy", label="DINOv3-Base Caries Detections")
 
         gr.Markdown("---")
         out_report = gr.Markdown(label="Clinical Diagnostic Imaging & Odontogram Report")
@@ -625,397 +432,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             outputs=[view_status],
         )
 
-        def _run_ui_diagnostics(img, view, c_thr, y_conf, cid):
-            output, clean_view, image_bgr, sam_rgb, yolo_rgb, caries_rgb, grid_rgb, report_md, payload = _run_diagnosis_core(
-                img, view, c_thr, y_conf, cid, device=device
-            )
-            pred = output.view_predictions.get(clean_view)
-            instances = list(pred.instances) if pred is not None else []
-            caries_dets = list(output.fault_detections_by_view.get(clean_view, []))
-
-            detected_fdis = {i.fdi for i in instances if i.fdi is not None}
-            add_choices = make_fdi_add_choices(clean_view, detected_fdis)
-            def_add = add_choices[0][1] if add_choices else None
-
-            stat_msg = (
-                f"✅ **Diagnostics complete:** `{clean_view.upper()}` view — `{len(instances)}` teeth detected, "
-                f"`{len(caries_dets)}` caries identified. Final SAM 2.1 segmentation displayed above."
-            )
-
-            return (
-                sam_rgb,
-                grid_rgb,
-                yolo_rgb,
-                caries_rgb,
-                report_md,
-                payload,
-                image_bgr,
-                clean_view,
-                cid,
-                instances,
-                list(instances),
-                caries_dets,
-                [],
-                None,
-                sam_rgb,
-                gr.update(choices=add_choices, value=def_add),
-                stat_msg,
-            )
+        def _predict(img, view, c_thr, y_conf, cid):
+            return run_diagnosis(img, view, c_thr, y_conf, cid, device=device)
 
         run_btn.click(
-            fn=_run_ui_diagnostics,
+            fn=_predict,
             inputs=[in_img, in_view, in_caries_thr, in_yolo_conf, in_case],
-            outputs=[
-                out_sam,
-                out_grid,
-                out_yolo,
-                out_caries,
-                out_report,
-                out_json,
-                st_image_bgr,
-                st_view_key,
-                st_case_id,
-                st_instances,
-                st_original_instances,
-                st_caries_dets,
-                st_click_corners,
-                st_current_box,
-                st_base_sam_rgb,
-                fdi_add_dropdown,
-                edit_status,
-            ],
-        )
-
-        def _on_mode_change(mode, base_sam):
-            if mode == "remove":
-                msg = "❌ **Remove Mode active:** Click directly on any tooth in the SAM image above to delete it instantly."
-            else:
-                msg = "➕ **Add Mode active:** Click Corner 1, then Corner 2 on the SAM image to make a square around the tooth."
-            return (base_sam if base_sam is not None else gr.update()), [], None, msg
-
-        tool_mode.change(
-            fn=_on_mode_change,
-            inputs=[tool_mode, st_base_sam_rgb],
-            outputs=[out_sam, st_click_corners, st_current_box, edit_status],
-        )
-
-        def _on_sam_click(
-            evt: gr.SelectData,
-            mode: str,
-            base_sam: np.ndarray | None,
-            img_bgr: np.ndarray | None,
-            v_key: str,
-            cid: str,
-            insts: list[ToothInstancePrediction],
-            c_dets: list[dict[str, Any]],
-            corners: list[tuple[int, int]],
-            cur_box: tuple[int, int, int, int] | None,
-        ):
-            if base_sam is None or img_bgr is None:
-                return (
-                    base_sam,
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    insts,
-                    base_sam,
-                    corners,
-                    cur_box,
-                    gr.update(),
-                    "⚠️ Please run clinical diagnostics first before editing teeth.",
-                )
-
-            h, w = base_sam.shape[:2]
-            if not isinstance(evt.index, (list, tuple)) or len(evt.index) < 2:
-                return (
-                    base_sam,
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    gr.update(),
-                    insts,
-                    base_sam,
-                    corners,
-                    cur_box,
-                    gr.update(),
-                    gr.update(),
-                )
-
-            cx = max(0, min(w - 1, int(round(evt.index[0]))))
-            cy = max(0, min(h - 1, int(round(evt.index[1]))))
-
-            if mode == "remove":
-                # Immediately find and delete the tooth that was clicked
-                matched_fdi = None
-                for inst in reversed(insts):
-                    if inst.mask is not None and 0 <= cy < inst.mask.shape[0] and 0 <= cx < inst.mask.shape[1]:
-                        if inst.mask[cy, cx]:
-                            matched_fdi = inst.fdi
-                            break
-                if matched_fdi is None:
-                    for inst in reversed(insts):
-                        if inst.bbox:
-                            bx1, by1, bx2, by2 = inst.bbox
-                            if bx1 <= cx <= bx2 and by1 <= cy <= by2:
-                                matched_fdi = inst.fdi
-                                break
-
-                if matched_fdi is not None:
-                    updated_insts = [i for i in insts if i.fdi != matched_fdi]
-                    pipe = get_pipeline(device=device)
-                    output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
-                        pipe, img_bgr, v_key, updated_insts, c_dets, cid
-                    )
-                    det_fdis = {i.fdi for i in updated_insts if i.fdi is not None}
-                    add_choices = make_fdi_add_choices(v_key, det_fdis)
-                    msg = f"🗑️ **Deleted Tooth #{matched_fdi}.** Odontogram & report updated instantly."
-                    return (
-                        sam_rgb,
-                        grid_rgb,
-                        yolo_rgb,
-                        caries_rgb,
-                        report_md,
-                        payload,
-                        updated_insts,
-                        sam_rgb,
-                        [],
-                        None,
-                        gr.update(choices=add_choices),
-                        msg,
-                    )
-                else:
-                    return (
-                        base_sam,
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        insts,
-                        base_sam,
-                        corners,
-                        cur_box,
-                        gr.update(),
-                        f"ℹ️ No tooth found at pixel ({cx}, {cy}). Click directly on a segmented tooth to remove it.",
-                    )
-
-            else:  # mode == "add"
-                if not corners:
-                    # Corner 1
-                    preview = draw_preview_box(base_sam, None, marker=(cx, cy))
-                    msg = f"📍 **Corner 1 placed at ({cx}, {cy}).** Now click Corner 2 to complete the square."
-                    return (
-                        preview,
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        insts,
-                        base_sam,
-                        [(cx, cy)],
-                        None,
-                        gr.update(),
-                        msg,
-                    )
-                else:
-                    # Corner 2: define square
-                    x0, y0 = corners[0]
-                    x1 = min(x0, cx)
-                    x2 = max(x0, cx)
-                    y1 = min(y0, cy)
-                    y2 = max(y0, cy)
-                    side = max(x2 - x1, y2 - y1, 20)
-                    x2 = min(w, x1 + side)
-                    y2 = min(h, y1 + side)
-                    box = (x1, y1, x2, y2)
-                    preview = draw_preview_box(base_sam, box, marker=(cx, cy))
-                    msg = f"📐 **Square defined [{x1}, {y1}, {x2}, {y2}] ({x2-x1}x{y2-y1}px).** Select FDI and click '➕ Add Tooth'."
-                    return (
-                        preview,
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        insts,
-                        base_sam,
-                        [],
-                        box,
-                        gr.update(),
-                        msg,
-                    )
-
-        out_sam.select(
-            fn=_on_sam_click,
-            inputs=[
-                tool_mode,
-                st_base_sam_rgb,
-                st_image_bgr,
-                st_view_key,
-                st_case_id,
-                st_instances,
-                st_caries_dets,
-                st_click_corners,
-                st_current_box,
-            ],
-            outputs=[
-                out_sam,
-                out_grid,
-                out_yolo,
-                out_caries,
-                out_report,
-                out_json,
-                st_instances,
-                st_base_sam_rgb,
-                st_click_corners,
-                st_current_box,
-                fdi_add_dropdown,
-                edit_status,
-            ],
-        )
-
-        def _on_add_tooth(
-            img_bgr,
-            v_key,
-            cid,
-            insts,
-            c_dets,
-            cur_box,
-            fdi_to_add,
-        ):
-            if img_bgr is None:
-                raise gr.Error("Please run clinical diagnostics first.")
-            if cur_box is None:
-                raise gr.Error("Please click Corner 1 and Corner 2 on the SAM image to make a square around the tooth first.")
-            if fdi_to_add is None:
-                raise gr.Error("Please select a tooth number (FDI) from the dropdown to add.")
-
-            fdi_val = int(fdi_to_add)
-            h, w = img_bgr.shape[:2]
-            bx1, by1, bx2, by2 = cur_box
-            bx1 = max(0, min(w - 1, int(round(bx1))))
-            by1 = max(0, min(h - 1, int(round(by1))))
-            bx2 = max(bx1 + 10, min(w, int(round(bx2))))
-            by2 = max(by1 + 10, min(h, int(round(by2))))
-            box_clean = (bx1, by1, bx2, by2)
-
-            pipe = get_pipeline(device=device)
-            masks = pipe.tooth_pipeline.segmenter.segment(img_bgr, [box_clean])
-            mask = masks[0] if masks and len(masks) > 0 else np.zeros((h, w), dtype=bool)
-
-            if not mask.any():
-                temp = np.zeros((h, w), dtype=np.uint8)
-                center = ((bx1 + bx2) // 2, (by1 + by2) // 2)
-                axes = (max(2, (bx2 - bx1) // 2), max(2, (by2 - by1) // 2))
-                cv2.ellipse(temp, center, axes, 0, 0, 360, 1, -1)
-                mask = (temp > 0)
-
-            ys, xs = np.where(mask)
-            derived_box = (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
-            new_inst = ToothInstancePrediction(mask=mask, fdi=fdi_val, score=1.0, bbox=derived_box)
-
-            updated_insts = [i for i in insts if i.fdi != fdi_val] + [new_inst]
-            output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
-                pipe, img_bgr, v_key, updated_insts, c_dets, cid
-            )
-
-            det_fdis = {i.fdi for i in updated_insts if i.fdi is not None}
-            add_choices = make_fdi_add_choices(v_key, det_fdis)
-            def_add = add_choices[0][1] if add_choices else None
-            msg = f"✅ **Added and segmented Tooth #{fdi_val} with SAM 2.1!**"
-
-            return (
-                sam_rgb,
-                grid_rgb,
-                yolo_rgb,
-                caries_rgb,
-                report_md,
-                payload,
-                updated_insts,
-                sam_rgb,
-                [],
-                None,
-                gr.update(choices=add_choices, value=def_add),
-                msg,
-            )
-
-        add_btn.click(
-            fn=_on_add_tooth,
-            inputs=[
-                st_image_bgr,
-                st_view_key,
-                st_case_id,
-                st_instances,
-                st_caries_dets,
-                st_current_box,
-                fdi_add_dropdown,
-            ],
-            outputs=[
-                out_sam,
-                out_grid,
-                out_yolo,
-                out_caries,
-                out_report,
-                out_json,
-                st_instances,
-                st_base_sam_rgb,
-                st_click_corners,
-                st_current_box,
-                fdi_add_dropdown,
-                edit_status,
-            ],
-        )
-
-        def _on_revert(img_bgr, v_key, cid, orig_insts, c_dets):
-            if img_bgr is None:
-                raise gr.Error("Please run clinical diagnostics first.")
-
-            pipe = get_pipeline(device=device)
-            restored_insts = list(orig_insts)
-            output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
-                pipe, img_bgr, v_key, restored_insts, c_dets, cid
-            )
-            det_fdis = {i.fdi for i in restored_insts if i.fdi is not None}
-            add_choices = make_fdi_add_choices(v_key, det_fdis)
-            def_add = add_choices[0][1] if add_choices else None
-            msg = "🔄 **Reverted to original AI model detections.**"
-
-            return (
-                sam_rgb,
-                grid_rgb,
-                yolo_rgb,
-                caries_rgb,
-                report_md,
-                payload,
-                restored_insts,
-                sam_rgb,
-                [],
-                None,
-                gr.update(choices=add_choices, value=def_add),
-                msg,
-            )
-
-        revert_btn.click(
-            fn=_on_revert,
-            inputs=[st_image_bgr, st_view_key, st_case_id, st_original_instances, st_caries_dets],
-            outputs=[
-                out_sam,
-                out_grid,
-                out_yolo,
-                out_caries,
-                out_report,
-                out_json,
-                st_instances,
-                st_base_sam_rgb,
-                st_click_corners,
-                st_current_box,
-                fdi_add_dropdown,
-                edit_status,
-            ],
+            outputs=[out_grid, out_sam, out_yolo, out_caries, out_report, out_json],
         )
 
     return demo
@@ -1047,4 +470,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
