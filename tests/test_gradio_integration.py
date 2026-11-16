@@ -203,6 +203,89 @@ class TestGradioAndIntegration(unittest.TestCase):
         demo = app_gradio.create_demo(device="cpu")
         self.assertIsNotNone(demo)
 
+    def test_interactive_rebuild_case_output_add_and_remove(self):
+        pipe = DinoDentalPipeline(
+            tooth_pipeline=ToothFdiPipeline(
+                detector=_StubYoloDetector(),
+                segmenter=SamToothSegmenter(weights=None),
+                postprocess_params=PostProcessParams(overlap_iou_threshold=None),
+            ),
+            caries_detector=_StubCariesDetector(),
+        )
+        img_bgr = np.full((240, 360, 3), 180, dtype=np.uint8)
+        view_key = "upper"
+
+        # Initial instance list with teeth 16, 11, 21
+        mask16 = np.zeros((240, 360), dtype=bool)
+        mask16[50:150, 40:100] = True
+        mask11 = np.zeros((240, 360), dtype=bool)
+        mask11[50:150, 110:170] = True
+
+        inst16 = app_gradio.ToothInstancePrediction(mask=mask16, fdi=16, score=0.95, bbox=(40, 50, 100, 150))
+        inst11 = app_gradio.ToothInstancePrediction(mask=mask11, fdi=11, score=0.92, bbox=(110, 50, 170, 150))
+        initial_instances = [inst16, inst11]
+
+        caries_dets = [{"class_name": "Caries", "fault_name": "caries", "bbox": [50, 60, 80, 90], "score": 0.88}]
+
+        # Rebuild initial output
+        out0, sam0, grid0, yolo0, caries0, rpt0, pay0 = app_gradio.rebuild_case_output(
+            pipe, img_bgr, view_key, initial_instances, caries_dets, case_id="CASE-EDIT-01"
+        )
+        self.assertEqual(len(out0.teeth), 2)
+        self.assertIn(16, out0.odontogram.present_fdis)
+        self.assertIn(11, out0.odontogram.present_fdis)
+        self.assertIn(14, out0.odontogram.missing_fdis)
+        self.assertNotIn(14, out0.odontogram.present_fdis)
+
+        # 1. Test Add Tooth #14
+        mask14 = np.zeros((240, 360), dtype=bool)
+        mask14[60:140, 180:240] = True
+        inst14 = app_gradio.ToothInstancePrediction(mask=mask14, fdi=14, score=1.0, bbox=(180, 60, 240, 140))
+        instances_after_add = initial_instances + [inst14]
+
+        out1, sam1, grid1, yolo1, caries1, rpt1, pay1 = app_gradio.rebuild_case_output(
+            pipe, img_bgr, view_key, instances_after_add, caries_dets, case_id="CASE-EDIT-01"
+        )
+        self.assertEqual(len(out1.teeth), 3)
+        self.assertIn(14, out1.odontogram.present_fdis)
+        self.assertNotIn(14, out1.odontogram.missing_fdis)
+        self.assertIn("Present Permanent Teeth (3):** #11, #14, #16", rpt1)
+        self.assertEqual(sam1.shape, img_bgr.shape)
+        self.assertEqual(grid1.ndim, 3)
+
+        # 2. Test Remove Tooth #16
+        instances_after_remove = [i for i in instances_after_add if i.fdi != 16]
+        out2, sam2, grid2, yolo2, caries2, rpt2, pay2 = app_gradio.rebuild_case_output(
+            pipe, img_bgr, view_key, instances_after_remove, caries_dets, case_id="CASE-EDIT-01"
+        )
+        self.assertEqual(len(out2.teeth), 2)
+        self.assertNotIn(16, out2.odontogram.present_fdis)
+        self.assertIn(16, out2.odontogram.missing_fdis)
+        self.assertIn(14, out2.odontogram.present_fdis)
+
+    def test_interactive_choices_and_visual_previews(self):
+        # FDI add choices prioritize missing teeth
+        add_choices = app_gradio.make_fdi_add_choices("upper", existing_fdis={16, 11})
+        self.assertGreater(len(add_choices), 0)
+        self.assertIn("Missing - Recommended", add_choices[0][0])
+
+        # FDI remove choices list active teeth
+        mask = np.zeros((100, 100), dtype=bool)
+        inst = app_gradio.ToothInstancePrediction(mask=mask, fdi=21, score=0.9, bbox=(10, 10, 40, 40))
+        rem_choices = app_gradio.make_fdi_remove_choices([inst], carious_fdis={21})
+        self.assertEqual(len(rem_choices), 1)
+        self.assertIn("#21 [Carious]", rem_choices[0][0])
+
+        # Visual preview drawing
+        canvas = np.zeros((200, 200, 3), dtype=np.uint8)
+        preview = app_gradio.draw_preview_box(canvas, (20, 20, 80, 80), marker=(50, 50), fdi=14)
+        self.assertEqual(preview.shape, canvas.shape)
+        self.assertTrue(preview.any())
+
+        # Removal highlight drawing
+        highlight = app_gradio.draw_removal_highlight(canvas, 21, [inst])
+        self.assertEqual(highlight.shape, canvas.shape)
+
 
 if __name__ == "__main__":
     unittest.main()
