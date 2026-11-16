@@ -269,22 +269,11 @@ class TestGradioAndIntegration(unittest.TestCase):
         self.assertGreater(len(add_choices), 0)
         self.assertIn("Missing - Recommended", add_choices[0][0])
 
-        # FDI remove choices list active teeth
-        mask = np.zeros((100, 100), dtype=bool)
-        inst = app_gradio.ToothInstancePrediction(mask=mask, fdi=21, score=0.9, bbox=(10, 10, 40, 40))
-        rem_choices = app_gradio.make_fdi_remove_choices([inst], carious_fdis={21})
-        self.assertEqual(len(rem_choices), 1)
-        self.assertIn("#21 [Carious]", rem_choices[0][0])
-
-        # Visual preview drawing
+        # Visual preview drawing with box and click marker
         canvas = np.zeros((200, 200, 3), dtype=np.uint8)
-        preview = app_gradio.draw_preview_box(canvas, (20, 20, 80, 80), marker=(50, 50), fdi=14)
+        preview = app_gradio.draw_preview_box(canvas, (20, 20, 80, 80), marker=(50, 50))
         self.assertEqual(preview.shape, canvas.shape)
         self.assertTrue(preview.any())
-
-        # Removal highlight drawing
-        highlight = app_gradio.draw_removal_highlight(canvas, 21, [inst])
-        self.assertEqual(highlight.shape, canvas.shape)
 
 
 if __name__ == "__main__":

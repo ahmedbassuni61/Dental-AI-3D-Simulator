@@ -139,10 +139,9 @@ def draw_preview_box(
     base_rgb: np.ndarray,
     box: tuple[int, int, int, int] | None,
     marker: tuple[int, int] | None = None,
-    fdi: int | None = None,
     color: tuple[int, int, int] = (255, 220, 0),
 ) -> np.ndarray:
-    """Overlay an interactive square/bounding box preview with corner brackets on SAM image."""
+    """Overlay a clean yellow bounding box preview on SAM image when defining a tooth."""
     canvas = base_rgb.copy()
     h, w = canvas.shape[:2]
 
@@ -153,56 +152,24 @@ def draw_preview_box(
         x2 = max(x1 + 1, min(w, x2))
         y2 = max(y1 + 1, min(h, y2))
 
-        # Main bounding box
+        # Main box
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
 
-        # Thick corner brackets for clear surgical visualization
-        c_len = max(6, min(24, (x2 - x1) // 4, (y2 - y1) // 4))
-        # Top-left
+        # Corner brackets
+        c_len = max(6, min(22, (x2 - x1) // 4, (y2 - y1) // 4))
         cv2.line(canvas, (x1, y1), (x1 + c_len, y1), color, 4)
         cv2.line(canvas, (x1, y1), (x1, y1 + c_len), color, 4)
-        # Top-right
         cv2.line(canvas, (x2, y1), (x2 - c_len, y1), color, 4)
         cv2.line(canvas, (x2, y1), (x2, y1 + c_len), color, 4)
-        # Bottom-left
         cv2.line(canvas, (x1, y2), (x1 + c_len, y2), color, 4)
         cv2.line(canvas, (x1, y2), (x1, y2 - c_len), color, 4)
-        # Bottom-right
         cv2.line(canvas, (x2, y2), (x2 - c_len, y2), color, 4)
-        cv2.line(canvas, (x2, y2), (x2 - c_len, y2), color, 4)
-
-        tag = f"Box {x2 - x1}x{y2 - y1}px"
-        if fdi is not None:
-            tag = f"Add #{fdi} ({x2 - x1}x{y2 - y1}px)"
-        _draw_tag(canvas, tag, x1, y1, (20, 110, 220), scale=0.55, thickness=2)
+        cv2.line(canvas, (x2, y2), (x2, y2 - c_len), color, 4)
 
     if marker is not None:
         mx, my = [int(round(v)) for v in marker]
         cv2.drawMarker(canvas, (mx, my), color, markerType=cv2.MARKER_CROSS, markerSize=18, thickness=2)
 
-    return canvas
-
-
-def draw_removal_highlight(
-    base_rgb: np.ndarray,
-    target_fdi: int,
-    instances: list[ToothInstancePrediction],
-) -> np.ndarray:
-    """Highlight a tooth candidate for interactive removal with red outline & semi-transparent mask."""
-    canvas = base_rgb.copy()
-    for inst in instances:
-        if inst.fdi == target_fdi:
-            if inst.mask is not None and inst.mask.any():
-                overlay = canvas.copy()
-                overlay[inst.mask] = (255, 30, 30)
-                cv2.addWeighted(overlay, 0.45, canvas, 0.55, 0, canvas)
-                contours, _ = cv2.findContours(inst.mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                cv2.drawContours(canvas, contours, -1, (255, 255, 255), 3)
-                cv2.drawContours(canvas, contours, -1, (255, 0, 0), 2)
-            if inst.bbox:
-                bx1, by1 = int(round(inst.bbox[0])), int(round(inst.bbox[1]))
-                _draw_tag(canvas, f"Target for Removal: #{target_fdi}", bx1, by1, (220, 20, 20), scale=0.55, thickness=2)
-            break
     return canvas
 
 
@@ -216,24 +183,7 @@ def make_fdi_add_choices(view_key: str, existing_fdis: set[int]) -> list[tuple[s
     for fdi in missing:
         choices.append((f"Tooth #{fdi} (Missing - Recommended)", fdi))
     for fdi in present:
-        choices.append((f"Tooth #{fdi} (Already Detected - Will Replace)", fdi))
-    return choices
-
-
-def make_fdi_remove_choices(
-    instances: list[ToothInstancePrediction],
-    carious_fdis: set[int],
-) -> list[tuple[str, int]]:
-    """Build list of removable teeth from active instances."""
-    if not instances:
-        return []
-    sorted_instances = sorted(instances, key=lambda i: (i.fdi or 999))
-    choices: list[tuple[str, int]] = []
-    for inst in sorted_instances:
-        if inst.fdi is None:
-            continue
-        status = "Carious" if inst.fdi in carious_fdis else "Sound"
-        choices.append((f"Tooth #{inst.fdi} [{status}]", inst.fdi))
+        choices.append((f"Tooth #{fdi}", fdi))
     return choices
 
 
@@ -631,61 +581,31 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                             interactive=False,
                         )
 
-                # Interactive Tooth Editing Section
-                with gr.Accordion("🛠️ Interactive Tooth Editing (Click on SAM image to Add / Remove)", open=True):
+                # Streamlined Interactive Tooth Editing Section
+                with gr.Group():
                     with gr.Row():
-                        edit_mode = gr.Radio(
+                        tool_mode = gr.Radio(
                             choices=[
-                                ("➕ Add Tooth (Click image to make square box & segment)", "add"),
-                                ("❌ Remove Tooth (Click image or select from dropdown)", "remove"),
+                                ("➕ Add Tooth Mode", "add"),
+                                ("❌ Remove Tooth Mode", "remove"),
                             ],
                             value="add",
-                            label="Interactive Click Mode on SAM Panel",
+                            label="Action Mode",
                             interactive=True,
                         )
-
                     edit_status = gr.Markdown(
-                        "💡 **Interactive Tooth Editing Ready:** Click on the SAM image above to place a square around a missed tooth, or switch to Remove mode."
+                        "💡 **Add Mode:** Click Corner 1, then Corner 2 on the SAM image to make a square around the tooth. Then select FDI and click '➕ Add Tooth'."
                     )
-
                     with gr.Row():
-                        with gr.Column(scale=1):
-                            fdi_add_dropdown = gr.Dropdown(
-                                label="FDI Tooth Number to Add",
-                                choices=[(f"Tooth #{t}", t) for t in ALL_FDI_LABELS],
-                                value=None,
-                                interactive=True,
-                            )
-                            box_size_slider = gr.Slider(
-                                minimum=40,
-                                maximum=320,
-                                step=10,
-                                value=120,
-                                label="Click-to-Square Size (pixels)",
-                            )
-                            lock_square_cb = gr.Checkbox(value=True, label="Lock Square Aspect Ratio (1:1)")
-                        with gr.Column(scale=1):
-                            with gr.Row():
-                                box_x1 = gr.Number(label="X1", precision=0, interactive=True)
-                                box_y1 = gr.Number(label="Y1", precision=0, interactive=True)
-                                box_x2 = gr.Number(label="X2", precision=0, interactive=True)
-                                box_y2 = gr.Number(label="Y2", precision=0, interactive=True)
-                            with gr.Row():
-                                add_btn = gr.Button("➕ Add & Segment Tooth", variant="primary")
-                                clear_box_btn = gr.Button("🧹 Clear Box Selection")
-
-                    with gr.Row():
-                        with gr.Column(scale=2):
-                            fdi_remove_dropdown = gr.Dropdown(
-                                label="Tooth to Remove",
-                                choices=[],
-                                value=None,
-                                interactive=True,
-                            )
-                        with gr.Column(scale=1):
-                            with gr.Row():
-                                remove_btn = gr.Button("❌ Remove Selected Tooth", variant="stop")
-                                revert_btn = gr.Button("🔄 Revert to AI Detections")
+                        fdi_add_dropdown = gr.Dropdown(
+                            label="Tooth Number (FDI) to Add",
+                            choices=[(f"Tooth #{t}", t) for t in ALL_FDI_LABELS],
+                            value=None,
+                            interactive=True,
+                            scale=3,
+                        )
+                        add_btn = gr.Button("➕ Add Tooth", variant="primary", scale=2)
+                        revert_btn = gr.Button("🔄 Revert to AI Detections", scale=2)
 
         gr.Markdown("---")
         out_report = gr.Markdown(label="Clinical Diagnostic Imaging & Odontogram Report")
@@ -721,20 +641,12 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             caries_dets = list(output.fault_detections_by_view.get(clean_view, []))
 
             detected_fdis = {i.fdi for i in instances if i.fdi is not None}
-            carious_fdis = {
-                t.fdi for t in output.teeth
-                if any("caries" in f.fault_name.lower() or f.fault_name.lower() in ("d", "decay", "cavity") for f in t.faults)
-            }
             add_choices = make_fdi_add_choices(clean_view, detected_fdis)
-            remove_choices = make_fdi_remove_choices(instances, carious_fdis)
-
             def_add = add_choices[0][1] if add_choices else None
-            def_rem = remove_choices[0][1] if remove_choices else None
 
             stat_msg = (
                 f"✅ **Diagnostics complete:** `{clean_view.upper()}` view — `{len(instances)}` teeth detected, "
-                f"`{len(caries_dets)}` caries identified. SAM 2.1 segmentation displayed above. "
-                f"To add a missed tooth, click directly on the image to place a square box."
+                f"`{len(caries_dets)}` caries identified. Final SAM 2.1 segmentation displayed above."
             )
 
             return (
@@ -754,12 +666,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 None,
                 sam_rgb,
                 gr.update(choices=add_choices, value=def_add),
-                gr.update(choices=remove_choices, value=def_rem),
                 stat_msg,
-                None,
-                None,
-                None,
-                None,
             )
 
         run_btn.click(
@@ -782,84 +689,73 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 st_current_box,
                 st_base_sam_rgb,
                 fdi_add_dropdown,
-                fdi_remove_dropdown,
                 edit_status,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
             ],
+        )
+
+        def _on_mode_change(mode, base_sam):
+            if mode == "remove":
+                msg = "❌ **Remove Mode active:** Click directly on any tooth in the SAM image above to delete it instantly."
+            else:
+                msg = "➕ **Add Mode active:** Click Corner 1, then Corner 2 on the SAM image to make a square around the tooth."
+            return (base_sam if base_sam is not None else gr.update()), [], None, msg
+
+        tool_mode.change(
+            fn=_on_mode_change,
+            inputs=[tool_mode, st_base_sam_rgb],
+            outputs=[out_sam, st_click_corners, st_current_box, edit_status],
         )
 
         def _on_sam_click(
             evt: gr.SelectData,
             mode: str,
-            b_size: float,
-            lock_sq: bool,
-            chosen_add_fdi: int | None,
             base_sam: np.ndarray | None,
             img_bgr: np.ndarray | None,
+            v_key: str,
+            cid: str,
             insts: list[ToothInstancePrediction],
+            c_dets: list[dict[str, Any]],
             corners: list[tuple[int, int]],
             cur_box: tuple[int, int, int, int] | None,
         ):
             if base_sam is None or img_bgr is None:
                 return (
                     base_sam,
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    insts,
+                    base_sam,
                     corners,
                     cur_box,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "⚠️ Please run clinical diagnostics first before editing teeth.",
                     gr.update(),
+                    "⚠️ Please run clinical diagnostics first before editing teeth.",
                 )
 
             h, w = base_sam.shape[:2]
             if not isinstance(evt.index, (list, tuple)) or len(evt.index) < 2:
-                return base_sam, corners, cur_box, None, None, None, None, gr.update(), gr.update()
+                return (
+                    base_sam,
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                    insts,
+                    base_sam,
+                    corners,
+                    cur_box,
+                    gr.update(),
+                    gr.update(),
+                )
 
             cx = max(0, min(w - 1, int(round(evt.index[0]))))
             cy = max(0, min(h - 1, int(round(evt.index[1]))))
 
-            if mode == "add":
-                if not corners:
-                    # 1st click: Center a square around the click point
-                    half = max(10, int(round(b_size)) // 2)
-                    x1 = max(0, cx - half)
-                    y1 = max(0, cy - half)
-                    x2 = min(w, cx + half)
-                    y2 = min(h, cy + half)
-                    box = (x1, y1, x2, y2)
-                    preview = draw_preview_box(base_sam, box, marker=(cx, cy), fdi=chosen_add_fdi)
-                    msg = (
-                        f"📍 **Click 1 recorded at ({cx}, {cy}):** Centered square placed ({x2 - x1}x{y2 - y1}px). "
-                        f"Click opposite corner to refine dimensions, or select FDI and click **➕ Add & Segment Tooth**."
-                    )
-                    return preview, [(cx, cy)], box, x1, y1, x2, y2, msg, gr.update()
-                else:
-                    # 2nd click: Define opposite corners
-                    x0, y0 = corners[0]
-                    x1 = min(x0, cx)
-                    x2 = max(x0, cx)
-                    y1 = min(y0, cy)
-                    y2 = max(y0, cy)
-                    if lock_sq:
-                        side = max(x2 - x1, y2 - y1, 20)
-                        x2 = min(w, x1 + side)
-                        y2 = min(h, y1 + side)
-                    x2 = max(x1 + 10, x2)
-                    y2 = max(y1 + 10, y2)
-                    box = (x1, y1, x2, y2)
-                    preview = draw_preview_box(base_sam, box, marker=(cx, cy), fdi=chosen_add_fdi)
-                    msg = (
-                        f"📐 **Bounding box defined: [{x1}, {y1}, {x2}, {y2}] ({x2 - x1}x{y2 - y1}px):** "
-                        f"Select FDI tooth number and click **➕ Add & Segment Tooth**."
-                    )
-                    return preview, [], box, x1, y1, x2, y2, msg, gr.update()
-
-            else:  # mode == "remove"
+            if mode == "remove":
+                # Immediately find and delete the tooth that was clicked
                 matched_fdi = None
                 for inst in reversed(insts):
                     if inst.mask is not None and 0 <= cy < inst.mask.shape[0] and 0 <= cx < inst.mask.shape[1]:
@@ -875,66 +771,118 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                                 break
 
                 if matched_fdi is not None:
-                    highlight = draw_removal_highlight(base_sam, matched_fdi, insts)
-                    msg = f"🎯 **Identified Tooth #{matched_fdi} at pixel ({cx}, {cy}):** Click **❌ Remove Selected Tooth** to confirm removal."
-                    return highlight, corners, cur_box, None, None, None, None, msg, gr.update(value=matched_fdi)
+                    updated_insts = [i for i in insts if i.fdi != matched_fdi]
+                    pipe = get_pipeline(device=device)
+                    output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
+                        pipe, img_bgr, v_key, updated_insts, c_dets, cid
+                    )
+                    det_fdis = {i.fdi for i in updated_insts if i.fdi is not None}
+                    add_choices = make_fdi_add_choices(v_key, det_fdis)
+                    msg = f"🗑️ **Deleted Tooth #{matched_fdi}.** Odontogram & report updated instantly."
+                    return (
+                        sam_rgb,
+                        grid_rgb,
+                        yolo_rgb,
+                        caries_rgb,
+                        report_md,
+                        payload,
+                        updated_insts,
+                        sam_rgb,
+                        [],
+                        None,
+                        gr.update(choices=add_choices),
+                        msg,
+                    )
                 else:
-                    msg = f"ℹ️ No tooth found at pixel ({cx}, {cy}). Click directly on a segmented tooth or select from the dropdown."
-                    return base_sam, corners, cur_box, None, None, None, None, msg, gr.update()
+                    return (
+                        base_sam,
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        insts,
+                        base_sam,
+                        corners,
+                        cur_box,
+                        gr.update(),
+                        f"ℹ️ No tooth found at pixel ({cx}, {cy}). Click directly on a segmented tooth to remove it.",
+                    )
+
+            else:  # mode == "add"
+                if not corners:
+                    # Corner 1
+                    preview = draw_preview_box(base_sam, None, marker=(cx, cy))
+                    msg = f"📍 **Corner 1 placed at ({cx}, {cy}).** Now click Corner 2 to complete the square."
+                    return (
+                        preview,
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        insts,
+                        base_sam,
+                        [(cx, cy)],
+                        None,
+                        gr.update(),
+                        msg,
+                    )
+                else:
+                    # Corner 2: define square
+                    x0, y0 = corners[0]
+                    x1 = min(x0, cx)
+                    x2 = max(x0, cx)
+                    y1 = min(y0, cy)
+                    y2 = max(y0, cy)
+                    side = max(x2 - x1, y2 - y1, 20)
+                    x2 = min(w, x1 + side)
+                    y2 = min(h, y1 + side)
+                    box = (x1, y1, x2, y2)
+                    preview = draw_preview_box(base_sam, box, marker=(cx, cy))
+                    msg = f"📐 **Square defined [{x1}, {y1}, {x2}, {y2}] ({x2-x1}x{y2-y1}px).** Select FDI and click '➕ Add Tooth'."
+                    return (
+                        preview,
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        gr.update(),
+                        insts,
+                        base_sam,
+                        [],
+                        box,
+                        gr.update(),
+                        msg,
+                    )
 
         out_sam.select(
             fn=_on_sam_click,
             inputs=[
-                edit_mode,
-                box_size_slider,
-                lock_square_cb,
-                fdi_add_dropdown,
+                tool_mode,
                 st_base_sam_rgb,
                 st_image_bgr,
+                st_view_key,
+                st_case_id,
                 st_instances,
+                st_caries_dets,
                 st_click_corners,
                 st_current_box,
             ],
             outputs=[
                 out_sam,
+                out_grid,
+                out_yolo,
+                out_caries,
+                out_report,
+                out_json,
+                st_instances,
+                st_base_sam_rgb,
                 st_click_corners,
                 st_current_box,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
+                fdi_add_dropdown,
                 edit_status,
-                fdi_remove_dropdown,
             ],
-        )
-
-        def _on_box_slider_change(size, corners, base_sam, chosen_add_fdi):
-            if base_sam is None or not corners:
-                return gr.update(), None, None, None, None
-            cx, cy = corners[0]
-            h, w = base_sam.shape[:2]
-            half = max(10, int(round(size)) // 2)
-            x1 = max(0, cx - half)
-            y1 = max(0, cy - half)
-            x2 = min(w, cx + half)
-            y2 = min(h, cy + half)
-            box = (x1, y1, x2, y2)
-            preview = draw_preview_box(base_sam, box, marker=(cx, cy), fdi=chosen_add_fdi)
-            return preview, box, x1, y1, x2, y2
-
-        box_size_slider.change(
-            fn=_on_box_slider_change,
-            inputs=[box_size_slider, st_click_corners, st_base_sam_rgb, fdi_add_dropdown],
-            outputs=[out_sam, st_current_box, box_x1, box_y1, box_x2, box_y2],
-        )
-
-        def _on_clear_box(base_sam):
-            return base_sam, [], None, None, None, None, None, "🧹 Box selection cleared. Click on the SAM image to place a new box."
-
-        clear_box_btn.click(
-            fn=_on_clear_box,
-            inputs=[st_base_sam_rgb],
-            outputs=[out_sam, st_click_corners, st_current_box, box_x1, box_y1, box_x2, box_y2, edit_status],
         )
 
         def _on_add_tooth(
@@ -944,29 +892,18 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             insts,
             c_dets,
             cur_box,
-            x1_in,
-            y1_in,
-            x2_in,
-            y2_in,
             fdi_to_add,
         ):
             if img_bgr is None:
                 raise gr.Error("Please run clinical diagnostics first.")
-
-            # Resolve bounding box coordinates
-            if cur_box is not None:
-                box = cur_box
-            elif all(v is not None for v in (x1_in, y1_in, x2_in, y2_in)):
-                box = (int(x1_in), int(y1_in), int(x2_in), int(y2_in))
-            else:
-                raise gr.Error("Please click on the SAM image to make a square box around the tooth first.")
-
+            if cur_box is None:
+                raise gr.Error("Please click Corner 1 and Corner 2 on the SAM image to make a square around the tooth first.")
             if fdi_to_add is None:
-                raise gr.Error("Please select an FDI tooth number from the dropdown to add.")
+                raise gr.Error("Please select a tooth number (FDI) from the dropdown to add.")
 
             fdi_val = int(fdi_to_add)
             h, w = img_bgr.shape[:2]
-            bx1, by1, bx2, by2 = box
+            bx1, by1, bx2, by2 = cur_box
             bx1 = max(0, min(w - 1, int(round(bx1))))
             by1 = max(0, min(h - 1, int(round(by1))))
             bx2 = max(bx1 + 10, min(w, int(round(bx2))))
@@ -974,12 +911,10 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             box_clean = (bx1, by1, bx2, by2)
 
             pipe = get_pipeline(device=device)
-            # Segment with SAM 2.1 prompted by the user's box
             masks = pipe.tooth_pipeline.segmenter.segment(img_bgr, [box_clean])
             mask = masks[0] if masks and len(masks) > 0 else np.zeros((h, w), dtype=bool)
 
             if not mask.any():
-                # Heuristic fallback ellipse inside box if SAM mask returned empty
                 temp = np.zeros((h, w), dtype=np.uint8)
                 center = ((bx1 + bx2) // 2, (by1 + by2) // 2)
                 axes = (max(2, (bx2 - bx1) // 2), max(2, (by2 - by1) // 2))
@@ -990,23 +925,15 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             derived_box = (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
             new_inst = ToothInstancePrediction(mask=mask, fdi=fdi_val, score=1.0, bbox=derived_box)
 
-            # Insert or replace tooth with this FDI
             updated_insts = [i for i in insts if i.fdi != fdi_val] + [new_inst]
-
             output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
                 pipe, img_bgr, v_key, updated_insts, c_dets, cid
             )
 
             det_fdis = {i.fdi for i in updated_insts if i.fdi is not None}
-            c_fdis = {
-                t.fdi for t in output.teeth
-                if any("caries" in f.fault_name.lower() or f.fault_name.lower() in ("d", "decay", "cavity") for f in t.faults)
-            }
             add_choices = make_fdi_add_choices(v_key, det_fdis)
-            rem_choices = make_fdi_remove_choices(updated_insts, c_fdis)
-
             def_add = add_choices[0][1] if add_choices else None
-            msg = f"✅ **Successfully segmented and added Tooth #{fdi_val} with SAM 2.1!** Odontogram and report updated."
+            msg = f"✅ **Added and segmented Tooth #{fdi_val} with SAM 2.1!**"
 
             return (
                 sam_rgb,
@@ -1020,12 +947,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 [],
                 None,
                 gr.update(choices=add_choices, value=def_add),
-                gr.update(choices=rem_choices, value=fdi_val),
                 msg,
-                None,
-                None,
-                None,
-                None,
             )
 
         add_btn.click(
@@ -1037,10 +959,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 st_instances,
                 st_caries_dets,
                 st_current_box,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
                 fdi_add_dropdown,
             ],
             outputs=[
@@ -1055,98 +973,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 st_click_corners,
                 st_current_box,
                 fdi_add_dropdown,
-                fdi_remove_dropdown,
                 edit_status,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
-            ],
-        )
-
-        def _on_remove_tooth(
-            img_bgr,
-            v_key,
-            cid,
-            insts,
-            c_dets,
-            target_fdi,
-        ):
-            if img_bgr is None:
-                raise gr.Error("Please run clinical diagnostics first.")
-            if target_fdi is None:
-                raise gr.Error("Please select a tooth to remove from the dropdown or click on it on the SAM image.")
-
-            fdi_val = int(target_fdi)
-            updated_insts = [i for i in insts if i.fdi != fdi_val]
-            if len(updated_insts) == len(insts):
-                raise gr.Error(f"Tooth #{fdi_val} was not found among currently detected teeth.")
-
-            pipe = get_pipeline(device=device)
-            output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
-                pipe, img_bgr, v_key, updated_insts, c_dets, cid
-            )
-
-            det_fdis = {i.fdi for i in updated_insts if i.fdi is not None}
-            c_fdis = {
-                t.fdi for t in output.teeth
-                if any("caries" in f.fault_name.lower() or f.fault_name.lower() in ("d", "decay", "cavity") for f in t.faults)
-            }
-            add_choices = make_fdi_add_choices(v_key, det_fdis)
-            rem_choices = make_fdi_remove_choices(updated_insts, c_fdis)
-
-            def_add = add_choices[0][1] if add_choices else None
-            def_rem = rem_choices[0][1] if rem_choices else None
-            msg = f"🗑️ **Successfully removed Tooth #{fdi_val}.** Odontogram, missing teeth list, and report updated."
-
-            return (
-                sam_rgb,
-                grid_rgb,
-                yolo_rgb,
-                caries_rgb,
-                report_md,
-                payload,
-                updated_insts,
-                sam_rgb,
-                [],
-                None,
-                gr.update(choices=add_choices, value=def_add),
-                gr.update(choices=rem_choices, value=def_rem),
-                msg,
-                None,
-                None,
-                None,
-                None,
-            )
-
-        remove_btn.click(
-            fn=_on_remove_tooth,
-            inputs=[
-                st_image_bgr,
-                st_view_key,
-                st_case_id,
-                st_instances,
-                st_caries_dets,
-                fdi_remove_dropdown,
-            ],
-            outputs=[
-                out_sam,
-                out_grid,
-                out_yolo,
-                out_caries,
-                out_report,
-                out_json,
-                st_instances,
-                st_base_sam_rgb,
-                st_click_corners,
-                st_current_box,
-                fdi_add_dropdown,
-                fdi_remove_dropdown,
-                edit_status,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
             ],
         )
 
@@ -1159,18 +986,10 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             output, sam_rgb, grid_rgb, yolo_rgb, caries_rgb, report_md, payload = rebuild_case_output(
                 pipe, img_bgr, v_key, restored_insts, c_dets, cid
             )
-
             det_fdis = {i.fdi for i in restored_insts if i.fdi is not None}
-            c_fdis = {
-                t.fdi for t in output.teeth
-                if any("caries" in f.fault_name.lower() or f.fault_name.lower() in ("d", "decay", "cavity") for f in t.faults)
-            }
             add_choices = make_fdi_add_choices(v_key, det_fdis)
-            rem_choices = make_fdi_remove_choices(restored_insts, c_fdis)
-
             def_add = add_choices[0][1] if add_choices else None
-            def_rem = rem_choices[0][1] if rem_choices else None
-            msg = "🔄 **Reverted to original AI model detections.** All manual edits cleared."
+            msg = "🔄 **Reverted to original AI model detections.**"
 
             return (
                 sam_rgb,
@@ -1184,12 +1003,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 [],
                 None,
                 gr.update(choices=add_choices, value=def_add),
-                gr.update(choices=rem_choices, value=def_rem),
                 msg,
-                None,
-                None,
-                None,
-                None,
             )
 
         revert_btn.click(
@@ -1207,25 +1021,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 st_click_corners,
                 st_current_box,
                 fdi_add_dropdown,
-                fdi_remove_dropdown,
                 edit_status,
-                box_x1,
-                box_y1,
-                box_x2,
-                box_y2,
             ],
-        )
-
-        def _on_remove_dropdown_change(target_fdi, base_sam, insts):
-            if base_sam is None or target_fdi is None:
-                return gr.update()
-            highlight = draw_removal_highlight(base_sam, int(target_fdi), insts)
-            return highlight
-
-        fdi_remove_dropdown.change(
-            fn=_on_remove_dropdown_change,
-            inputs=[fdi_remove_dropdown, st_base_sam_rgb, st_instances],
-            outputs=[out_sam],
         )
 
     return demo
