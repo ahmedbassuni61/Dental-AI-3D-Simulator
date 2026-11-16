@@ -114,6 +114,8 @@ class WandbLiveSync:
             return
 
         csv_candidates = list(self.run_dir.glob("**/results.csv"))
+        if not csv_candidates and (self.run_dir / "results.csv").exists():
+            csv_candidates = [self.run_dir / "results.csv"]
         if not csv_candidates:
             return
         csv_path = max(csv_candidates, key=lambda p: p.stat().st_mtime)
@@ -216,6 +218,8 @@ def main():
     parser.add_argument("--no-wisdom-boost", dest="wisdom_boost", action="store_false", help="Disable Wisdom Boost")
     parser.add_argument("--wisdom-weight", type=float, default=2.5, help="Positive loss weight multiplier for wisdom teeth")
     parser.add_argument("--focal-gamma", type=float, default=1.5, help="Focal loss gamma focusing parameter")
+    parser.add_argument("--cos-lr", action="store_true", default=True, help="Enable Cosine Learning Rate Decay")
+    parser.add_argument("--no-cos-lr", dest="cos_lr", action="store_false", help="Disable Cosine Learning Rate Decay")
     parser.add_argument("--mosaic", type=float, default=0.5, help="Mosaic augmentation probability")
     parser.add_argument("--close-mosaic", type=int, default=10, help="Epochs before end to disable mosaic")
     parser.add_argument("--mixup", type=float, default=0.0, help="Mixup augmentation probability")
@@ -233,9 +237,15 @@ def main():
         print(f"[!] Dataset config not found: {data_yaml}")
         sys.exit(1)
 
-    project_dir = Path(args.project_dir) if args.project_dir else (REPO_ROOT / "runs" / "train_scratch" / view)
+    project_dir = Path(args.project_dir).resolve() if args.project_dir else (REPO_ROOT / "runs" / "train_scratch" / view).resolve()
     run_name = args.run_name
     target_run_dir = project_dir / run_name
+    if target_run_dir.exists():
+        try:
+            shutil.rmtree(target_run_dir)
+            print(f"[*] Cleared previous run directory for a clean start: {target_run_dir}")
+        except Exception as e:
+            print(f"[!] Warning clearing run dir: {e}")
 
     print("=" * 80)
     print(f"   Starting YOLO26m Training for View: [{view.upper()}] | Run: {run_name}")
@@ -268,10 +278,13 @@ def main():
                     "wisdom_boost": args.wisdom_boost,
                     "wisdom_weight": args.wisdom_weight,
                     "focal_gamma": args.focal_gamma,
+                    "cos_lr": args.cos_lr,
                     "fliplr": 0.0,
                     "flipud": 0.0,
-                    "mixup": 0.1,
-                    "mosaic": 0.5,
+                    "mosaic": args.mosaic,
+                    "close_mosaic": args.close_mosaic,
+                    "mixup": args.mixup,
+                    "erasing": args.erasing,
                 },
                 reinit=True,
             )
@@ -291,9 +304,18 @@ def main():
     # 4. Attach epoch callback for instant validation metric logging
     def on_fit_epoch_end_callback(trainer):
         if wb_sync is not None:
+            if hasattr(trainer, "save_dir") and trainer.save_dir:
+                wb_sync.run_dir = Path(trainer.save_dir)
+            wb_sync.sync_once()
+
+    def on_train_epoch_end_callback(trainer):
+        if wb_sync is not None:
+            if hasattr(trainer, "save_dir") and trainer.save_dir:
+                wb_sync.run_dir = Path(trainer.save_dir)
             wb_sync.sync_once()
 
     model.add_callback("on_fit_epoch_end", on_fit_epoch_end_callback)
+    model.add_callback("on_train_epoch_end", on_train_epoch_end_callback)
 
     # 5. Execute model training
     results = model.train(
@@ -309,6 +331,7 @@ def main():
         save=True,
         save_period=10,
         plots=True,
+        cos_lr=args.cos_lr,
         mosaic=args.mosaic,
         close_mosaic=args.close_mosaic,
         mixup=args.mixup,

@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=5
 #SBATCH --mem=32G
-#SBATCH --time=03:00:00
+#SBATCH --time=05:00:00
 #SBATCH --output=logs/train_upper_gentle_mosaic_%j.out
 #SBATCH --error=logs/train_upper_gentle_mosaic_%j.err
 
@@ -29,15 +29,16 @@ python -m pip install --no-cache-dir "numpy<2.0.0"
 cd "$HOME/DinoDental"
 
 echo "================================================================================="
-echo "   UPPER ARCH TRAINING WITH GENTLE MOSAIC=0.2 & CLOSE_MOSAIC=50"
+echo "   UPPER ARCH TRAINING WITH GENTLE MOSAIC=0.2, COS_LR & EPOCHS=150"
 echo "   Node: $(hostname) | Job: ${SLURM_JOB_ID}"
 echo "================================================================================="
 
 # 1. Train YOLO26m with Gentle Mosaic + Wisdom-Weighted Focal Loss (FDI 18 idx 0, FDI 28 idx 15)
 python tools/training/train_yolo_view.py \
     --view upper \
-    --epochs 100 \
-    --patience 15 \
+    --epochs 150 \
+    --patience 30 \
+    --cos-lr \
     --batch 8 \
     --imgsz 1024 \
     --base-model yolo26m.pt \
@@ -52,7 +53,7 @@ python tools/training/train_yolo_view.py \
     --scale 0.20 \
     --translate 0.15 \
     --run-name gentle_mosaic_run \
-    --project-dir runs/train_scratch/upper_gentle_mosaic \
+    --project-dir "$HOME/DinoDental/runs/train_scratch/upper_gentle_mosaic" \
     --device 0
 
 echo ""
