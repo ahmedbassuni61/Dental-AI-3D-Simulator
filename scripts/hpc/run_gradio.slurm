@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=dino_gradio
 #SBATCH --partition=main
+#SBATCH --nodelist=gpu3
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=5
 #SBATCH --mem=24G
@@ -39,10 +40,6 @@ export DINOV3_PATH="$HOME/dinov3"
 export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental/src:$HOME/DinoDental:${PYTHONPATH:-}"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 
-if ! python -c "import gradio" >/dev/null 2>&1; then
-    echo "[*] Installing Gradio (preserving numpy<2.0.0)..."
-    python -m pip install --no-cache-dir "gradio>=4.44,<6" "numpy<2.0.0"
-fi
 
 echo "================================================================================"
 echo " Launching DinoDental Clinical Gradio Web App (Public Share Link)"

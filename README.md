@@ -29,7 +29,9 @@ Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples
 8. **Clinical Diagnostic Report Assembly** (`generate_dental_report`):
    Automated synthesis of all findings into comprehensive clinical diagnostic imaging reports (Markdown narrative and structured JSON).
 9. **Interactive Gradio Clinical Web Application** (`app_gradio.py`):
-   Real-time clinical dashboard with automated view routing, interactive overlays (YOLO boxes, SAM masks, Caries heatmap), odontogram table, and one-click report downloads.
+   Single-page clinical dashboard with full-width 2D diagnostics on top (default SAM 2.1 Sound vs. Caries tab) and a large 650px interactive 3D digital twin viewer directly below.
+10. **3D Intraoral Surface Segmentation & Multimodal Digital Twin** (`src/dinodental/surface3d/`):
+    Deep learning segmentation using AAAI-2026 **3DTeethSAM** (PEGnet + SAM 2), closed-form automated PCA canonical alignment with monotonic breadth gradients, synchronized 2D ➔ 3D pathology coloring (🔴 Red = Caries, 🟢 Green = Healthy, 🌸 Pink = Gingiva), and Unity-ready multi-object OBJ/GLB exports (`o tooth_XX`, `o gum_00`).
 
 ---
 
@@ -102,6 +104,13 @@ DinoDental/
 │       ├── evaluation/               # Hungarian matching & micro-pooled metrics
 │       │   ├── matching.py           # 1-to-1 Hungarian bipartite matching
 │       │   └── metrics.py            # Micro-pooled FDI-aware instance F1
+│       ├── surface3d/                # 3D Dental Surface Segmentation & Digital Twin
+│       │   ├── teethsam_engine.py    # 3DTeethSAM deep learning inference & PCA alignment
+│       │   ├── segmenter.py          # MeshSegmenter3D end-to-end multi-object pipeline
+│       │   ├── fdi_constants.py      # FDI definitions, viewpoints, and clinical palettes
+│       │   ├── unity_exporter.py     # Unity grouped OBJ ('o tooth_XX') & colorized GLB
+│       │   ├── projector.py          # Multi-view neural ray-casting & projection
+│       │   └── graph_cuts.py         # Graph-cut global energy minimization
 │       ├── utils/                    # Hugging Face sync, W&B logger, visualization
 │       │   ├── hf_hub.py             # Automated HF checkpoint synchronization
 │       │   ├── visualization.py      # Tilted FDI label & mask overlays

@@ -23,6 +23,8 @@ This documentation records all research findings, model adaptations, architectur
 | **[11. SAM Variants & DinoDental Guide](11_sam_variants_and_dinodental_guide.md)** | Comparison of SAM 1, MobileSAM, Light HQ-SAM, SAM 2/2.1, SAM 3/3.1, and EfficientSAM3, with DinoDental compatibility and recommendation table. |
 | **[12. DinoDental vs. Bitemark (Yoonha Eo et al.) Benchmark](12_bitemark_yoloseg_vs_dinodental_benchmark.md)** | 300-image strict FDI-24 empirical comparison against Yoonha Eo's YOLO11m-seg: **+12.6%** Upper (0.9731 vs 0.8472), **+17.9%** Lower (0.9576 vs 0.7782), **+31.4%** Front (0.9244 vs 0.6107). |
 | **[13. Rigorous 5-Fold Cross-Validation Benchmark](13_rigorous_5fold_cross_validation_benchmark.md)** | Patient-disjoint 5-Fold cross-validation across 1,000 IOP-Compass patients (15 models retrained from scratch) with frozen MobileSAM: Upper Test Mean DSC **0.9715 ± 0.0013**, Lower **0.9486 ± 0.0014**, Front **0.9158 ± 0.0027** (Median **0.9457** vs. Paper 0.9310). |
+| **[14. Three-View YOLO26m Cosine Decay Champion Benchmark](14_three_view_cosine_decay_champion_benchmark.md)** | Unified training recipe across 3 views on 100 test patients: Upper mAP@50-95 **0.9783** (Median DSC **0.9865**), Lower **0.9405**, Front **0.8953** (DSC **0.9463** beating *SegmentAnyTooth* 0.9310). |
+| **[15. 3D Intraoral Surface Segmentation & Digital Twin](15_3d_intraoral_surface_segmentation_and_digital_twin.md)** | Multimodal 2D + 3D architecture: AAAI-2026 3DTeethSAM, closed-form PCA alignment with monotonic breadth gradient, 2D DINOv3 caries to 3D red/green pathology synchronization, and Unity multi-object OBJ/GLB export. |
 
 ---
 

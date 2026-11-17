@@ -21,3 +21,14 @@ tooth_rois/
 *secrets*
 *.env
 sftp_*.txt
+
+# 3D meshes and large archives
+*.stl
+*.obj
+*.glb
+*.gltf
+*.ply
+*.tar
+*.tar.gz
+*.tar.bz2
+tools/*.png
