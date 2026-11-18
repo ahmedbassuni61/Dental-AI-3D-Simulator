@@ -40,6 +40,7 @@ fi
 export PATH="$HOME/envs/dinodental/bin:$PATH"
 export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental:$PYTHONPATH"
 export PYTHONNOUSERSITE=1
+export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 python -m pip install --no-cache-dir "numpy<2.0.0" wandb
 
 cd "$HOME/DinoDental"
@@ -71,7 +72,7 @@ python tools/training/train_yolo26_master.py \
     --epochs 150 \
     --patience 30 \
     --cos-lr \
-    --batch 8 \
+    --batch 4 \
     --imgsz 1024 \
     --wisdom-boost \
     --wisdom-weight 2.5 \

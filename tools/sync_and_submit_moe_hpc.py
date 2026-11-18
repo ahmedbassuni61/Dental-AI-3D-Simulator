@@ -111,7 +111,7 @@ def submit_slurm():
     print("🚀 4. Submitting Option A and Option B to Slurm...")
     print("=" * 65)
 
-    cmd = f"cd {REMOTE_REPO} && sbatch scripts/hpc/train_yolo26_master_optA.slurm && sbatch scripts/hpc/train_yolo26_master_optB.slurm && squeue -u alexgp008"
+    cmd = f"scancel -u alexgp008 2>/dev/null; cd {REMOTE_REPO} && sbatch scripts/hpc/train_yolo26_master_optA.slurm && squeue -u alexgp008"
     res = run_remote_cmd(cmd, timeout=30)
     print("Remote execution output:")
     print(res.stdout)

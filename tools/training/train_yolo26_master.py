@@ -23,6 +23,14 @@ import time
 
 import torch
 import torch.nn as nn
+import torch.optim as optim
+
+# Patch AdamW to disable fused kernel, avoiding PyTorch AMP multi-dtype optimizer conflict
+_orig_adamw = optim.AdamW
+def _safe_adamw(*args, **kwargs):
+    kwargs["fused"] = False
+    return _orig_adamw(*args, **kwargs)
+optim.AdamW = _safe_adamw
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src") not in sys.path:
@@ -172,6 +180,8 @@ def main():
     parser.add_argument("--batch", type=int, default=8, help="Batch size")
     parser.add_argument("--imgsz", type=int, default=1024, help="Input image resolution")
     parser.add_argument("--device", type=str, default="0", help="CUDA device")
+    parser.add_argument("--amp", action="store_true", default=True, help="Enable mixed precision AMP")
+    parser.add_argument("--no-amp", dest="amp", action="store_false", help="Disable AMP")
     parser.add_argument("--cos-lr", action="store_true", default=True, help="Cosine LR decay")
     parser.add_argument("--wisdom-boost", action="store_true", default=True, help="Enable wisdom tooth focal loss")
     parser.add_argument("--wisdom-weight", type=float, default=2.5, help="Wisdom class weighting")
@@ -293,11 +303,13 @@ def main():
         epochs=args.epochs,
         patience=args.patience,
         batch=args.batch,
+        workers=2,
         imgsz=args.imgsz,
         device=args.device,
         project=str(project_dir.parent),
         name=project_dir.name,
         exist_ok=True,
+        amp=args.amp,
         cos_lr=args.cos_lr,
         lr0=0.0003,
         lrf=0.01,

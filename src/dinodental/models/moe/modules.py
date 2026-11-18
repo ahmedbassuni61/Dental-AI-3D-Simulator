@@ -87,27 +87,27 @@ class ES_MOE(nn.Module):
         out = torch.zeros(B, self.out_channels, H, W, device=x.device, dtype=x.dtype)
 
         if self.training:
-            # During training: soft Top-K gradient flow
+            # During training: soft Top-K gradient flow with strict dtype consistency
             all_expert_outputs = self.expert_group.forward_all(x)
             for k in range(self.top_k):
                 k_idx = topk_indices[:, k]  # [B]
-                k_val = topk_vals[:, k].view(B, 1, 1, 1)  # [B, 1, 1, 1]
+                k_val = topk_vals[:, k].view(B, 1, 1, 1).to(dtype=x.dtype)
 
                 for e in range(self.num_experts):
-                    b_mask = (k_idx == e).float().view(B, 1, 1, 1)
+                    b_mask = (k_idx == e).to(dtype=x.dtype).view(B, 1, 1, 1)
                     if b_mask.any():
-                        out = out + b_mask * k_val * all_expert_outputs[e]
+                        out = out + b_mask * k_val * all_expert_outputs[e].to(dtype=x.dtype)
         else:
             # During inference: evaluate ONLY the selected top-K experts per sample
             for b in range(B):
                 x_b = x[b : b + 1]
                 for k in range(self.top_k):
                     e_idx = int(topk_indices[b, k].item())
-                    e_val = topk_vals[b, k].item()
+                    e_val = float(topk_vals[b, k].item())
                     y_eb = self.expert_group.forward_expert(e_idx, x_b)
-                    out[b : b + 1] = out[b : b + 1] + e_val * y_eb
+                    out[b : b + 1] = out[b : b + 1] + e_val * y_eb.to(dtype=x.dtype)
 
-        return self.norm(out)
+        return self.norm(out).to(dtype=x.dtype)
 
 
 class A2C2fMoE(nn.Module):
@@ -159,8 +159,8 @@ class A2C2fMoE(nn.Module):
         y = list(self.act(self.bn1(self.cv1(x))).chunk(2, 1))
         for m in self.m:
             y.append(m(y[-1]))
-        out = self.act(self.bn2(self.cv2(torch.cat(y, 1))))
-        return x + out if self.shortcut else out
+        out = self.act(self.bn2(self.cv2(torch.cat(y, 1)))).to(dtype=x.dtype)
+        return (x + out if self.shortcut else out).to(dtype=x.dtype)
 
 
 def register_moe_modules():
