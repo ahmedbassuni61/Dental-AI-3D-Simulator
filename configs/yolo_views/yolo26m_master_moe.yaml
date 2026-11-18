@@ -1,0 +1,52 @@
+# DinoDental YOLO26m-Master MoE Architecture
+# Unified 32-Class FDI Tooth Detection with Backbone-Only Efficient Sparse MoE (ES-MoE)
+#
+# Key Features:
+# - Backbone-only MoE at P3, P4, P5 (4 experts, Top-2 active)
+# - Receptive-field diverse DWConv experts (3x3, 5x5, 7x7, dilated 5x5)
+# - Dense C3k2 Neck (avoids cascaded router gradient conflicts and MoA/MoT latency)
+# - Native NMS-Free End-to-End Head with STAL (reg_max=1, eliminates DFL vs MoE loss conflict)
+
+# Parameters
+nc: 32 # 32 FDI permanent tooth classes (11-18, 21-28, 31-38, 41-48)
+end2end: True # Native one-to-one NMS-free head
+reg_max: 1 # DFL bins (reg_max=1 disables DFL, preventing MoE gradient conflict)
+
+scales:
+  # [depth, width, max_channels]
+  m: [0.50, 1.00, 512] # ~28.2M total params, ~21.2M active params, ~76.8 GFLOPs at 1024x1024
+
+# YOLO26m-Master Backbone
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, Conv, [64, 3, 2]]                                              # 0-P1/2
+  - [-1, 1, Conv, [128, 3, 2]]                                             # 1-P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]]                                      # 2-P2/4
+  - [-1, 1, Conv, [256, 3, 2]]                                             # 3-P3/8
+  - [-1, 2, A2C2fMoE, [512, True, 1, False, 2.0, 0.5, 1, True, 4, 2]]     # 4-P3/8 (MoE: num_experts=4, top_k=2)
+  - [-1, 1, Conv, [512, 3, 2]]                                             # 5-P4/16
+  - [-1, 2, A2C2fMoE, [512, True, 1, False, 2.0, 0.5, 1, True, 4, 2]]     # 6-P4/16 (MoE: num_experts=4, top_k=2)
+  - [-1, 1, Conv, [1024, 3, 2]]                                            # 7-P5/32
+  - [-1, 2, A2C2fMoE, [1024, True, 1, False, 2.0, 0.5, 1, True, 4, 2]]    # 8-P5/32 (MoE: num_experts=4, top_k=2)
+  - [-1, 1, SPPF, [1024, 5]]                                               # 9-P5/32
+  - [-1, 2, C2PSA, [1024]]                                                 # 10-P5/32
+
+# YOLO26m Dense Head / Neck (MoA / MoT intentionally excluded to eliminate latency overhead)
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]                              # 11
+  - [[-1, 6], 1, Concat, [1]]                                              # 12 - cat backbone P4
+  - [-1, 2, C3k2, [512, True]]                                             # 13
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]                              # 14
+  - [[-1, 4], 1, Concat, [1]]                                              # 15 - cat backbone P3
+  - [-1, 2, C3k2, [256, True]]                                             # 16 (P3/8-small: interproximal contact margins)
+
+  - [-1, 1, Conv, [256, 3, 2]]                                             # 17
+  - [[-1, 13], 1, Concat, [1]]                                             # 18 - cat head P4
+  - [-1, 2, C3k2, [512, True]]                                             # 19 (P4/16-medium: crown bodies)
+
+  - [-1, 1, Conv, [512, 3, 2]]                                             # 20
+  - [[-1, 10], 1, Concat, [1]]                                             # 21 - cat head P5
+  - [-1, 1, C3k2, [1024, True, 0.5, True]]                                 # 22 (P5/32-large: entire dental arch)
+
+  - [[16, 19, 22], 1, Detect, [nc]]                                        # 23 - Detect(P3, P4, P5)
