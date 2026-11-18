@@ -256,9 +256,21 @@ def main():
     if hasattr(state_dict, "state_dict"):
         state_dict = state_dict.state_dict()
     
-    # Load state dict safely into model
-    missing, unexpected = model.model.load_state_dict(state_dict, strict=False)
-    print(f"[+] Weights loaded (Missing keys: {len(missing)}, Unexpected keys: {len(unexpected)})")
+    # Load state dict safely with shape compatibility verification
+    target_sd = model.model.state_dict()
+    safe_sd = {}
+    matched = 0
+    skipped = 0
+    for k, v in target_sd.items():
+        if k in state_dict and state_dict[k].shape == v.shape:
+            safe_sd[k] = state_dict[k]
+            matched += 1
+        else:
+            safe_sd[k] = v
+            skipped += 1
+
+    model.model.load_state_dict(safe_sd, strict=True)
+    print(f"[+] Warm-start weights loaded: {matched} tensors transferred, {skipped} initialized natively.")
 
     def on_fit_epoch_end_callback(trainer):
         if wb_sync is not None:
