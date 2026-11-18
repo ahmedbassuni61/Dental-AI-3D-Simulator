@@ -161,3 +161,53 @@ class A2C2fMoE(nn.Module):
             y.append(m(y[-1]))
         out = self.act(self.bn2(self.cv2(torch.cat(y, 1))))
         return x + out if self.shortcut else out
+
+
+def register_moe_modules():
+    """Register and patch Ultralytics parse_model to support A2C2fMoE natively."""
+    import copy
+    import ultralytics.nn.tasks as ut
+    import ultralytics.nn.modules as um
+
+    setattr(ut, "A2C2fMoE", A2C2fMoE)
+    setattr(um, "A2C2fMoE", A2C2fMoE)
+    setattr(ut, "ES_MOE", ES_MOE)
+    setattr(um, "ES_MOE", ES_MOE)
+
+    if getattr(ut, "_moe_patched", False):
+        return
+
+    orig_parse = ut.parse_model
+
+    def moe_parse_model(d, ch, verbose=True):
+        d_copy = copy.deepcopy(d)
+        replaced = []
+        for section in ["backbone", "head"]:
+            if section in d_copy:
+                for idx, item in enumerate(d_copy[section]):
+                    if item[2] == "A2C2fMoE":
+                        num_exp = item[3][-2] if len(item[3]) >= 10 else 4
+                        tk = item[3][-1] if len(item[3]) >= 10 else 2
+                        item[2] = "A2C2f"
+                        item[3] = item[3][:8]
+                        replaced.append((section, idx, num_exp, tk))
+
+        model, save = orig_parse(d_copy, ch, verbose=verbose)
+
+        for section, idx, num_exp, tk in replaced:
+            layer_idx = idx if section == "backbone" else idx + len(d["backbone"])
+            old_m = model[layer_idx]
+            c1 = old_m.cv1.conv.in_channels
+            c2 = old_m.cv2.conv.out_channels
+            new_m = A2C2fMoE(c1=c1, c2=c2, num_experts=num_exp, top_k=tk)
+            new_m.i = old_m.i
+            new_m.f = old_m.f
+            new_m.type = "dinodental.models.moe.A2C2fMoE"
+            new_m.np = sum(x.numel() for x in new_m.parameters())
+            model[layer_idx] = new_m
+
+        return model, save
+
+    ut.parse_model = moe_parse_model
+    ut._moe_patched = True
+    print("[MoE] Successfully registered A2C2fMoE and patched Ultralytics parse_model.")
