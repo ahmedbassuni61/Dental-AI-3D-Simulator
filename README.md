@@ -10,7 +10,7 @@ A clinical-grade, modular deep learning pipeline for multi-view intraoral photog
 Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into specialized modular networks:
 
 1. **Photographic View Classifier & 3-Model Auto-Routing** (`DentalViewClassifier`):
-   ResNet-50 network automatically classifies input intraoral photographs into canonical perspectives and routes them to the corresponding view-specialized detector:
+   EfficientNet-B3 network automatically classifies input intraoral photographs into canonical perspectives and routes them to the corresponding view-specialized detector:
    - **Frontal View**: Routed to Frontal model (32 FDI classes: `18..11, 21..28, 48..41, 31..38`)
    - **Upper Occlusal View**: Routed to Maxillary model (16 FDI classes: `18..11, 21..28`)
    - **Lower Occlusal View**: Routed to Mandibular model (16 FDI classes: `48..41, 31..38`)
@@ -37,31 +37,47 @@ Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples
 
 ## 🏛️ Pipeline Architecture
 
+![DinoDental Unified 2D + 3D Multimodal Clinical AI Pipeline](docs/assets/pipeline_block_diagram.png)
+
+<details>
+<summary><b>Compact Mermaid Block Diagram (Editable Source)</b></summary>
+
 ```mermaid
-flowchart TD
-    Img["Intraoral Photograph (Front / Upper / Lower)"] --> VCls["View Classifier (ResNet-50)<br/>Auto-Routes to Specialized Model"]
-    
-    subgraph Routing ["Perspective-Specialized Tooth Localization"]
-        VCls -->|"Front"| YFront["YOLO26m Frontal (32 FDI)"]
-        VCls -->|"Upper"| YUpper["YOLO26m Upper (16 FDI)"]
-        VCls -->|"Lower"| YLower["YOLO26m Lower (16 FDI)"]
+flowchart LR
+    In2D["2D Intraoral Photo<br/>(Front / Upper / Lower)"]
+    In3D["3D Intraoral Scan<br/>(.stl / .obj)"]
+
+    subgraph P2D ["2D Clinical Diagnostics Pipeline"]
+        direction LR
+        VC["View Classifier<br/>(EfficientNet-B3)"] --> YOLO["YOLO26m FDI<br/>(32 / 16 / 16)"]
+        YOLO --> SAM["SAM 2.1 Tiny<br/>(Tooth Masks)"]
+        DINO["DINOv3-Base + LoRA<br/>(Caries Faster R-CNN)"]
+        SAM & DINO --> F2D["2D Fusion & Odontogram<br/>(Mask Binding + Missing/Arch)"]
     end
-    
-    YFront & YUpper & YLower --> SAM["SAM 2.1 Tiny Segmenter<br/>Prompted by YOLO Boxes"]
-    SAM --> ToothInstances["Individual FDI Tooth Instances<br/>(BBoxes, Masks, FDI Numbers)"]
-    
-    ToothInstances --> Odontogram["Odontogram Engine<br/>Missing Teeth & Q1-Q4 Inventory"]
-    
-    Img --> CariesDet["DINOv3-Base Caries Detector<br/>Faster R-CNN (weights/dinov3_caries)"]
-    CariesDet --> CariesLesions["Detected Caries Lesions<br/>(Bounding Boxes & Confidences)"]
-    
-    ToothInstances & CariesLesions --> SpatialBinding["Spatial Mask-Aware Binding<br/>attach_faults_to_instances()"]
-    
-    ToothInstances --> ArchCrowding["Arch Crowding & Midline Analyzer"]
-    
-    Odontogram & SpatialBinding & ArchCrowding --> Report["Clinical Diagnostic Report Generator<br/>(Markdown, Narrative & JSON)"]
-    Report --> Gradio["Interactive Gradio Web Dashboard<br/>(app_gradio.py)"]
+
+    subgraph P3D ["3D Digital Twin Pipeline"]
+        direction LR
+        PCA["PCA Alignment & Decimation<br/>(Breadth Grad, ~30k pts)"] --> TSAM["3DTeethSAM<br/>(PEGnet + SAM 2, 7 Views)"]
+        TSAM --> LIFT["3D Lift & Graph-Cut<br/>(Per-Vertex FDI + Gum)"]
+        LIFT --> SYNC["2D ➔ 3D Pathology Sync<br/>(Red: Caries | Green: Sound)"]
+    end
+
+    subgraph OUT ["Unified Gradio Outputs"]
+        direction TB
+        O1["2D SAM Status Overlay"]
+        O2["Clinical Report (MD / JSON)"]
+        O3["3D Digital Twin (GLB + Unity OBJ)"]
+    end
+
+    In2D --> VC
+    In2D --> DINO
+    In3D --> PCA
+    F2D -->|"Caries FDI IDs"| SYNC
+    F2D --> O1 & O2
+    SYNC --> O2 & O3
 ```
+
+</details>
 
 ---
 
@@ -73,7 +89,7 @@ DinoDental/
 ├── weights/                          # ALL model weights and checkpoints (isolated from code)
 │   ├── README.md                     # Weight downloads & automatic Hugging Face caching guide
 │   ├── .gitignore                    # Protects repo against multi-GB weight commits
-│   ├── view_classifier/view.pt       # ResNet-50 3-view auto-routing model
+│   ├── view_classifier/view.pt       # EfficientNet-B3 3-view auto-routing model
 │   ├── yolo_views/                   # YOLO26m view checkpoints (front / lower / upper best.pt)
 │   ├── sam/                          # Pretrained MobileSAM and SAM 2.1 Tiny checkpoints
 │   └── dinov3_caries/                # DINOv3-Base Faster R-CNN champion weights
@@ -81,7 +97,7 @@ DinoDental/
 │   └── dinodental/
 │       ├── models/                   # Neural network architectures, segmenters & detectors
 │       │   ├── README.md             # Model architectures and API reference
-│       │   ├── view_classifier.py    # ResNet-50 perspective classifier
+│       │   ├── view_classifier.py    # EfficientNet-B3 perspective classifier
 │       │   ├── yolo_detector.py      # View-specific YOLO26m detectors (32 / 16 / 16 FDI)
 │       │   ├── sam_segmenter.py      # Promptable MobileSAM / SAM 2.1 Tiny segmenter
 │       │   ├── caries_detector.py    # DINOv3-Base Faster R-CNN Caries detector
