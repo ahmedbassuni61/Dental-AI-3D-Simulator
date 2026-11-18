@@ -114,7 +114,7 @@ class A2C2fMoE(nn.Module):
     """Area-Attention / C2f block with Mixture-of-Experts Feed-Forward Network.
 
     Drop-in replacement for standard Ultralytics C3k2/C2f blocks in the YOLO26 backbone.
-    Preserves exact channel interface: (c1, c2, n=1, shortcut=True, g=1, e=0.5, ...)
+    Compatible with both standard YOLO and YOLO-Master YAML signatures.
     """
 
     def __init__(
@@ -122,12 +122,17 @@ class A2C2fMoE(nn.Module):
         c1: int,
         c2: int,
         n: int = 1,
-        shortcut: bool = True,
-        g: int = 1,
+        a2: bool = True,
+        area: int = 1,
+        residual: bool = False,
+        mlp_ratio: float = 2.0,
         e: float = 0.5,
+        g: int = 1,
+        shortcut: bool = True,
         num_experts: int = 4,
         top_k: int = 2,
         router_type: str = "dental",
+        **kwargs,
     ):
         super().__init__()
         self.c = int(c2 * e)  # hidden channels
@@ -142,8 +147,8 @@ class A2C2fMoE(nn.Module):
             ES_MOE(
                 in_channels=self.c,
                 out_channels=self.c,
-                num_experts=num_experts,
-                top_k=top_k,
+                num_experts=int(num_experts),
+                top_k=int(top_k),
                 router_type=router_type,
             )
             for _ in range(n)

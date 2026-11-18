@@ -36,6 +36,14 @@ class BaseRouter(nn.Module):
         self.temperature = max(float(temperature), 1e-3)
         self.noise_std = float(noise_std)
 
+    def set_noise_std(self, noise_std: float) -> None:
+        """Anneal exploration noise over training epochs to prevent late routing jitter."""
+        self.noise_std = max(float(noise_std), 0.0)
+
+    def set_temperature(self, temp: float) -> None:
+        """Anneal softmax temperature over training epochs."""
+        self.temperature = max(float(temp), 1e-3)
+
     def _process_logits(
         self,
         logits: torch.Tensor,
@@ -179,11 +187,17 @@ class DentalSpatialRouter(BaseRouter):
         # 1. Global context [B, C, 1, 1]
         p_global = F.adaptive_avg_pool2d(x, (1, 1))
 
-        # 2. Vertical strip context [B, C, H, 1] -> pooled to [B, C, 1, 1]
-        p_vert = F.adaptive_avg_pool2d(x, (None, 1)).mean(dim=2, keepdim=True)
+        # 2. Vertical asymmetry (Maxillary vs Mandibular arch separation) [B, C, 1, 1]
+        mid_h = max(H // 2, 1)
+        p_top = x[:, :, :mid_h, :].mean(dim=[2, 3], keepdim=True)
+        p_bot = x[:, :, mid_h:, :].mean(dim=[2, 3], keepdim=True)
+        p_vert = p_top - p_bot
 
-        # 3. Horizontal strip context [B, C, 1, W] -> pooled to [B, C, 1, 1]
-        p_horiz = F.adaptive_avg_pool2d(x, (1, None)).mean(dim=3, keepdim=True)
+        # 3. Horizontal asymmetry (Bilateral quadrant 1/4 vs 2/3 contrast) [B, C, 1, 1]
+        mid_w = max(W // 2, 1)
+        p_left = x[:, :, :, :mid_w].mean(dim=[2, 3], keepdim=True)
+        p_right = x[:, :, :, mid_w:].mean(dim=[2, 3], keepdim=True)
+        p_horiz = p_left - p_right
 
         # Concatenate along channel dimension: [B, 3*C, 1, 1]
         p_fused = torch.cat([p_global, p_vert, p_horiz], dim=1)
