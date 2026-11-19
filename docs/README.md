@@ -25,6 +25,7 @@ This documentation records all research findings, model adaptations, architectur
 | **[13. Rigorous 5-Fold Cross-Validation Benchmark](13_rigorous_5fold_cross_validation_benchmark.md)** | Patient-disjoint 5-Fold cross-validation across 1,000 IOP-Compass patients (15 models retrained from scratch) with frozen MobileSAM: Upper Test Mean DSC **0.9715 ± 0.0013**, Lower **0.9486 ± 0.0014**, Front **0.9158 ± 0.0027** (Median **0.9457** vs. Paper 0.9310). |
 | **[14. Three-View YOLO26m Cosine Decay Champion Benchmark](14_three_view_cosine_decay_champion_benchmark.md)** | Unified training recipe across 3 views on 100 test patients: Upper mAP@50-95 **0.9783** (Median DSC **0.9865**), Lower **0.9405**, Front **0.8953** (DSC **0.9463** beating *SegmentAnyTooth* 0.9310). |
 | **[15. 3D Intraoral Surface Segmentation & Digital Twin](15_3d_intraoral_surface_segmentation_and_digital_twin.md)** | Multimodal 2D + 3D architecture: AAAI-2026 3DTeethSAM, closed-form PCA alignment with monotonic breadth gradient, 2D DINOv3 caries to 3D red/green pathology synchronization, and Unity multi-object OBJ/GLB export. |
+| **[16. End-to-End MoLoRA vs. Disjoint MobileSAM DSC Benchmark](16_end_to_end_molora_vs_disjoint_mobilesam_dsc_benchmark.md)** | 3-way 300-patient empirical evaluation: Unified 32-class MoLoRA (**94.51% Mean DSC**) surpasses both Oracle Disjoint (**94.46%**) and Real-World `view.pt` Pipeline (**85.96%**), resolving the 30% frontal misclassification collapse with a **+24.67% Frontal DSC breakthrough**. |
 
 ---
 
@@ -107,7 +108,8 @@ DinoDental/
 │   ├── 08_iop_compass_yolo26_fdi_benchmark.md
 │   ├── 09_modular_multimodel_pipeline_and_reporting.md
 │   ├── 10_yolo26m_wisdom_focal_and_mobilesam_1024_benchmark.md
-│   └── 11_sam_variants_and_dinodental_guide.md
+│   ├── 11_sam_variants_and_dinodental_guide.md
+│   └── 16_end_to_end_molora_vs_disjoint_mobilesam_dsc_benchmark.md
 ├── src/
 │   └── dinodental/
 │       ├── data/                 # Adapters, YOLO exporters, patient splits & manifests

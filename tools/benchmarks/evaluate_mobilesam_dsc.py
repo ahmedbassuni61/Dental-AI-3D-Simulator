@@ -286,7 +286,7 @@ def main():
 
     for view in args.views:
         token = VIEW_FILE_TOKENS[view]
-        if args.weights and len(args.views) == 1:
+        if args.weights:
             weights = Path(args.weights)
         elif args.weights_dir:
             weights = Path(args.weights_dir) / view / "best.pt"

@@ -80,7 +80,8 @@ class DentalViewClassifier(nn.Module):
         **kwargs,
     ):
         super().__init__()
-        self.device = torch.device(device) if isinstance(device, str) else device
+        dev_str = f"cuda:{device}" if str(device).isdigit() else str(device)
+        self.device = torch.device(dev_str) if isinstance(device, (str, int)) else device
         if views is not None:
             self.classes = list(views)
         else:
