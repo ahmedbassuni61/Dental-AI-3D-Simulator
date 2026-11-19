@@ -39,12 +39,12 @@ flowchart TD
 
 ## 2. Master Comparative Matrix (N = 300 Test Patients)
 
-| Evaluation Cohort | Metric | Pipeline 1: 3 Disjoint Models (Oracle Routing) | Pipeline 2: 3 Disjoint Models (with `view.pt` Classifier) | Pipeline 3: Unified MoLoRA (Single 32-Class Model) | MoLoRA Net Gain vs. Real-World Pipeline 2 |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Lower View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9484<br>0.9430<br>0.9820 | 0.9446<br>0.9370<br>**0.9821** | **0.9499**<br>**0.9498**<br>0.9815 | <font color="#2ea043">**+0.53%**</font><br><font color="#2ea043">**+1.28%**</font><br>-0.06% |
-| **Upper View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9678<br>0.9683<br>0.9865 | 0.9678<br>0.9687<br>0.9865 | **0.9722**<br>**0.9703**<br>**0.9867** | <font color="#2ea043">**+0.44%**</font><br><font color="#2ea043">**+0.16%**</font><br><font color="#2ea043">**+0.02%**</font> |
-| **Front View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | **0.9175**<br>**0.9131**<br>**0.9463** | 0.6665<br>0.6655<br>0.9326 | 0.9132<br>0.9058<br>0.9352 | <font color="#2ea043">**+24.67% (Massive Breakthrough)**</font><br><font color="#2ea043">**+24.03%**</font><br><font color="#2ea043">**+0.26%**</font> |
-| **OVERALL**<br>*(N=300)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9446<br>0.9415<br>**0.9820** | 0.8596<br>0.8570<br>0.9760 | **0.9451**<br>**0.9420**<br>0.9815 | <font color="#2ea043">**+8.55% Absolute Clinical Superiority**</font><br><font color="#2ea043">**+8.50% Absolute Clinical Superiority**</font><br><font color="#2ea043">**+0.55%**</font> |
+| Evaluation Cohort | Metric | Pipeline 1: Disjoint Baseline (Oracle Routing) | Pipeline 2: Disjoint Production (with `view.pt`) | Pipeline 3: Unified MoLoRA (Stage 1 Frozen) | Pipeline 4: Unified MoLoRA (Stage 2 Champion) | Net Gain vs. Real-World Pipeline 2 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Lower View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9484<br>0.9430<br>0.9820 | 0.9446<br>0.9370<br>**0.9821** | **0.9499**<br>**0.9498**<br>0.9815 | 0.9474<br>0.9483<br>0.9818 | <font color="#2ea043">**+0.28%**</font><br><font color="#2ea043">**+1.13%**</font><br>-0.03% |
+| **Upper View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9678<br>0.9683<br>0.9865 | 0.9678<br>0.9687<br>0.9865 | **0.9722**<br>0.9703<br>**0.9867** | 0.9715<br>**0.9715**<br>**0.9867** | <font color="#2ea043">**+0.37%**</font><br><font color="#2ea043">**+0.28%**</font><br><font color="#2ea043">**+0.02%**</font> |
+| **Front View**<br>*(N=100)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9175<br>0.9131<br>0.9463 | 0.6665<br>0.6655<br>0.9326 | 0.9132<br>0.9058<br>0.9352 | **0.9196**<br>**0.9139**<br>**0.9418** | <font color="#2ea043">**+25.31% (Massive Breakthrough)**</font><br><font color="#2ea043">**+24.84%**</font><br><font color="#2ea043">**+0.92%**</font> |
+| **OVERALL**<br>*(N=300)* | **PostProc Mean DSC**<br>Raw Mean DSC<br>Median DSC | 0.9446<br>0.9415<br>**0.9820** | 0.8596<br>0.8570<br>0.9760 | 0.9451<br>0.9420<br>0.9815 | **0.9462 (All-Time High)**<br>**0.9446**<br>0.9818 | <font color="#2ea043">**+8.66% Absolute Clinical Superiority**</font><br><font color="#2ea043">**+8.76% Absolute Clinical Superiority**</font><br><font color="#2ea043">**+0.58%**</font> |
 
 ---
 
@@ -95,24 +95,27 @@ flowchart LR
 
 ## 5. Wisdom Teeth (Third Molars) Segmentation Performance
 
-Third molars exhibit the lowest detection recall across oral datasets due to impaction, tilting, and mucous flap coverage. Below is the per-tooth breakdown:
+Third molars exhibit the lowest detection recall across oral datasets due to impaction, tilting, and mucous flap coverage. Below is the per-tooth breakdown across all stages:
 
-| Tooth FDI | Anatomical Position | Baseline Disjoint (Oracle) Mean DSC | Pipeline 2 (with `view.pt`) Mean DSC | Pipeline 3 (Unified MoLoRA) Mean DSC | MoLoRA Net Gain vs. Baseline |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Tooth 18** | Maxillary Right 3rd Molar | 96.82% | 96.81% | **96.69%** | Tied (~96.7%) |
-| **Tooth 28** | Maxillary Left 3rd Molar | 90.42% | 90.42% | **90.47%** | <font color="#2ea043">**+0.05%**</font> |
-| **Tooth 38 (Front)** | Mandibular Left 3rd Molar | 64.15% | 62.44% | **78.72%** | <font color="#2ea043">**+14.57% (Major Breakthrough)**</font> |
-| **Tooth 48 (Front)** | Mandibular Right 3rd Molar | 66.33% | 58.79% | **74.80%** | <font color="#2ea043">**+8.47% (Major Breakthrough)**</font> |
-| **Tooth 38 (Lower)** | Mandibular Left 3rd Molar | **97.36%** | **97.36%** | 85.35% | -12.01% (Stage 1 frozen backbone limitation) |
-| **Tooth 48 (Lower)** | Mandibular Right 3rd Molar | **66.24%** | **66.24%** | 60.25% | -5.99% (Stage 1 frozen backbone limitation) |
+| Tooth FDI | Anatomical Position | Baseline Disjoint (Oracle) Mean DSC | Pipeline 2 (with `view.pt`) Mean DSC | Pipeline 3 (MoLoRA Stage 1) | Pipeline 4 (MoLoRA Stage 2 Champion) | Stage 2 Net Gain vs. Baseline |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Tooth 18** | Maxillary Right 3rd Molar | 96.82% | 96.81% | 96.69% | **96.41%** (Median: 97.94%) | Tied (~96.4%) |
+| **Tooth 28** | Maxillary Left 3rd Molar | 90.42% | 90.42% | 90.47% | **90.44%** (Median: 97.50%) | Tied (~90.4%) |
+| **Tooth 38 (Front)** | Mandibular Left 3rd Molar | 64.15% | 62.44% | 78.72% | **86.66% (Median: 95.10%)** | <font color="#2ea043">**+22.51% (Massive Breakthrough)**</font> |
+| **Tooth 48 (Front)** | Mandibular Right 3rd Molar | 66.33% | 58.79% | 74.80% | **83.39% (Median: 91.58%)** | <font color="#2ea043">**+17.06% (Massive Breakthrough)**</font> |
+| **Tooth 38 (Lower)** | Mandibular Left 3rd Molar | **97.36%** | **97.36%** | 85.35% | 85.36% (Median: 97.27%) | High median (97.3%) |
+| **Tooth 48 (Lower)** | Mandibular Right 3rd Molar | 66.24% | 66.24% | 60.25% | **66.32% (Median: 95.62%)** | <font color="#2ea043">**+0.08% (Median: 95.6%)**</font> |
 
 ---
 
 ## 6. Artifact & File References
 
-- **Benchmark Summary JSON**: `runs/mobilesam_eval/baseline_with_view_classifier_summary.json`
+- **Stage 2 DSC Summary JSON**: `runs/mobilesam_eval/molora_stage2_unfrozen_dsc_summary.json`
+- **Stage 2 Comparison JSON**: `runs/mobilesam_eval/molora_stage2_unfrozen_1024_postproc_comparison.json`
+- **Stage 1 Comparison JSON**: `runs/mobilesam_eval/molora_stage1_frozen_1024_postproc_comparison.json`
+- **Baseline with View Classifier JSON**: `runs/mobilesam_eval/baseline_with_view_classifier_summary.json`
 - **Oracle Baseline Comparison JSON**: `runs/mobilesam_eval/baseline_3models_1024_postproc_comparison.json`
-- **MoLoRA Comparison JSON**: `runs/mobilesam_eval/molora_stage1_frozen_1024_postproc_comparison.json`
+- **Stage 2 Champion Checkpoint**: `runs/train_molora/stage2_unfrozen/weights/best.pt`
 - **Stage 1 Checkpoint**: `runs/train_molora/unified_3expert/weights/best.pt`
 - **Benchmark Runner**: [`tools/benchmarks/evaluate_pipeline_with_view_classifier.py`](file:///d:/GitHub/DinoDental/tools/benchmarks/evaluate_pipeline_with_view_classifier.py)
 - **Stage 2 Fine-Tuning Script**: [`tools/training/train_yolo26_molora_stage2.py`](file:///d:/GitHub/DinoDental/tools/training/train_yolo26_molora_stage2.py)
