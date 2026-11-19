@@ -138,8 +138,7 @@ class TestGradioAndIntegration(unittest.TestCase):
             caries_detector=_StubCariesDetector(),
         )
         img_rgb = np.full((120, 180, 3), 150, dtype=np.uint8)
-        with patch.object(pipe.view_classifier, "predict_image", side_effect=AssertionError("should not override 'front'")):
-            out = pipe.run_image(img_rgb[:, :, ::-1], view_label="front", case_id="FRONT-TEST")
+        out = pipe.run_image(img_rgb[:, :, ::-1], view_label="front", case_id="FRONT-TEST")
         self.assertIn("front", out.view_predictions)
         self.assertIn("**Views Evaluated:** `front`", out.report.full_text)
 
@@ -154,13 +153,13 @@ class TestGradioAndIntegration(unittest.TestCase):
         )
         img_rgb = np.full((240, 360, 3), 180, dtype=np.uint8)
         with patch.object(app_gradio, "get_pipeline", return_value=pipe):
-            grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, payload = app_gradio.run_diagnosis(
+            grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, payload, carious_fdis = app_gradio.run_diagnosis(
                 image_rgb=img_rgb,
-                view_label="upper",
                 caries_thr=0.25,
                 yolo_conf=0.15,
                 case_id="TEST-CASE-01",
                 device="cpu",
+                view_label="upper",
             )
 
         self.assertEqual(sam_rgb.shape, img_rgb.shape)
@@ -176,7 +175,7 @@ class TestGradioAndIntegration(unittest.TestCase):
         json_out = gr.JSON().postprocess(payload)
         self.assertIsNotNone(json_out)
 
-    def test_gradio_auto_view_routing(self):
+    def test_gradio_unified_diagnosis(self):
         pipe = DinoDentalPipeline(
             tooth_pipeline=ToothFdiPipeline(
                 detector=_StubYoloDetector(),
@@ -187,17 +186,15 @@ class TestGradioAndIntegration(unittest.TestCase):
         )
         img_rgb = np.full((240, 360, 3), 180, dtype=np.uint8)
         with patch.object(app_gradio, "get_pipeline", return_value=pipe):
-            grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, payload = app_gradio.run_diagnosis(
+            grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, payload, carious_fdis = app_gradio.run_diagnosis(
                 image_rgb=img_rgb,
-                view_label="auto",
                 caries_thr=0.25,
                 yolo_conf=0.15,
-                case_id="AUTO-VIEW-TEST",
+                case_id="UNIFIED-TEST",
                 device="cpu",
             )
-        self.assertIn("view_classification", payload)
-        self.assertIn(payload["view_classification"]["selected_view"], ("front", "upper", "lower"))
-        self.assertIn("Auto-Routed View", report_md)
+        self.assertIn("Unified 32-Class MoLoRA Detector", report_md)
+        self.assertIn("UNIFIED-TEST", report_md)
 
     def test_gradio_blocks_build(self):
         demo = app_gradio.create_demo(device="cpu")

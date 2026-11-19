@@ -25,7 +25,8 @@ This documentation records all research findings, model adaptations, architectur
 | **[13. Rigorous 5-Fold Cross-Validation Benchmark](13_rigorous_5fold_cross_validation_benchmark.md)** | Patient-disjoint 5-Fold cross-validation across 1,000 IOP-Compass patients (15 models retrained from scratch) with frozen MobileSAM: Upper Test Mean DSC **0.9715 ± 0.0013**, Lower **0.9486 ± 0.0014**, Front **0.9158 ± 0.0027** (Median **0.9457** vs. Paper 0.9310). |
 | **[14. Three-View YOLO26m Cosine Decay Champion Benchmark](14_three_view_cosine_decay_champion_benchmark.md)** | Unified training recipe across 3 views on 100 test patients: Upper mAP@50-95 **0.9783** (Median DSC **0.9865**), Lower **0.9405**, Front **0.8953** (DSC **0.9463** beating *SegmentAnyTooth* 0.9310). |
 | **[15. 3D Intraoral Surface Segmentation & Digital Twin](15_3d_intraoral_surface_segmentation_and_digital_twin.md)** | Multimodal 2D + 3D architecture: AAAI-2026 3DTeethSAM, closed-form PCA alignment with monotonic breadth gradient, 2D DINOv3 caries to 3D red/green pathology synchronization, and Unity multi-object OBJ/GLB export. |
-| **[16. End-to-End MoLoRA vs. Disjoint MobileSAM DSC Benchmark](16_end_to_end_molora_vs_disjoint_mobilesam_dsc_benchmark.md)** | 3-way 300-patient empirical evaluation: Unified 32-class MoLoRA (**94.51% Mean DSC**) surpasses both Oracle Disjoint (**94.46%**) and Real-World `view.pt` Pipeline (**85.96%**), resolving the 30% frontal misclassification collapse with a **+24.67% Frontal DSC breakthrough**. |
+| **[16. End-to-End MoLoRA vs. Disjoint MobileSAM DSC Benchmark](16_end_to_end_molora_vs_disjoint_mobilesam_dsc_benchmark.md)** | 300-patient empirical evaluation: Unified 32-class MoLoRA (**94.62% Champion Mean DSC**) establishes new state-of-the-art, officially retiring `view.pt` and resolving the 30% frontal misclassification collapse with a **+25.31% Frontal DSC breakthrough** (+8.66% overall clinical gain). |
+| **[17. YOLO-Master & YOLO26 MoE Integration Plan](yolo_master_yolo26_integration_plan.md)** | Architectural plan & integration proposal for YOLO-Master ES-MoE, MoLoRA domain routing, strip-pooling routers, and MobileSAM on dental photography. |
 
 ---
 
@@ -87,6 +88,11 @@ This documentation records all research findings, model adaptations, architectur
 |    - 16h 36m execution: 15 YOLO26m models trained from scratch + zero-shot frozen MobileSAM.      |
 |    - 100 blind holdout test patients: Upper 0.9715 ± 0.0013, Lower 0.9486 ± 0.0014, Front 0.9158.  |
 |    - Frontal Test Median DSC reached 0.9457 (surpassing SegmentAnyTooth paper benchmark of 0.9310).|
++----------------------------------------------------------------------------------------------------+
+| 13. Unified 32-Class MoLoRA Champion Pipeline (94.62% Overall DSC)                                 |
+|    - Officially retired view classifier (view.pt), eliminating the 30% frontal misclassification.  |
+|    - Single unified 32-class YOLO26m MoLoRA model achieves all-time high 94.62% DSC (+8.66% gain). |
+|    - Direct inference on any intraoral view without view selection or view-routing bottlenecks.     |
 +----------------------------------------------------------------------------------------------------+
 ```
 

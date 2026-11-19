@@ -4,22 +4,23 @@
 
 Inspired by the multi-model architecture of the Bite2Text dental benchmark (Yoonha Eo et al.), **DinoDental** decouples dental image understanding into an end-to-end, modular cascade of specialized deep learning models. Rather than relying on a monolithic black-box network, the system separates:
 
-1. **Photographic View Routing & Assignment**
-2. **Tooth Localization, FDI Numbering & Boundary Segmentation**
+1. **Unified 32-Class FDI Tooth Localization & MoLoRA Routing** (Champion Pipeline — retiring external `view.pt` classifier)
+2. **Sub-Millimeter Tooth Boundary Segmentation** with MobileSAM / SAM 2.1
 3. **Odontogram Completeness & Missing Teeth Analysis**
-4. **Per-Tooth Pathology & Fault Classification with DINOv2**
+4. **Per-Tooth Pathology & Fault Classification with DINOv3**
 5. **Arch Alignment & Occlusion Assessment**
 6. **Clinical Diagnostic Report Assembly**
 
-This modularity enables independent training, validation, and weight swapping for each sub-network while ensuring clinical explainability down to the specific tooth number (FDI 11–48).
+> [!NOTE]
+> **Champion Architecture Evolution**: The external photographic view classifier (`view.pt`, EfficientNet-B3) previously routed images across 3 disjoint view models, but suffered a 30% misclassification cascade on frontal smiles (dropping frontal DSC to 66.65%). The production champion pipeline replaces `view.pt` with a **single unified 32-class YOLO26m MoLoRA detector** (`runs/train_molora/stage2_unfrozen/weights/best.pt`) that routes spatial features internally across low-rank view adapters, achieving an all-time high **94.62% Overall Mean DSC**.
 
 ```mermaid
 flowchart TD
-    Input["Intraoral Photographic Views<br/>(Front, Upper, Lower)"] --> Router["View Classifier & Router<br/>Canonical Dental Projections"]
+    Input["Intraoral Photographic View<br/>(Direct Input: Front, Upper, or Lower)"]
     
-    subgraph S1["Stage 1: Tooth Detection & Segmentation"]
-        Router --> YOLO["View-Specific YOLO Detectors<br/>Front: 32 FDI | Upper: 16 FDI | Lower: 16 FDI"]
-        YOLO --> SAM["Promptable SAM Segmenter<br/>Sub-Millimeter Tooth Masks"]
+    subgraph S1["Stage 1: Unified 32-Class MoLoRA Tooth Detection & Segmentation"]
+        Input --> YOLO["Unified 32-Class YOLO26m MoLoRA<br/>Top-2 Dynamic Spatial Routing (94.62% DSC)"]
+        YOLO --> SAM["Promptable MobileSAM / SAM 2.1<br/>Sub-Millimeter Tooth Masks @ 1024x1024"]
     end
     
     subgraph S2["Stage 2: Odontogram & Dentition Analysis"]
@@ -28,7 +29,7 @@ flowchart TD
     
     subgraph S3["Stage 3: Per-Tooth Pathology Classification"]
         SAM --> Crops["Direct Tooth Bounding-Box Crops"]
-        Crops --> DINO["DINOv2 Vision Transformer<br/>Multi-Label Fault Head"]
+        Crops --> DINO["DINOv3 Vision Transformer<br/>Faster R-CNN Caries Head"]
         DINO --> Attach["attach_faults_to_instances()<br/>Bind Pathologies to FDI Tooth Instances"]
     end
     

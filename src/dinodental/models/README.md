@@ -6,9 +6,8 @@ This directory contains the core neural network architectures, detector heads, z
 
 ```mermaid
 flowchart TD
-    IMG["Raw Multi-View Intraoral Photographs"] --> VC["DentalViewClassifier<br/>(ResNet-50)"]
-    VC -->|View Routing: front / upper / lower| YD["YoloToothDetector<br/>(YOLO26m View Specialists)"]
-    YD -->|Bounding Boxes + FDI Labels| SAM["SamToothSegmenter<br/>(MobileSAM / SAM 2.1 Tiny)"]
+    IMG["Raw Multi-View Intraoral Photographs"] --> YD["YoloToothDetector (MoLoRA 32-Class)<br/>(Champion Unified Detector, 94.62% DSC)"]
+    YD -->|Bounding Boxes + FDI Labels| SAM["SamToothSegmenter<br/>(MobileSAM / SAM 2.1 Tiny @ 1024x1024)"]
     SAM -->|Instance Segmentation Masks| PP["Anatomical Post-Processor<br/>(Sequence Solver & Clinical Priors)"]
     IMG --> CD["CariesDinoV3Detector<br/>(DINOv3-Base Faster R-CNN)"]
     CD -->|Caries Lesion BBoxes| FB["Spatial Fault Binding<br/>(Containment + Mask Overlap)"]
@@ -18,23 +17,31 @@ flowchart TD
 
 ---
 
-## 1. `DentalViewClassifier` (`view_classifier.py`)
-* **Architecture:** ResNet-50 with modified 5-way output head (canonical) and 3-way projection (`front`, `upper`, `lower`).
-* **Input:** RGB intraoral photograph of any aspect ratio (internally normalized to $320 \times 320$).
-* **Output:** Predicted canonical view (`"front"`, `"upper"`, `"lower"`) and confidence probability distribution.
-* **Weights:** `weights/view_classifier/view.pt` (automatically resolved from local storage or Hugging Face Hub).
+## 1. `YoloToothDetector` & Unified MoLoRA (`yolo_detector.py` & `moe/molora.py`)
+* **Champion Architecture:** Unified 32-class YOLO26m neural network augmented with Mixture-of-LoRA (MoLoRA) low-rank expert adapters and dynamic top-2 spatial routing.
+* **Clinical Superiority:** **94.62% Overall Mean DSC** across all 300 held-out test patients (+8.66% absolute gain vs. the disjoint production pipeline with `view.pt`).
+* **Universal 32-Class Output:** Eliminates the view classifier requirement entirely. Ingests any intraoral view directly across all 32 permanent FDI tooth classes (`18`..`11`, `21`..`28`, `48`..`41`, `31`..`38`).
+* **Inference Resolution:** $1024 \times 1024$.
+* **Post-Processing:** Position-adaptive deduplication (`post_0.15_0.15_iou_off`) ensuring strictly at most one detection per FDI number per patient.
+* **Weights:** `weights/molora/best.pt` (or `runs/train_molora/stage2_unfrozen/weights/best.pt`).
 
 ---
 
-## 2. `YoloToothDetector` (`yolo_detector.py`)
-* **Architecture:** View-specialized YOLO26m neural network with NMS-free one-to-one detection head and Wisdom-Weighted Focal Loss.
-* **Views & Class Sets:**
-  * **Frontal View:** 32 FDI classes (`18`..`11`, `21`..`28`, `48`..`41`, `31`..`38`).
-  * **Upper Occlusal View:** 16 maxillary FDI classes (`18`..`11`, `21`..`28`).
-  * **Lower Occlusal View:** 16 mandibular FDI classes (`48`..`41`, `31`..`38`).
-* **Inference Resolution:** $1024 \times 1024$.
-* **Post-Processing:** Position-adaptive deduplication (`post_0.15_0.15_iou_off`) ensuring strictly at most one detection per FDI number per patient.
-* **Weights:** `weights/yolo_views/{view}/best.pt`.
+## 2. Minimal MoE Module Suite (`src/dinodental/models/moe/`)
+Ported from YOLO-Master as clean, self-contained, lightweight primitives:
+* **`routers.py`**: `BaseRouter`, `UltraEfficientRouter`, and `DentalSpatialRouter` with strip-pooling preserving vertical maxillary/mandibular arch separation and horizontal quadrant alignment, logit clamping $[-30.0, 30.0]$, and FP32 softmax.
+* **`experts.py`**: `InvertedResidualExpert` (DWConv + GroupNorm for $N=1$ batch slice stability) and `EfficientExpertGroup` with multi-scale kernels ($3\times 3, 5\times 5, 7\times 7$, dilated).
+* **`modules.py`**: `ES_MOE` (phased soft Top-K training for gradient flow, hard Top-K sparse inference for execution efficiency) and `A2C2fMoE` (drop-in C3k2 replacement).
+* **`loss.py`**: `MoELoss` (MSE and differentiable GShard load-balancing loss with router Z-loss to prevent FP16 logit overflow).
+* **`molora.py`**: `MoLoRALinear` with `domain_experts` routing for view-isolated parameter-efficient adaptation.
+
+---
+
+## 3. `DentalViewClassifier` (`view_classifier.py` — *Legacy / Retired*)
+* **Status:** **RETIRED**. Retained only for historical replication benchmarks (`evaluate_pipeline_with_view_classifier.py`).
+* **Failure Mode:** Exhibited a 30% misclassification error on frontal smile photographs (routing them to 16-class lower/upper models), dropping frontal DSC to 66.65%. Completely superseded by the unified 32-class MoLoRA detector.
+* **Architecture:** ResNet-50 / EfficientNet-B3 with 3-way projection (`front`, `upper`, `lower`).
+* **Weights:** `weights/view_classifier/view.pt`.
 
 ---
 

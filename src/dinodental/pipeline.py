@@ -82,16 +82,68 @@ class DinoDentalPipeline:
         fault_classifier: Any = None,
     ):
         self.tooth_pipeline = tooth_pipeline
-        self.view_classifier = view_classifier or DentalViewClassifier()
+        self.view_classifier = view_classifier
         self.fault_threshold = fault_threshold
         self.caries_detector = caries_detector
         self.fault_classifier = fault_classifier
 
     @classmethod
+    def build_unified_molora(
+        cls,
+        molora_weights: str | Path | None = None,
+        sam_weights: str | Path | None = "mobile_sam.pt",
+        fault_threshold: float = 0.5,
+        device: str = "cpu",
+        yolo_conf: float = 0.15,
+        yolo_imgsz: int = 1024,
+        use_dinov3_caries: bool = True,
+        caries_checkpoint: str | Path | None = "dinov3b_caries/best.pt",
+        caries_config: str | Path | None = None,
+        caries_score_thr: float = 0.25,
+        view_classifier: DentalViewClassifier | None = None,
+        **kwargs: Any,
+    ) -> DinoDentalPipeline:
+        """Construct official champion clinical pipeline with unified 32-class MoLoRA, MobileSAM, and DINOv3 Caries.
+
+        Eliminates the DentalViewClassifier requirement (view.pt) by processing all intraoral
+        perspectives (front, upper, lower, lateral) with the unified 32-class detector.
+        """
+        detector = YoloToothDetector.from_molora_unified(
+            weights=molora_weights,
+            device=device,
+            conf=yolo_conf,
+            imgsz=yolo_imgsz,
+        )
+        segmenter = SamToothSegmenter(weights=sam_weights, device=device)
+        postproc_params = PostProcessParams(overlap_iou_threshold=None)
+        tooth_pipe = ToothFdiPipeline(
+            detector=detector,
+            segmenter=segmenter,
+            postprocess_params=postproc_params,
+        )
+        caries_det = (
+            CariesDinoV3Detector(
+                config_path=caries_config,
+                checkpoint_path=caries_checkpoint,
+                device=device,
+                score_thr=caries_score_thr,
+            )
+            if use_dinov3_caries
+            else None
+        )
+
+        return cls(
+            tooth_pipeline=tooth_pipe,
+            view_classifier=view_classifier,
+            fault_threshold=fault_threshold,
+            caries_detector=caries_det,
+        )
+
+    @classmethod
     def build_with_view_weights(
         cls,
         view_weights: dict[str, str | Path] | str | Path | None = None,
-        sam_weights: str | Path | None = "sam2.1_t.pt",
+        sam_weights: str | Path | None = "mobile_sam.pt",
         fault_threshold: float = 0.5,
         device: str = "cpu",
         yolo_conf: float = 0.15,
@@ -103,17 +155,24 @@ class DinoDentalPipeline:
         view_classifier_weights: str | Path | None = None,
         **kwargs: Any,
     ) -> DinoDentalPipeline:
-        """Construct integrated clinical pipeline with view-specific YOLO26m, untrained SAM 2.1 Tiny, and DINOv3 Caries."""
+        """Construct integrated clinical pipeline with view-specific or unified YOLO, SAM, and DINOv3 Caries."""
         if view_weights is None:
             try:
-                detector = YoloToothDetector.from_yolo26m_views(
-                    views=("front", "upper", "lower"),
+                detector = YoloToothDetector.from_molora_unified(
+                    device=device,
                     conf=yolo_conf,
                     imgsz=yolo_imgsz,
-                    device=device,
                 )
             except Exception:
-                detector = YoloToothDetector(weights="yolo11n.pt", conf=yolo_conf, imgsz=yolo_imgsz, device=device)
+                try:
+                    detector = YoloToothDetector.from_yolo26m_views(
+                        views=("front", "upper", "lower"),
+                        conf=yolo_conf,
+                        imgsz=yolo_imgsz,
+                        device=device,
+                    )
+                except Exception:
+                    detector = YoloToothDetector(weights="yolo11n.pt", conf=yolo_conf, imgsz=yolo_imgsz, device=device)
         elif isinstance(view_weights, (str, Path)):
             detector = YoloToothDetector(weights=view_weights, conf=yolo_conf, imgsz=yolo_imgsz, device=device)
         elif isinstance(view_weights, dict):
@@ -138,10 +197,14 @@ class DinoDentalPipeline:
             if use_dinov3_caries
             else None
         )
-        view_cls = DentalViewClassifier(
-            weights_path=view_classifier_weights,
-            device=device,
-            pretrained=False,
+        view_cls = (
+            DentalViewClassifier(
+                weights_path=view_classifier_weights,
+                device=device,
+                pretrained=False,
+            )
+            if view_classifier_weights is not None
+            else None
         )
 
         return cls(
@@ -151,8 +214,8 @@ class DinoDentalPipeline:
             caries_detector=caries_det,
         )
 
-    # Convenience alias
-    build_default = build_with_view_weights
+    # Convenience alias: official champion pipeline
+    build_default = build_unified_molora
 
     def _ensure_bgr_image(self, img_input: np.ndarray | str | Path) -> np.ndarray:
         """Safely load or validate BGR numpy array."""
@@ -179,23 +242,31 @@ class DinoDentalPipeline:
         """Run complete detection, fault classification, and reporting on a single image."""
         img_bgr = self._ensure_bgr_image(image)
 
-        # 1. Determine view if not provided (normalize 'front' / 'auto')
+        # 1. Determine view if not provided (normalize 'front' / 'auto' / 'unified')
         raw_view = (view_label or "").strip().lower()
-        if not raw_view or raw_view == "auto":
-            raw_view, _ = self.view_classifier.predict_image(img_bgr)
-        elif raw_view not in CANONICAL_VIEWS and raw_view != "front":
-            if not any(k in raw_view for k in ("upper", "lower", "front", "right", "left")):
+        if not raw_view or raw_view in ("auto", "unified"):
+            if self.view_classifier is not None and raw_view == "auto":
                 raw_view, _ = self.view_classifier.predict_image(img_bgr)
+            else:
+                raw_view = "unified"
+        elif raw_view not in CANONICAL_VIEWS and raw_view not in ("front", "unified"):
+            if not any(k in raw_view for k in ("upper", "lower", "front", "right", "left", "unified")):
+                if self.view_classifier is not None:
+                    raw_view, _ = self.view_classifier.predict_image(img_bgr)
+                else:
+                    raw_view = "unified"
 
-        # Normalize view label to front (32), upper (16), lower (16)
+        # Normalize view label to front (32), upper (16), lower (16), or unified (32)
         if "upper" in raw_view:
             v_key = "upper"
         elif "lower" in raw_view:
             v_key = "lower"
-        else:
+        elif raw_view in ("front", "frontal", "center"):
             v_key = "front"
+        else:
+            v_key = "unified"
 
-        # 2. Detect teeth & segment masks with view model
+        # 2. Detect teeth & segment masks with view or unified model
         pred = self.tooth_pipeline.predict(img_bgr, view_label=v_key)
 
         # 3. Perspective-aware odontogram analysis
@@ -228,8 +299,8 @@ class DinoDentalPipeline:
         boxes = [i.bbox for i in pred.instances]
         crowding = estimate_arch_crowding_from_boxes(boxes)
         arch = ArchAlignmentResult(
-            upper_crowding=crowding if v_key == "upper" else "none",
-            lower_crowding=crowding if v_key == "lower" else "none",
+            upper_crowding=crowding if v_key in ("upper", "unified") else "none",
+            lower_crowding=crowding if v_key in ("lower", "unified") else "none",
             midline_displacement_mm=0.0,
             midline_status="Centered",
         )

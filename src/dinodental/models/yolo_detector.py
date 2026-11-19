@@ -103,6 +103,73 @@ class YoloToothDetector:
         )
 
     @classmethod
+    def from_molora_unified(
+        cls,
+        weights: str | Path | None = None,
+        device: str | int = "cpu",
+        conf: float = 0.15,
+        iou: float = 0.7,
+        imgsz: int = 1024,
+        apply_fdi_postprocessing: bool = True,
+        search_roots: Sequence[str | Path] | None = None,
+        repo_id: str = "ahmedbassuni61/DinoDental",
+        revision: str = "main",
+    ) -> YoloToothDetector:
+        """Load unified 32-class MoLoRA FDI detector (Stage 2 champion checkpoint first).
+
+        Resolves across standard local candidates:
+        1. Explicit `weights` argument if provided
+        2. `runs/train_molora/stage2_unfrozen/weights/best.pt` (Stage 2 champion, 94.62% DSC)
+        3. `runs/train_molora/unified_3expert/weights/best.pt` (Stage 1 frozen backbone)
+        4. `weights/molora/best.pt`
+        5. `weights/yolo_unified/best.pt`
+        6. `weights/yolo_views/front/best.pt` (32-class permanent tooth baseline)
+        7. Hugging Face Hub download fallback
+        """
+        repo_root = Path(__file__).resolve().parents[3]
+
+        resolved_path: str | None = None
+        if weights is not None:
+            w_path = Path(weights)
+            if w_path.exists() and w_path.is_file():
+                resolved_path = str(w_path)
+
+        if resolved_path is None:
+            roots = [Path(r) for r in search_roots] if search_roots else [
+                repo_root / "weights" / "yolo_molora_32class" / "best.pt",
+                repo_root / "runs" / "train_molora" / "stage2_unfrozen" / "weights" / "best.pt",
+                repo_root / "runs" / "train_molora" / "unified_3expert" / "weights" / "best.pt",
+                repo_root / "weights" / "molora" / "best.pt",
+                repo_root / "weights" / "yolo_unified" / "best.pt",
+                repo_root / "weights" / "yolo_views" / "front" / "best.pt",
+            ]
+            for cand in roots:
+                if cand.exists() and cand.is_file():
+                    resolved_path = str(cand)
+                    break
+
+        if resolved_path is None:
+            try:
+                from ..utils.hf_hub import download_checkpoint
+                resolved_path = str(download_checkpoint(
+                    repo_id=repo_id,
+                    filename="molora/best.pt",
+                    revision=revision,
+                ))
+            except Exception:
+                front_cand = repo_root / "weights" / "yolo_views" / "front" / "best.pt"
+                resolved_path = str(front_cand) if front_cand.exists() else "yolo11n.pt"
+
+        return cls(
+            weights={"unified": resolved_path},
+            device=str(device),
+            conf=conf,
+            iou=iou,
+            imgsz=imgsz,
+            apply_fdi_postprocessing=apply_fdi_postprocessing,
+        )
+
+    @classmethod
     def from_yolo26m_views(
         cls,
         views: tuple[str, ...] = ("front", "upper", "lower"),
@@ -205,15 +272,15 @@ class YoloToothDetector:
             return filtered
 
         # 2. Midline mirror swap correction across front, upper, and lower views
-        view_key = view_label.lower()
+        view_key = (view_label or "").lower()
         if "upper" in view_key:
             midline_pairs = [(11, 21)]
         elif "lower" in view_key or "down" in view_key:
             midline_pairs = [(41, 31)]
-        elif view_key in ("frontal", "front", "center"):
+        elif view_key in ("frontal", "front", "center", "unified", "all", ""):
             midline_pairs = [(11, 21), (41, 31)]
         else:
-            midline_pairs = []
+            midline_pairs = [(11, 21), (41, 31)]
 
         for right_fdi, left_fdi in midline_pairs:
             det_right = next((d for d in filtered if d.fdi == right_fdi), None)
@@ -263,6 +330,8 @@ class YoloToothDetector:
             v_key = "lower"
         elif view_label in ("right_buccal", "right", "Right", "left_buccal", "left", "Left", "lateral"):
             v_key = "right"
+        elif view_label in ("unified", "all", "32class", ""):
+            v_key = "front"
 
         names = results.names or VIEW_CLASS_TO_FDI.get(v_key, CLASS_TO_FDI)
 

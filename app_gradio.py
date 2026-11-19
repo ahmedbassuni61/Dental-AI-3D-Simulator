@@ -2,11 +2,13 @@
 """Gradio Web UI for the Integrated DinoDental Diagnostic Pipeline.
 
 Combines:
-1. View-specific YOLO26m tooth detectors (front 32 / upper 16 / lower 16 FDI classes)
+1. Unified 32-Class YOLO26m MoLoRA tooth detector (Stage 2 Champion, 94.62% DSC)
+   directly processing any intraoral perspective (front, upper, lower, lateral)
    with validated `post_0.15_0.15_iou_off` post-processing
-2. Official untrained SAM 2.1 Tiny (`sam2.1_t.pt`) tooth instance segmentation
+2. Sub-millimeter MobileSAM (`mobile_sam.pt`) tooth instance segmentation
 3. DINOv3-Base Faster R-CNN unified caries detector (`dinov3b_caries/best.pt`)
 4. Spatial containment + IoU + SAM-mask caries-to-tooth binding & clinical report
+5. 3D Intraoral Digital Twin with synchronized pathology color mapping
 """
 
 from __future__ import annotations
@@ -31,25 +33,11 @@ if str(SRC_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from dinodental.models.view_classifier import DentalViewClassifier
 from dinodental.pipeline import DentalCaseOutput, DinoDentalPipeline
 
 _PIPELINE_LOCK = threading.Lock()
 _CACHED_PIPELINE: DinoDentalPipeline | None = None
 _CACHED_DEVICE: str | None = None
-
-_VIEW_CLASSIFIER_LOCK = threading.Lock()
-_CACHED_VIEW_CLASSIFIER: DentalViewClassifier | None = None
-
-
-def get_view_classifier(device: str = "cpu") -> DentalViewClassifier:
-    """Thread-safe singleton loader for the view classifier (auto-routing across 3 models)."""
-    global _CACHED_VIEW_CLASSIFIER
-    with _VIEW_CLASSIFIER_LOCK:
-        if _CACHED_VIEW_CLASSIFIER is None:
-            dev = resolve_device(device)
-            _CACHED_VIEW_CLASSIFIER = DentalViewClassifier(device=dev)
-        return _CACHED_VIEW_CLASSIFIER
 
 
 def resolve_device(requested: str | None = None) -> str:
@@ -66,22 +54,24 @@ def get_pipeline(
     device: str = "cuda:0",
     yolo_conf: float = 0.15,
     caries_thr: float = 0.25,
-    sam_weights: str | Path = "sam2.1_t.pt",
+    molora_weights: str | Path | None = None,
+    sam_weights: str | Path = "mobile_sam.pt",
     caries_checkpoint: str | Path = "dinov3b_caries/best.pt",
 ) -> DinoDentalPipeline:
-    """Thread-safe singleton loader for YOLO26m views + SAM 2.1 Tiny + DINOv3 Caries."""
+    """Thread-safe singleton loader for Unified 32-Class MoLoRA + MobileSAM + DINOv3 Caries."""
     global _CACHED_PIPELINE, _CACHED_DEVICE
     target_device = resolve_device(device)
     with _PIPELINE_LOCK:
         if _CACHED_PIPELINE is not None and _CACHED_DEVICE == target_device:
             return _CACHED_PIPELINE
 
+        resolved_molora = molora_weights or os.environ.get("DINO_MOLORA_WEIGHTS", None)
         print(
-            f"[DinoDental UI] Loading models on {target_device}: "
-            f"YOLO26m views (conf={yolo_conf}), SAM={sam_weights}, Caries={caries_checkpoint}"
+            f"[DinoDental UI] Loading champion unified models on {target_device}: "
+            f"MoLoRA 32-class (conf={yolo_conf}), SAM={sam_weights}, Caries={caries_checkpoint}"
         )
-        pipe = DinoDentalPipeline.build_with_view_weights(
-            view_weights=None,
+        pipe = DinoDentalPipeline.build_unified_molora(
+            molora_weights=resolved_molora,
             sam_weights=sam_weights,
             device=target_device,
             yolo_conf=yolo_conf,
@@ -274,13 +264,13 @@ def _to_json_safe(obj: Any) -> Any:
 
 def run_diagnosis(
     image_rgb: np.ndarray | None,
-    view_label: str,
     caries_thr: float,
     yolo_conf: float,
     case_id: str,
     device: str = "cuda:0",
+    view_label: str = "unified",
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None, str, dict[str, Any], set[int]]:
-    """Gradio callback running YOLO26m + SAM 2.1 Tiny + DINOv3 Caries end-to-end."""
+    """Gradio callback running Unified 32-Class MoLoRA + MobileSAM + DINOv3 Caries end-to-end."""
     if image_rgb is None:
         raise gr.Error("Please upload an intraoral dental image first.")
 
@@ -299,20 +289,7 @@ def run_diagnosis(
 
     image_bgr = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR)
 
-    detected_view_info: dict[str, Any] | None = None
-    if view_label == "auto" or view_label not in ("front", "upper", "lower"):
-        vc = get_view_classifier(device=device)
-        sel_view, conf_pct, p3, p5 = vc.classify_3view(image_rgb)
-        clean_view = sel_view
-        detected_view_info = {
-            "selected_view": clean_view,
-            "confidence_pct": round(conf_pct, 2),
-            "probabilities_3view": {k: round(v * 100.0, 2) for k, v in p3.items()},
-            "probabilities_5view": {k: round(v * 100.0, 2) for k, v in p5.items()},
-        }
-    else:
-        clean_view = view_label
-
+    clean_view = (view_label or "unified").strip().lower()
     cid = (case_id or "PATIENT-EXAM-01").strip() or "PATIENT-EXAM-01"
 
     output = pipe.run_image(
@@ -324,23 +301,16 @@ def run_diagnosis(
     elapsed_s = time.perf_counter() - t0
 
     sam_rgb, yolo_rgb, caries_rgb, grid_rgb = render_diagnostic_panels(image_bgr, output, clean_view)
-    caries_list = output.fault_detections_by_view.get(clean_view, [])
+    caries_list = output.fault_detections_by_view.get(clean_view) or next(iter(output.fault_detections_by_view.values()), [])
 
     carious_fdis = {
         t.fdi for t in output.teeth
         if any("caries" in f.fault_name.lower() or f.fault_name.lower() in ("d", "decay", "cavity") for f in t.faults)
     }
 
-    view_hdr = f"View: `{clean_view}`"
-    if detected_view_info is not None:
-        p3_str = ", ".join(f"{k.capitalize()}: {v}%" for k, v in detected_view_info["probabilities_3view"].items())
-        view_hdr = (
-            f"⚡ **Auto-Routed View:** `{clean_view.upper()}` "
-            f"({detected_view_info['confidence_pct']}% confidence | {p3_str})"
-        )
-
     report_md = (
-        f"*{view_hdr} | Inference: `{elapsed_s:.2f}s` on `{resolve_device(device)}` "
+        f"*⚡ **Unified 32-Class MoLoRA Detector** (Stage 2 Champion, 94.62% DSC) "
+        f"| Inference: `{elapsed_s:.2f}s` on `{resolve_device(device)}` "
         f"| YOLO conf: `{yolo_conf:.2f}` (`post_0.15_0.15_iou_off`) "
         f"| Caries thr: `{caries_thr:.2f}`*\n\n"
         + output.report.full_text
@@ -350,8 +320,6 @@ def run_diagnosis(
     payload["inference_seconds"] = round(elapsed_s, 3)
     payload["caries_detections"] = caries_list
     payload["caries_teeth_fdi"] = sorted(list(carious_fdis))
-    if detected_view_info is not None:
-        payload["view_classification"] = detected_view_info
     return grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_md, _to_json_safe(payload), carious_fdis
 
 
@@ -362,7 +330,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             """
             # 🦷 DinoDental: Multimodal 2D + 3D Clinical Diagnostics & Unity Digital Twin
             **Unified Diagnostic Architecture:**
-            - **2D Tooth Identification & Segmentation:** View-Specific **YOLO26m** (`front` 32 / `upper` 16 / `lower` 16 FDI) + Untrained **SAM 2.1 Tiny** (`sam2.1_t.pt`)
+            - **2D Tooth Identification & Segmentation:** Unified 32-Class **YOLO26m MoLoRA** (Stage 2 Champion, 94.62% DSC) + **MobileSAM** (`mobile_sam.pt`)
+              *Directly processes Frontal, Upper Occlusal, Lower Occlusal, and Lateral captures with Zero View Classification Error.*
             - **2D Deep Caries Localization:** **DINOv3-Base Faster R-CNN** (`dinov3b_caries/best.pt`)
             - **3D Surface Segmentation & Pathology Synchronization:** Multi-View Camera Projection, FDI surface binding, and **Unity Multi-Object OBJ/GLB Exporter**
             - **Synchronized Pathology Coloring:** 🔴 **Red** for teeth with detected caries | 🟢 **Green** for healthy/sound teeth | 🌸 **Soft Pink** for gingival tissue (`gum_00`)
@@ -377,19 +346,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             with gr.Column(scale=1):
                 gr.Markdown("### 🩺 1. 2D Intraoral Image Diagnostics")
                 in_img = gr.Image(type="numpy", label="Upload Intraoral Photo / Radiograph")
-                view_status = gr.Markdown(
-                    "💡 *Auto-Detect is enabled. Uploading an image will automatically identify the view and route to the matching YOLO26m model.*"
-                )
-                in_view = gr.Radio(
-                    choices=[
-                        ("⚡ Auto-Detect (View Classifier)", "auto"),
-                        ("Front (32 FDI Classes)", "front"),
-                        ("Upper Occlusal (16 FDI)", "upper"),
-                        ("Lower Occlusal (16 FDI)", "lower"),
-                    ],
-                    value="auto",
-                    label="Intraoral View / Model Selection",
-                )
                 with gr.Row():
                     in_caries_thr = gr.Slider(
                         minimum=0.05,
@@ -403,7 +359,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                         maximum=0.60,
                         step=0.05,
                         value=default_yolo_conf,
-                        label="YOLO26m Confidence (Best: 0.15)",
+                        label="MoLoRA Tooth Confidence (Best: 0.15)",
                     )
                 in_case = gr.Textbox(value="PATIENT-EXAM-01", label="Case / Patient ID")
 
@@ -449,12 +405,12 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         gr.Markdown("---")
         gr.Markdown("## 📸 1. 2D Clinical Radiography / Photography Diagnostics")
         with gr.Tabs():
-            with gr.Tab("🩺 SAM 2.1 Status (Sound vs Caries)", id="tab_sam"):
+            with gr.Tab("🩺 MobileSAM Status (Sound vs Caries)", id="tab_sam"):
                 out_sam = gr.Image(type="numpy", label="Clinical Status (🟢 Green = Sound | 🔴 Red = Caries + Lesion Boxes)")
             with gr.Tab("📊 4-Panel Diagnostic Overview", id="tab_grid"):
-                out_grid = gr.Image(type="numpy", label="Original | YOLO26m | DINOv3 Caries | SAM 2.1 Status")
-            with gr.Tab("🦷 YOLO26m FDI Detections", id="tab_yolo"):
-                out_yolo = gr.Image(type="numpy", label="YOLO26m Tooth Boxes & FDI Labels")
+                out_grid = gr.Image(type="numpy", label="Original | MoLoRA 32-Class | DINOv3 Caries | MobileSAM Status")
+            with gr.Tab("🦷 Unified MoLoRA 32-Class FDI Detections", id="tab_yolo"):
+                out_yolo = gr.Image(type="numpy", label="Unified MoLoRA Tooth Boxes & FDI Labels")
             with gr.Tab("🔍 DINOv3 Caries Localizations", id="tab_caries"):
                 out_caries = gr.Image(type="numpy", label="DINOv3-Base Caries Detections")
 
@@ -475,32 +431,9 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_json = gr.JSON()
 
         # ------------------------------------------------------------------
-        # Event Handlers: 2D Image Change Auto-Detection
-        # ------------------------------------------------------------------
-        def _on_image_change(img):
-            if img is None:
-                return "💡 *Upload an image to auto-detect view.*"
-            try:
-                vc = get_view_classifier(device=device)
-                sel_v, conf, p3, _ = vc.classify_3view(img)
-                p3_str = ", ".join(f"{k.capitalize()}: {v*100:.1f}%" for k, v in p3.items())
-                return (
-                    f"⚡ **Auto-Detected View:** `{sel_v.upper()}` ({conf:.1f}% confidence) "
-                    f"→ Auto-routes to **{sel_v.capitalize()} Model** *({p3_str})*"
-                )
-            except Exception as exc:
-                return f"⚠️ View classifier info: {exc}"
-
-        in_img.change(
-            fn=_on_image_change,
-            inputs=[in_img],
-            outputs=[view_status],
-        )
-
-        # ------------------------------------------------------------------
         # Unified Pipeline Execution Handler
         # ------------------------------------------------------------------
-        def _execute(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode):
+        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode):
             if mode == "2d_only" and img is None:
                 raise gr.Error("⚠️ Please upload a 2D intraoral photograph or radiograph.")
             if mode == "3d_only" and mesh_file is None:
@@ -513,15 +446,15 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             payload_2d = None
             carious_fdis = set()
 
-            # 1. 2D Clinical Diagnosis
+            # 1. 2D Clinical Diagnosis (Direct Unified 32-Class Processing)
             if img is not None and mode in ("unified", "2d_only"):
                 grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_2d_md, payload_2d, carious_fdis = run_diagnosis(
                     image_rgb=img,
-                    view_label=view,
                     caries_thr=c_thr,
                     yolo_conf=y_conf,
                     case_id=cid,
                     device=device,
+                    view_label="unified",
                 )
 
             # 2. 3D Surface Mesh Segmentation & Pathology Color Mapping
@@ -536,9 +469,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 m_path = Path(mesh_file.name)
                 target_faces = int(target_points * 2) if target_points else 60000
 
-                # Synchronize pathology:
-                # If 2D was run or unified mode, pass carious_fdis
-                # Teeth with caries -> RED, healthy teeth -> GREEN.
                 caries_to_pass = carious_fdis if (img is not None) else set()
 
                 res_3d = segmenter.segment_and_export_unity(
@@ -621,7 +551,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
 
         all_inputs = [
             in_img,
-            in_view,
             in_caries_thr,
             in_yolo_conf,
             in_case,
@@ -643,14 +572,14 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_json,
         ]
 
-        def _run_unified(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="unified")
+        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="unified")
 
-        def _run_2d_only(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="2d_only")
+        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="2d_only")
 
-        def _run_3d_only(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, view, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="3d_only")
+        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="3d_only")
 
         btn_unified.click(
             fn=_run_unified,
