@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional, Sequence
@@ -242,6 +243,26 @@ def export_inference_checkpoint(
     return output_path
 
 
+def resolve_api_key() -> Optional[str]:
+    """Resolve W&B API key from environment or ~/.secrets.env."""
+    for env_var in ("WANDB_API_KEY", "WANDB_KEY"):
+        val = os.environ.get(env_var)
+        if val:
+            return val
+
+    secrets_file = Path.home() / ".secrets.env"
+    if secrets_file.exists():
+        try:
+            content = secrets_file.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                m = re.match(r'^\s*(?:export\s+)?WANDB_API_KEY\s*=\s*["\']?([^"\'\s]+)', line)
+                if m and m.group(1):
+                    return m.group(1)
+        except Exception:
+            pass
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="Stage 3: 5-View Expansion of YOLO26-MoLoRA")
     parser.add_argument("--weights", type=str, default=None, help="Path to Stage 2 champion best.pt")
@@ -290,9 +311,19 @@ def main():
     inject_asymmetric_wisdom_loss(wisdom_weights=wisdom_weights, gamma=args.gamma)
 
     if HAS_WANDB:
+        base_url = os.environ.get("WANDB_BASE_URL", "https://api.forge.coreweave.com")
+        os.environ["WANDB_BASE_URL"] = base_url
+        api_key = resolve_api_key()
+        if api_key:
+            try:
+                wandb.login(host=base_url, key=api_key)
+            except Exception as e:
+                print(f"[*] W&B login notice: {e}")
+
         try:
             wb_run = wandb.init(
                 project="DinoDental",
+                entity=os.environ.get("WANDB_ENTITY", "Shanicer"),
                 name=args.run_name,
                 group="yolo26m_molora",
                 tags=["stage3", "5views", "lateral_expansion", "unfrozen_backbone", "wisdom_focal"],
@@ -310,7 +341,7 @@ def main():
                 },
                 reinit=True,
             )
-            print(f"[+] [W&B] Live Telemetry: {getattr(wb_run, 'url', '')}\n")
+            print(f"[+] [W&B] Clean Telemetry Run: {getattr(wb_run, 'url', '')}\n")
         except Exception as e:
             print(f"[!] Notice: W&B initialization skipped: {e}")
 
@@ -324,13 +355,65 @@ def main():
     # 2. Unfreeze backbone layers >= 4, all 5 experts, and 5-way router
     unfreeze_backbone_for_5views(model.model, unfreeze_from_layer=args.unfreeze_from)
 
-    # 3. Ensure Ultralytics native W&B integration is active
+    # 3. Disable Ultralytics native wandb plots/media logger to match custom telemetry schema
     try:
         from ultralytics.utils import SETTINGS
-        SETTINGS["wandb"] = True
-        print("[+] Ultralytics SETTINGS['wandb'] set to True ✅")
+        SETTINGS["wandb"] = False
+        print("[+] Ultralytics default SETTINGS['wandb'] set to False (bypassing raw media uploads) ✅")
     except Exception as e:
         print(f"[!] Notice: Could not update Ultralytics SETTINGS: {e}")
+
+    # Custom W&B telemetry callback: clean metric names without '(B)', adds fitness, zero batch images
+    def custom_wandb_callback(trainer):
+        if not HAS_WANDB or wandb.run is None:
+            return
+
+        epoch = trainer.epoch + 1
+
+        # Standardize metric keys (remove '(B)', ensure exact names)
+        p = float(trainer.metrics.get("metrics/precision(B)", trainer.metrics.get("metrics/precision", 0.0)))
+        r = float(trainer.metrics.get("metrics/recall(B)", trainer.metrics.get("metrics/recall", 0.0)))
+        m50 = float(trainer.metrics.get("metrics/mAP50(B)", trainer.metrics.get("metrics/mAP50", 0.0)))
+        m50_95 = float(trainer.metrics.get("metrics/mAP50-95(B)", trainer.metrics.get("metrics/mAP50-95", 0.0)))
+
+        fit = getattr(trainer, "fitness", None)
+        if fit is None or not isinstance(fit, (int, float)):
+            fit = 0.1 * m50 + 0.9 * m50_95
+        else:
+            fit = float(fit)
+
+        payload = {
+            "epoch": epoch,
+            "metrics/recall": r,
+            "metrics/precision": p,
+            "metrics/mAP50": m50,
+            "metrics/mAP50-95": m50_95,
+            "fitness": fit,
+            "val/box_loss": float(trainer.metrics.get("val/box_loss", 0.0)),
+            "val/cls_loss": float(trainer.metrics.get("val/cls_loss", 0.0)),
+            "val/dfl_loss": float(trainer.metrics.get("val/dfl_loss", trainer.metrics.get("val/l1_loss", 0.0))),
+        }
+
+        if hasattr(trainer, "tloss") and trainer.tloss is not None:
+            try:
+                train_losses = trainer.label_loss_items(trainer.tloss, prefix="train")
+                for k, v in train_losses.items():
+                    clean_k = "train/dfl_loss" if k == "train/l1_loss" else k
+                    payload[clean_k] = float(v)
+            except Exception:
+                pass
+
+        if hasattr(trainer, "lr") and trainer.lr:
+            for k, v in trainer.lr.items():
+                payload[k] = float(v)
+
+        wandb.log(payload, step=epoch)
+        print(
+            f"[+] [W&B Epoch {epoch:02d}] "
+            f"recall={r:.4f} | precision={p:.4f} | mAP50={m50:.4f} | mAP50-95={m50_95:.4f} | fitness={fit:.4f}"
+        )
+
+    model.add_callback("on_fit_epoch_end", custom_wandb_callback)
 
     # 4. Launch training
     print("\n[+] Commencing Stage 3 (5-View) differential fine-tuning...")
@@ -362,7 +445,7 @@ def main():
         fliplr=0.0,  # Strict bilateral anatomical preservation
         flipud=0.0,
         val=True,
-        plots=True,
+        plots=False,  # Do not output batch image mosaics
         save=True,
         verbose=True,
     )

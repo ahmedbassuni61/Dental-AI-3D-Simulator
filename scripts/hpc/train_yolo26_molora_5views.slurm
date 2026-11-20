@@ -53,16 +53,8 @@ echo "   Dataset:      ${DATA_5VIEWS}"
 echo "   Node: $(hostname) | Job ID: ${SLURM_JOB_ID} | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader)"
 echo "================================================================================="
 
-# Enable Ultralytics default W&B integration
-python -c "from ultralytics.utils import SETTINGS; SETTINGS['wandb'] = True" || true
-
-# Launch dedicated live results.csv syncer in background
-RESULTS_CSV="$HOME/DinoDental/runs/train_molora/stage3_5views_unfrozen/results.csv"
-python tools/training/sync_wandb.py \
-    --results-csv "$RESULTS_CSV" \
-    --project DinoDental &
-SYNCER_PID=$!
-echo "[+] Background W&B Results Syncer active (PID: $SYNCER_PID)"
+# Disable Ultralytics default image logging; clean custom telemetry runs in-process
+python -c "from ultralytics.utils import SETTINGS; SETTINGS['wandb'] = False" || true
 
 python tools/training/train_yolo26_molora_5views.py \
     --weights "$STAGE2_WEIGHTS" \
@@ -77,12 +69,5 @@ python tools/training/train_yolo26_molora_5views.py \
     --project-dir "$HOME/DinoDental/runs/train_molora/stage3_5views_unfrozen" \
     --device 0
 
-# Final flush to W&B
-kill -SIGINT $SYNCER_PID 2>/dev/null || true
-python tools/training/sync_wandb.py \
-    --results-csv "$RESULTS_CSV" \
-    --project DinoDental \
-    --once || true
-
 echo ""
-echo "[+] Stage 3 (5-View MoLoRA) Training & W&B Sync Finished Successfully!"
+echo "[+] Stage 3 (5-View MoLoRA) Training & W&B Telemetry Finished Successfully!"

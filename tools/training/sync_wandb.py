@@ -100,18 +100,25 @@ def parse_csv_metrics(row: Dict[str, str]) -> Dict[str, float]:
             return default
 
     epoch = int(safe_float("epoch", 0))
+    p = safe_float("metrics/precision(B)", safe_float("metrics/precision"))
+    r = safe_float("metrics/recall(B)", safe_float("metrics/recall"))
+    m50 = safe_float("metrics/mAP50(B)", safe_float("metrics/mAP50"))
+    m50_95 = safe_float("metrics/mAP50-95(B)", safe_float("metrics/mAP50-95"))
+    fitness = safe_float("fitness", 0.1 * m50 + 0.9 * m50_95)
+
     metrics: Dict[str, float] = {
         "epoch": epoch,
+        "metrics/recall": r,
+        "metrics/precision": p,
+        "metrics/mAP50": m50,
+        "metrics/mAP50-95": m50_95,
+        "fitness": fitness,
         "train/box_loss": safe_float("train/box_loss"),
         "train/cls_loss": safe_float("train/cls_loss"),
         "train/dfl_loss": safe_float("train/dfl_loss", safe_float("train/l1_loss")),
         "val/box_loss": safe_float("val/box_loss"),
         "val/cls_loss": safe_float("val/cls_loss"),
         "val/dfl_loss": safe_float("val/dfl_loss", safe_float("val/l1_loss")),
-        "metrics/precision": safe_float("metrics/precision(B)", safe_float("metrics/precision")),
-        "metrics/recall": safe_float("metrics/recall(B)", safe_float("metrics/recall")),
-        "metrics/mAP50": safe_float("metrics/mAP50(B)", safe_float("metrics/mAP50")),
-        "metrics/mAP50-95": safe_float("metrics/mAP50-95(B)", safe_float("metrics/mAP50-95")),
     }
 
     # Optional learning rates
@@ -214,9 +221,11 @@ def main():
                                     wandb.log(metrics, step=epoch)
                                 print(
                                     f"[+] [SYNC] Epoch {epoch:3d} -> W&B: "
+                                    f"recall={metrics['metrics/recall']:.4f} | "
+                                    f"precision={metrics['metrics/precision']:.4f} | "
                                     f"mAP50={metrics['metrics/mAP50']:.4f} | "
                                     f"mAP50-95={metrics['metrics/mAP50-95']:.4f} | "
-                                    f"val_cls={metrics['val/cls_loss']:.4f}"
+                                    f"fitness={metrics['fitness']:.4f}"
                                 )
                                 last_synced_epoch = epoch
                 except Exception as e:
