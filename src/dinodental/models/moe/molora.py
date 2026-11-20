@@ -125,6 +125,61 @@ class MoLoRAConv2d(nn.Module):
 
         return base_out + lora_out
 
+    def expand_experts(self, target_experts: int, top_k: Optional[int] = None):
+        """Expand number of experts from current self.num_experts to target_experts.
+
+        Warm-starts existing experts, appends new LoRA branches with zero-initialized B,
+        and expands router projection matrix.
+        """
+        if target_experts <= self.num_experts:
+            if top_k is not None:
+                self.top_k = min(int(top_k), self.num_experts)
+            return
+
+        old_experts = self.num_experts
+        additional = target_experts - old_experts
+
+        in_c = self.base_conv.in_channels
+        out_c = self.base_conv.out_channels
+        k = self.base_conv.kernel_size
+        stride = self.base_conv.stride
+        padding = self.base_conv.padding
+        dilation = self.base_conv.dilation
+        groups = self.base_conv.groups
+        device = self.lora_A[0].weight.device
+        dtype = self.lora_A[0].weight.dtype
+
+        for _ in range(additional):
+            new_A = nn.Conv2d(in_c, self.r, kernel_size=1, bias=False).to(device=device, dtype=dtype)
+            nn.init.kaiming_uniform_(new_A.weight, a=math.sqrt(5))
+            self.lora_A.append(new_A)
+
+            new_B = nn.Conv2d(
+                self.r,
+                out_c,
+                kernel_size=k,
+                stride=stride,
+                padding=padding,
+                dilation=dilation,
+                groups=groups,
+                bias=False,
+            ).to(device=device, dtype=dtype)
+            nn.init.zeros_(new_B.weight)
+            self.lora_B.append(new_B)
+
+        old_router_linear = self.router[2]
+        new_router_linear = nn.Linear(in_c, target_experts, bias=False).to(
+            device=device, dtype=old_router_linear.weight.dtype
+        )
+        with torch.no_grad():
+            new_router_linear.weight[:old_experts, :].copy_(old_router_linear.weight)
+            nn.init.normal_(new_router_linear.weight[old_experts:, :], std=0.02)
+
+        self.router[2] = new_router_linear
+        self.num_experts = target_experts
+        if top_k is not None:
+            self.top_k = min(int(top_k), self.num_experts)
+
 
 class MoLoRALinear(nn.Module):
     """Linear layer augmented with Mixture-of-LoRA (MoLoRA) experts."""
@@ -243,3 +298,90 @@ def inject_molora_to_yolo(
     print(f"    - Active Top-K:         {top_k}")
     print("=" * 75)
     return injected
+
+
+def is_molora_layer(mod: nn.Module) -> bool:
+    """Identify if a PyTorch module is a MoLoRA adapter layer (duck typing)."""
+    return hasattr(mod, "lora_A") and hasattr(mod, "lora_B") and hasattr(mod, "router")
+
+
+def expand_molora_conv_layer(module: nn.Module, target_experts: int = 5, top_k: int = 2):
+    """Surgically expand a single MoLoRA layer to target_experts."""
+    old_experts = getattr(module, "num_experts", len(module.lora_A))
+    if target_experts <= old_experts:
+        module.top_k = min(int(top_k), old_experts)
+        return
+
+    additional = target_experts - old_experts
+    base_conv = getattr(module, "base_conv", None)
+    if base_conv is None:
+        return
+
+    in_c = base_conv.in_channels
+    out_c = base_conv.out_channels
+    k = base_conv.kernel_size
+    stride = base_conv.stride
+    padding = base_conv.padding
+    dilation = base_conv.dilation
+    groups = base_conv.groups
+    r = getattr(module, "r", 16)
+    device = module.lora_A[0].weight.device
+    dtype = module.lora_A[0].weight.dtype
+
+    for _ in range(additional):
+        new_A = nn.Conv2d(in_c, r, kernel_size=1, bias=False).to(device=device, dtype=dtype)
+        nn.init.kaiming_uniform_(new_A.weight, a=math.sqrt(5))
+        module.lora_A.append(new_A)
+
+        new_B = nn.Conv2d(
+            r,
+            out_c,
+            kernel_size=k,
+            stride=stride,
+            padding=padding,
+            dilation=dilation,
+            groups=groups,
+            bias=False,
+        ).to(device=device, dtype=dtype)
+        nn.init.zeros_(new_B.weight)
+        module.lora_B.append(new_B)
+
+    # Router expansion
+    router = module.router
+    old_linear = router[2]
+    new_linear = nn.Linear(in_c, target_experts, bias=False).to(device=device, dtype=old_linear.weight.dtype)
+    with torch.no_grad():
+        new_linear.weight[:old_experts, :].copy_(old_linear.weight)
+        nn.init.normal_(new_linear.weight[old_experts:, :], std=0.02)
+
+    router[2] = new_linear
+    module.num_experts = target_experts
+    module.top_k = min(int(top_k), target_experts)
+
+
+def expand_molora_model(
+    model: nn.Module,
+    target_experts: int = 5,
+    top_k: int = 2,
+) -> int:
+    """Perform warm-start surgery to expand all MoLoRA layers to target_experts.
+
+    Preserves weights of existing experts (0..old-1), appends new LoRA experts with
+    zero-initialized B matrices, and expands router projection weights.
+    """
+    expanded_count = 0
+    for module in model.modules():
+        if is_molora_layer(module):
+            expand_molora_conv_layer(module, target_experts=target_experts, top_k=top_k)
+            expanded_count += 1
+
+    print("=" * 75)
+    print(f"[+] MoLoRA Warm-Start Surgery Complete: Expanded {expanded_count} layers to {target_experts} experts")
+    print(f"    - Active Top-K:         {top_k}")
+    print(f"    - Expert 0:             Maxillary (Upper) Arch")
+    print(f"    - Expert 1:             Mandibular (Lower) Arch")
+    print(f"    - Expert 2:             Frontal Smile")
+    print(f"    - Expert 3:             Right Buccal (Warm-started)")
+    print(f"    - Expert 4:             Left Buccal (Warm-started)")
+    print("=" * 75)
+    return expanded_count

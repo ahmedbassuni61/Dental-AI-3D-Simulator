@@ -4,6 +4,8 @@
 
 The **AlphaDent** benchmark consists of high-resolution intraoral clinical DSLR photographs capturing various teeth arrangements, arches, and pathological lesions.
 
+![AlphaDent Intraoral Oral Cavity Photos with Expert Markings](assets/papers/alphadent_fig1_photographs_markings.png)
+
 ### Key Characteristics:
 - **Modality**: Visible RGB intraoral DSLR photography (NOT radiographic X-rays or OPG).
 - **Target Annotations**: Specific dental lesions and restorations annotated as 2D polygonal contours.
@@ -35,6 +37,8 @@ For each split (`train`, `valid`, `test`):
 ## 2.3 The Original 9-Class Taxonomy & Its Limitations
 
 The original AlphaDent taxonomy defines 9 distinct classes based on pathology and ICDAS caries severity stages:
+
+![AlphaDent Pathology Class Examples](assets/papers/alphadent_fig2_pathology_classes.png)
 
 | Class ID | Class Name | Description | Clinical Prevalance in Dataset |
 | :---: | :--- | :--- | :---: |

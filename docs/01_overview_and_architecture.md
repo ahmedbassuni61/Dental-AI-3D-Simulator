@@ -47,11 +47,15 @@ The DinoDental detection architecture integrates four primary components:
          └───> [ Mask Head (FCN) ]   ──> Pixel-Level Segmentation Masks
 ```
 
+![DinoDental Qualitative Detection Comparisons on AlphaDent Dataset](assets/papers/dinodental_fig2_alphadent_qualitative.png)
+
 ---
 
 ## 1.3 Meta DINOv3 Foundation Model
 
 DINOv3 is a self-supervised Vision Transformer trained on **LVD-1689M** (1.68 billion curated images) using discriminative self-supervised learning with masked image modeling.
+
+![DinoDental DINOv3 Multi-Scale Resolution Sensitivity on Intraoral Photos](assets/papers/dinodental_fig6_resolution_sensitivity.png)
 
 - **Patch Size**: $16 \times 16$ pixels.
 - **ViT-Small (`dinov3_vits16`)**:

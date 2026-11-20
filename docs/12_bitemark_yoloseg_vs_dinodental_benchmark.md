@@ -3,6 +3,9 @@
 ## 12.1 Overview & Motivation
 
 The **Bite2Text / Bitemark** model (Yoonha Eo et al., ODIN 2026) employs a monolithic `w_yolo11m.pt` instance segmentation architecture trained on five intraoral views pooled together. In contrast, **DinoDental** introduces a decoupled, perspective-specialized pipeline:
+
+![Bite2Text Multimodal Intraoral Dataset Samples](assets/papers/bite2text_fig1_multimodal_samples.png)
+
 1. **Multi-View Classifier (EfficientNet-B3)**: Automatically classifies perspective and routes to the view-specific model.
 2. **View-Specific YOLO26m Detectors**:
    - **Frontal View**: 32 FDI classes (full permanent dentition).
@@ -10,6 +13,8 @@ The **Bite2Text / Bitemark** model (Yoonha Eo et al., ODIN 2026) employs a monol
    - **Lower Occlusal View**: 16 mandibular FDI classes (`48..41, 31..38`).
 3. **Sub-Millimeter Instance Segmentation**: Untrained SAM 2.1 Tiny (`sam2.1_t.pt`) / MobileSAM prompted by YOLO bounding boxes.
 4. **Anatomical Post-Processing**: Sequence-aware midline swap and clinical deduplication rules (`post_0.15_0.15_iou_off`).
+
+![Bite2Text IOS-Qwen Multimodal Foundation Architecture](assets/papers/bite2text_fig4_ios_qwen_architecture.png)
 
 To ensure a rigorous, completely fair comparison under identical clinical test conditions, both architectures were evaluated on **300 held-out patient test images** ($N=100$ frontal, $N=100$ upper occlusal, $N=100$ lower occlusal) with zero patient leakage, evaluating the **24 overlapping permanent tooth FDI classes** supported by Bitemark:
 - Maxillary teeth: `16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26`

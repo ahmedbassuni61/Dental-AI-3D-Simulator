@@ -24,6 +24,8 @@ Historically, these two modalities operated in complete isolation. Practitioners
 
 ## 15.2 3D Architecture & Multi-View Projection (3DTeethSAM)
 
+![3DTeethSAM Visual Benchmark Comparison on 3D Dental Surface Segmentation](assets/papers/3dteethsam_fig4_visual_comparison.png)
+
 Rather than processing irregular 3D point clouds directly with heavy 3D voxel convolutions, DinoDental leverages 3DTeethSAM's multi-view projective framework:
 
 ```mermaid
@@ -47,6 +49,12 @@ flowchart TD
     Sync --> Viewer["Single-Page Interactive 3D Viewer (height=650)"]
     Sync --> Export["Unity Grouped OBJ & Colorized GLB Assets"]
 ```
+
+### 15.2.1 3D Intraoral Mesh Benchmarks (Teeth3DS)
+
+![Teeth3DS 3D Intraoral Mesh Annotation & Preprocessing Workflow](assets/papers/teeth3ds_fig1_annotation_workflow.png)
+
+![Teeth3DS Benchmark Comparison of 3D Mesh Segmentation Methods](assets/papers/teeth3ds_fig4_segmentation_comparison.png)
 
 ### Canonical 7-View Configuration
 The mesh is rendered from 7 pre-computed canonical camera viewpoints (Elevation, Azimuth in degrees):

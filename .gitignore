@@ -31,4 +31,6 @@ sftp_*.txt
 *.tar
 *.tar.gz
 *.tar.bz2
+*.bundle
+*.pdf
 tools/*.png

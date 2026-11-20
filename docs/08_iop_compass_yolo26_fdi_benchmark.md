@@ -11,6 +11,8 @@
 
 The distributed training run of **YOLO26 Medium** on the **IOP-Compass** clinical photographic dataset achieved state-of-the-art detection and fine-grained 32-class FDI permanent tooth identification metrics across all 5 photographic views (Frontal, Left Buccal, Right Buccal, Upper Occlusal, Lower Occlusal).
 
+![ODIN / IOP-Compass Full Clinical Detection & Hierarchical FDI Classification Pipeline](assets/papers/odin_fig3_iop_compass_pipeline.png)
+
 ### Overall Cohort Benchmark Metrics (Validation Cohort: 1,000 Images / 17,629 Teeth)
 
 | Metric | Final Score | Percentage | Clinical & Engineering Significance |
@@ -19,6 +21,8 @@ The distributed training run of **YOLO26 Medium** on the **IOP-Compass** clinica
 | **mAP@50-95** | **`0.884`** | **88.4%** | Precise spatial tightness, providing high-quality box prompts for SAM segmentation. |
 | **Precision (P)** | **`0.896`** | **89.6%** | Low false positive rate; predicted teeth are verified anatomical matches. |
 | **Recall (R)** | **`0.895`** | **89.5%** | Successfully detects ~9 out of every 10 individual teeth under real-world clinical variations. |
+
+![ODIN Standardized 5-View Photographic Intraoral Clinical Protocol](assets/papers/odin_fig1_standardized_views.png)
 
 > [!IMPORTANT]
 > Achieving **0.935 mAP@50** and **0.895 Recall** on a **32-class photographic dental dataset** represents top-tier clinical performance. Unlike general object detection datasets (e.g. COCO) where classes have distinct shapes (car vs dog vs chair), all 32 dental classes share similar enamel textures and morphologies, requiring subtle quadrant and positional discernment.

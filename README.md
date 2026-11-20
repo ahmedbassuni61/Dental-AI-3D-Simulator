@@ -34,6 +34,9 @@ Inspired by the Bite2Text benchmark (Yoonha Eo et al.), **DinoDental** decouples
 
 ![DinoDental Unified 2D + 3D Multimodal Clinical AI Pipeline](docs/assets/pipeline_block_diagram.png)
 
+### 🧬 Unified 32-Class Multi-View MoLoRA Architecture
+![Unified 32-Class Multi-View MoLoRA Pipeline Architecture](docs/assets/unified_molora_architecture_diagram.png)
+
 <details>
 <summary><b>Compact Mermaid Block Diagram (Editable Source)</b></summary>
 

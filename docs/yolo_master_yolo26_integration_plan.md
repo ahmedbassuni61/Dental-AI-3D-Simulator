@@ -40,6 +40,9 @@ DinoDental currently uses **YOLO26m** (Ultralytics scale `m`, 20.36M params, 75.
 - **Deployment**: Three distinct checkpoints (`weights/yolo_views/upper/best.pt`, `lower/best.pt`, `front/best.pt`), managed via `DentalViewClassifier` routing.
 
 ### 1.2 YOLO-Master Innovations (Tencent Youtu & SMU, 2025/2026)
+
+![YOLO-Master ES-MoE Backbone/Neck Architecture & Dynamic Routing Framework](assets/papers/yolo_master_fig2_architecture.png)
+
 YOLO-Master introduces instance-conditional adaptive computation into real-time object detection:
 - **ES-MoE (Efficient Sparse MoE)**: Replaces static feed-forward networks with dynamic expert groups.
 - **Depthwise Separable Convolutions (DWConv)**: Experts use kernel sizes $k_i \in \{3, 5, 7\}$ to capture multi-scale receptive fields with minimal parameter overhead.
@@ -141,11 +144,13 @@ $$\Lambda = \text{Conv}_{1\times 1}^{C_{\text{red}} \to E}\left( \text{SiLU}\lef
 
 For clinics requiring institutional fine-tuning (e.g. adapting to a new sensor or intraoral camera), full model fine-tuning is computationally prohibitive and risks catastrophic forgetting of baseline tooth classes.
 
+![Unified 32-Class Multi-View MoLoRA Pipeline Architecture](assets/unified_molora_architecture_diagram.png)
+
 **Mixture-of-LoRA (MoLoRA)** replaces dense LoRA adapters with multi-expert low-rank matrices:
 
 $$W = W_0 + \Delta W = W_0 + \sum_{i \in I_K} g_i(x) \cdot \frac{\alpha}{r} (B_i A_i)$$
 
-Where $A_i \in \mathbb{R}^{r \times d_{\text{in}}}$, $B_i \in \mathbb{R}^{d_{\text{out}} \times r}$, with rank $r=8$ and $\alpha=16$.
+Where $A_i \in \mathbb{R}^{r \times d_{\text{in}}}$, $B_i \in \mathbb{R}^{d_{\text{out}} \times r}$, with rank $r=8$ and $\alpha=16$ (or $r=16, \alpha=32$ for high-resolution 1024 intraoral views).
 
 ```
 Input x ───┬─────────────────────────────────────────────────────────────► (Frozen Base Weights W0) ───(+)──► Output
@@ -191,6 +196,8 @@ During domain-specific training on frontal images, gradients flow only through E
 - **YES for Backbone ES-MoE**: Enables a single unified high-accuracy model across all three views, eliminating the operational complexity of managing 3 different checkpoints in production.
 - **YES for Sparse SAHI**: DinoDental images are $1024 \times 1024$. SAHI with sparse background pruning provides immediate 40% speedups.
 - **NO for Neck MoA / MoT**: Reject outright. The empirical ablation report proves that MoA and MoT add 81–105% latency overhead without accuracy improvements on dense bounding box tasks.
+
+![YOLO-Master Qualitative Object Detection Comparison Across Challenging Scenarios](assets/papers/yolo_master_fig4_qualitative.png)
 
 ---
 

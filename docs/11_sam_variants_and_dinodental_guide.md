@@ -6,6 +6,8 @@ This guide compares the **Segment Anything (SAM)** family—**SAM 1**, **MobileS
 
 ## 1. Key Variants & Who Developed Them
 
+![SegmentAnyTooth YOLO11 + Light HQ-SAM Multi-View Architecture](assets/papers/segmentanytooth_fig1_architecture.png)
+
 1. **SAM 1 (`sam_b.pt`, `sam_l.pt`, `sam_h.pt`) — Meta AI (2023)**  
    Original promptable image segmenter (points, boxes, masks) built on heavy ViT image encoders (93.7M to 636M parameters). Great zero-shot generalization, high VRAM/latency cost.
 2. **MobileSAM (`mobile_sam.pt`) — Chaoning Zhang et al., Kyung Hee University (2023)**  
@@ -14,6 +16,9 @@ This guide compares the **Segment Anything (SAM)** family—**SAM 1**, **MobileS
    *HQ-SAM* improves fine boundary accuracy via a learnable **High-Quality Output Token** that fuses early and final ViT features inside the mask decoder. **Light HQ-SAM** swaps the heavy ViT backbone for MobileSAM's **TinyViT** (`vit_tiny`), preserving boundary sharpness at real-time speed. *SegmentAnyTooth* fine-tuned this architecture on dental photos (`segmentanytooth_vit_tiny.pt`, Non-Commercial License).
 4. **SAM 2 & SAM 2.1 (`sam2_t/s/b/l.pt`, `sam2.1_t/s/b/l.pt`) — Meta AI (2024)**  
    Replaces flat ViT with a hierarchical **Hiera** backbone (multi-scale FPN features for cleaner edges natively) and adds video memory attention. Offers **Tiny** (~38.9M), **Small** (~46M), **Base+** (~80.8M), and **Large** (~224.4M) checkpoints—all natively supported via `ultralytics.SAM`.
+
+![3DTeethSAM Multi-View Rendering & SAM 2 Prompting Pipeline](assets/papers/3dteethsam_fig1_pipeline.png)
+
 5. **SAM 3 & SAM 3.1 (`sam3.pt`, `facebook/sam3`, `facebook/sam3.1`) — Meta AI (2025–2026)**  
    Introduces **Promptable Concept Segmentation (PCS)**: detects, segments, and tracks all instances matching **text prompts** or **image exemplars** using a unified vision-language encoder, DETR-style detector, and memory tracker (~0.9B parameters). Built for open-vocabulary/server workloads rather than lightweight box-prompting.
 6. **Tiny / Distilled Variants of SAM 3 — EfficientSAM3 (Community / Research)**  
