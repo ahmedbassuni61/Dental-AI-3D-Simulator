@@ -32,20 +32,26 @@ WISDOM_FDIS = {18, 28, 38, 48}
 # View token mappings in IOP-Compass
 VIEW_FILE_TOKENS = {
     "front": "Center",
-    "upper": "Upper",
     "lower": "Down",
+    "upper": "Upper",
+    "right": "Right",
+    "left": "Left",
 }
 
 VIEW_IMAGE_NAMES = {
     "front": "frontal",
-    "upper": "upper_occlusal",
     "lower": "lower_occlusal",
+    "upper": "upper_occlusal",
+    "right": "right_buccal",
+    "left": "left_buccal",
 }
 
 PAPER_BENCHMARKS = {
-    "upper": {"Mean": 0.983, "SD": 0.036, "Median": 0.995, "IQR": 0.004},
-    "lower": {"Mean": 0.973, "SD": 0.060, "Median": 0.993, "IQR": 0.007},
     "front": {"Mean": 0.920, "SD": 0.063, "Median": 0.931, "IQR": 0.073},
+    "lower": {"Mean": 0.973, "SD": 0.060, "Median": 0.993, "IQR": 0.007},
+    "upper": {"Mean": 0.983, "SD": 0.036, "Median": 0.995, "IQR": 0.004},
+    "right": {"Mean": 0.000, "SD": 0.000, "Median": 0.000, "IQR": 0.000},
+    "left": {"Mean": 0.000, "SD": 0.000, "Median": 0.000, "IQR": 0.000},
 }
 PAPER_MEAN_DSC = {k: v["Mean"] for k, v in PAPER_BENCHMARKS.items()}
 
@@ -137,15 +143,16 @@ def _apply_detection_postproc(
     fdis = [fdis[i] for i in dedup_keep]
 
     # 3. Bilateral midline swap check (patient right on image left: 11 < 21, 41 < 31)
-    pairs = [(11, 21), (41, 31)] if view == "front" else ([(11, 21)] if view == "upper" else [(41, 31)])
-    for right_fdi, left_fdi in pairs:
-        i_r = next((i for i, f in enumerate(fdis) if f == right_fdi), None)
-        i_l = next((i for i, f in enumerate(fdis) if f == left_fdi), None)
-        if i_r is not None and i_l is not None:
-            xr = (boxes[i_r, 0] + boxes[i_r, 2]) * 0.5
-            xl = (boxes[i_l, 0] + boxes[i_l, 2]) * 0.5
-            if xr > xl:
-                fdis[i_r], fdis[i_l] = fdis[i_l], fdis[i_r]
+    if view in ("front", "upper", "lower"):
+        pairs = [(11, 21), (41, 31)] if view == "front" else ([(11, 21)] if view == "upper" else [(41, 31)])
+        for right_fdi, left_fdi in pairs:
+            i_r = next((i for i, f in enumerate(fdis) if f == right_fdi), None)
+            i_l = next((i for i, f in enumerate(fdis) if f == left_fdi), None)
+            if i_r is not None and i_l is not None:
+                xr = (boxes[i_r, 0] + boxes[i_r, 2]) * 0.5
+                xl = (boxes[i_l, 0] + boxes[i_l, 2]) * 0.5
+                if xr > xl:
+                    fdis[i_r], fdis[i_l] = fdis[i_l], fdis[i_r]
 
     return boxes, scores, fdis
 
@@ -236,7 +243,18 @@ def _summarize_metrics(patient_dices: list[float], fdi_dices: dict[int, list[flo
 
 def main():
     parser = argparse.ArgumentParser(description="Evaluate YOLO + MobileSAM DSC on test set")
-    parser.add_argument("--views", nargs="+", default=["lower", "front", "upper"], help="Views to evaluate")
+    parser.add_argument(
+        "--views",
+        nargs="+",
+        default=["front", "lower", "upper", "right", "left"],
+        help="Views to evaluate in order (default: front lower upper right left)",
+    )
+    parser.add_argument(
+        "--test-dir",
+        type=str,
+        default="/scratch/alexgp008/yolo_unified_5views/images/test",
+        help="Path to unified test images directory containing all 5 views",
+    )
     parser.add_argument("--weights", type=str, default=None, help="Explicit path to YOLO weights")
     parser.add_argument("--weights-dir", type=str, default=None, help="Directory containing <view>/best.pt")
     parser.add_argument("--max-patients", type=int, default=100, help="Number of test patients to evaluate")
@@ -251,10 +269,12 @@ def main():
 
     print("=" * 100)
     print(f"   Evaluating YOLO26m (imgsz={args.imgsz}) + {args.sam_weights} End-to-End Pixel DSC on Test Set")
+    print(f"   Evaluation Order: {' -> '.join(args.views)}")
     print("=" * 100)
 
     raw_dir = Path("/scratch/alexgp008/IOP-Compass")
     yolo_views_dir = Path("/scratch/alexgp008/yolo_views")
+    test_dir_path = Path(args.test_dir) if args.test_dir else None
     out_dir = REPO_ROOT / "runs" / "mobilesam_eval"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -285,7 +305,13 @@ def main():
     run_post = args.postproc or args.compare_postproc
 
     for view in args.views:
+        if view not in VIEW_FILE_TOKENS:
+            print(f"[!] Warning: Unknown view '{view}', skipping.")
+            continue
+
         token = VIEW_FILE_TOKENS[view]
+        img_suffix = VIEW_IMAGE_NAMES.get(view, view)
+
         if args.weights:
             weights = Path(args.weights)
         elif args.weights_dir:
@@ -301,12 +327,20 @@ def main():
             print(f"[!] Checkpoint not found: {weights}")
             continue
 
-        test_img_dir = yolo_views_dir / view / "images" / "test"
-        if not test_img_dir.exists():
-            print(f"[!] Test images directory not found: {test_img_dir}")
+        test_img_paths = []
+        if test_dir_path and test_dir_path.exists():
+            test_img_paths = sorted(
+                list(test_dir_path.glob(f"*_{img_suffix}.png")) +
+                list(test_dir_path.glob(f"*_{img_suffix}.jpg"))
+            )
+        if not test_img_paths and (yolo_views_dir / view / "images" / "test").exists():
+            test_img_dir = yolo_views_dir / view / "images" / "test"
+            test_img_paths = sorted(list(test_img_dir.glob("*.png")) + list(test_img_dir.glob("*.jpg")))
+
+        if not test_img_paths:
+            print(f"[!] Test images directory not found for view [{view}] (checked {args.test_dir})")
             continue
 
-        test_img_paths = sorted(list(test_img_dir.glob("*.png")) + list(test_img_dir.glob("*.jpg")))
         if args.max_patients > 0:
             test_img_paths = test_img_paths[:args.max_patients]
 
@@ -437,18 +471,24 @@ def main():
     print("=" * 125)
     print(f"{'View':<8} | {'Raw 1024 Mean (Med)':<23} | {'PostProc 1024 Mean (Med)':<26} | {'Paper Mean (Med)':<22} | {'Post-Paper Mean':<16} | {'Post-Paper Med'}")
     print("-" * 125)
-    for v, cmp_data in comparison_by_view.items():
+    for v in args.views:
+        cmp_data = comparison_by_view.get(v, {})
         p = PAPER_BENCHMARKS.get(v, {"Mean": 0.0, "Median": 0.0})
         r = cmp_data.get("raw_1024") or {}
         pp = cmp_data.get("postproc_1024") or r
         r_str = f"{r.get('Mean_DSC', 0):.4f} ({r.get('Median_DSC', 0):.4f})" if r else "N/A"
-        pp_mean = pp.get("Mean_DSC", 0.0)
-        pp_med = pp.get("Median_DSC", 0.0)
-        pp_str = f"{pp_mean:.4f} ({pp_med:.4f})"
-        pap_str = f"{p['Mean']:.4f} ({p['Median']:.4f})"
-        d_mean = (pp_mean - p["Mean"]) * 100
-        d_med = (pp_med - p["Median"]) * 100
-        print(f"{v.upper():<8} | {r_str:<23} | {pp_str:<26} | {pap_str:<22} | {'+' if d_mean >= 0 else ''}{d_mean:.2f}%          | {'+' if d_med >= 0 else ''}{d_med:.2f}%")
+        pp_mean = pp.get("Mean_DSC", 0.0) if pp else 0.0
+        pp_med = pp.get("Median_DSC", 0.0) if pp else 0.0
+        pp_str = f"{pp_mean:.4f} ({pp_med:.4f})" if pp else "N/A"
+        if p["Mean"] > 0:
+            pap_str = f"{p['Mean']:.4f} ({p['Median']:.4f})"
+            d_mean = (pp_mean - p["Mean"]) * 100
+            d_med = (pp_med - p["Median"]) * 100
+            diff_str = f"{'+' if d_mean >= 0 else ''}{d_mean:.2f}%          | {'+' if d_med >= 0 else ''}{d_med:.2f}%"
+        else:
+            pap_str = "N/A (Lateral)"
+            diff_str = "N/A (New View)      | N/A"
+        print(f"{v.upper():<8} | {r_str:<23} | {pp_str:<26} | {pap_str:<22} | {diff_str}")
     print("=" * 125)
 
 

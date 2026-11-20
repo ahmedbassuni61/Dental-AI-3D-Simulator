@@ -34,6 +34,8 @@ echo "==========================================================================
 
 python tools/benchmarks/evaluate_mobilesam_dsc.py \
     --weights "$WEIGHTS" \
+    --views front lower upper right left \
+    --test-dir /scratch/alexgp008/yolo_unified_5views/images/test \
     --sam-weights weights/sam/mobile_sam.pt \
     --out-prefix molora_stage3_5views \
     --postproc \
