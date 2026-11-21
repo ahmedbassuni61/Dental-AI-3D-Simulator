@@ -256,15 +256,11 @@ class DinoDentalPipeline:
                 else:
                     raw_view = "unified"
 
-        # Normalize view label to front (32), upper (16), lower (16), right (24), left (24), or unified (32)
+        # Normalize view label to front (32), upper (16), lower (16), or unified (32)
         if "upper" in raw_view:
             v_key = "upper"
         elif "lower" in raw_view:
             v_key = "lower"
-        elif any(k in raw_view for k in ("right", "lateral")):
-            v_key = "right"
-        elif "left" in raw_view:
-            v_key = "left"
         elif raw_view in ("front", "frontal", "center"):
             v_key = "front"
         else:

@@ -136,8 +136,6 @@ class YoloToothDetector:
 
         if resolved_path is None:
             roots = [Path(r) for r in search_roots] if search_roots else [
-                repo_root / "weights" / "yolo_molora_5views_32class" / "best.pt",
-                repo_root / "runs" / "train_molora" / "stage3_5views_unfrozen" / "weights" / "best.pt",
                 repo_root / "weights" / "yolo_molora_32class" / "best.pt",
                 repo_root / "runs" / "train_molora" / "stage2_unfrozen" / "weights" / "best.pt",
                 repo_root / "runs" / "train_molora" / "unified_3expert" / "weights" / "best.pt",
@@ -279,9 +277,6 @@ class YoloToothDetector:
             midline_pairs = [(11, 21)]
         elif "lower" in view_key or "down" in view_key:
             midline_pairs = [(41, 31)]
-        elif any(k in view_key for k in ("right", "left", "lateral", "buccal")):
-            # Lateral views do not exhibit symmetric bilateral midline incisors
-            midline_pairs = []
         elif view_key in ("frontal", "front", "center", "unified", "all", ""):
             midline_pairs = [(11, 21), (41, 31)]
         else:

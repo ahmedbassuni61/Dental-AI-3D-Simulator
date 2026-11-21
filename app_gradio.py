@@ -2,8 +2,8 @@
 """Gradio Web UI for the Integrated DinoDental Diagnostic Pipeline.
 
 Combines:
-1. Unified 32-Class YOLO26m MoLoRA tooth detector (Stage 3 Champion, 5 Views: Upper, Lower, Front, Right, Left; 93.37% Mean DSC, 96.44% Median DSC)
-   directly processing any intraoral perspective (front, upper, lower, right, left)
+1. Unified 32-Class YOLO26m MoLoRA tooth detector (Stage 2 Champion, 94.62% DSC)
+   directly processing any intraoral perspective (front, upper, lower, lateral)
    with validated `post_0.15_0.15_iou_off` post-processing
 2. Sub-millimeter MobileSAM (`mobile_sam.pt`) tooth instance segmentation
 3. DINOv3-Base Faster R-CNN unified caries detector (`dinov3b_caries/best.pt`)
@@ -309,7 +309,7 @@ def run_diagnosis(
     }
 
     report_md = (
-        f"*⚡ **Unified 32-Class MoLoRA Detector** (Stage 3 Champion, 5 Views: Front, Upper, Lower, Right, Left; 93.37% Mean DSC, 96.44% Median DSC) "
+        f"*⚡ **Unified 32-Class MoLoRA Detector** (Stage 2 Champion, 94.62% DSC) "
         f"| Inference: `{elapsed_s:.2f}s` on `{resolve_device(device)}` "
         f"| YOLO conf: `{yolo_conf:.2f}` (`post_0.15_0.15_iou_off`) "
         f"| Caries thr: `{caries_thr:.2f}`*\n\n"
@@ -330,8 +330,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             """
             # 🦷 DinoDental: Multimodal 2D + 3D Clinical Diagnostics & Unity Digital Twin
             **Unified Diagnostic Architecture:**
-            - **2D Tooth Identification & Segmentation:** Unified 32-Class **YOLO26m MoLoRA** (Stage 3 Champion, 5 Views: Front, Upper, Lower, Right, Left; 93.37% Mean DSC, 96.44% Median DSC) + **MobileSAM** (`mobile_sam.pt`)
-              *Directly processes Frontal Smile, Upper Occlusal, Lower Occlusal, Right Buccal, and Left Buccal captures with validated post-processing and Zero View Routing Overhead.*
+            - **2D Tooth Identification & Segmentation:** Unified 32-Class **YOLO26m MoLoRA** (Stage 2 Champion, 94.62% DSC) + **MobileSAM** (`mobile_sam.pt`)
+              *Directly processes Frontal, Upper Occlusal, Lower Occlusal, and Lateral captures with Zero View Classification Error.*
             - **2D Deep Caries Localization:** **DINOv3-Base Faster R-CNN** (`dinov3b_caries/best.pt`)
             - **3D Surface Segmentation & Pathology Synchronization:** Multi-View Camera Projection, FDI surface binding, and **Unity Multi-Object OBJ/GLB Exporter**
             - **Synchronized Pathology Coloring:** 🔴 **Red** for teeth with detected caries | 🟢 **Green** for healthy/sound teeth | 🌸 **Soft Pink** for gingival tissue (`gum_00`)
@@ -362,18 +362,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                         label="MoLoRA Tooth Confidence (Best: 0.15)",
                     )
                 in_case = gr.Textbox(value="PATIENT-EXAM-01", label="Case / Patient ID")
-                in_view_label = gr.Dropdown(
-                    choices=[
-                        ("Unified 32-Class (All 5 Perspectives)", "unified"),
-                        ("Frontal Smile (Permanent 32-Class)", "front"),
-                        ("Upper Maxillary Occlusal (16 Teeth)", "upper"),
-                        ("Lower Mandibular Occlusal (16 Teeth)", "lower"),
-                        ("Right Buccal Lateral (24 Teeth)", "right"),
-                        ("Left Buccal Lateral (24 Teeth)", "left"),
-                    ],
-                    value="unified",
-                    label="Clinical Perspective (Post-Processing & Odontogram Constraints)",
-                )
 
             # Column 2: 3D Intraoral Scan Inputs (Direct STL/OBJ Upload)
             with gr.Column(scale=1):
@@ -445,7 +433,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         # ------------------------------------------------------------------
         # Unified Pipeline Execution Handler
         # ------------------------------------------------------------------
-        def _execute(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters, mode):
+        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode):
             if mode == "2d_only" and img is None:
                 raise gr.Error("⚠️ Please upload a 2D intraoral photograph or radiograph.")
             if mode == "3d_only" and mesh_file is None:
@@ -458,7 +446,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             payload_2d = None
             carious_fdis = set()
 
-            # 1. 2D Clinical Diagnosis (Direct Unified 32-Class Processing with Post-Processing)
+            # 1. 2D Clinical Diagnosis (Direct Unified 32-Class Processing)
             if img is not None and mode in ("unified", "2d_only"):
                 grid_rgb, sam_rgb, yolo_rgb, caries_rgb, report_2d_md, payload_2d, carious_fdis = run_diagnosis(
                     image_rgb=img,
@@ -466,7 +454,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     yolo_conf=y_conf,
                     case_id=cid,
                     device=device,
-                    view_label=view_lbl or "unified",
+                    view_label="unified",
                 )
 
             # 2. 3D Surface Mesh Segmentation & Pathology Color Mapping
@@ -566,7 +554,6 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             in_caries_thr,
             in_yolo_conf,
             in_case,
-            in_view_label,
             in_3d_file,
             in_arch_type,
             in_auto_decimate,
@@ -585,14 +572,14 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_json,
         ]
 
-        def _run_unified(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="unified")
+        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="unified")
 
-        def _run_2d_only(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="2d_only")
+        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="2d_only")
 
-        def _run_3d_only(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, view_lbl, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="3d_only")
+        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="3d_only")
 
         btn_unified.click(
             fn=_run_unified,

@@ -6,10 +6,8 @@ This directory is the canonical local storage location for all trained neural ne
 
 ```text
 weights/
-├── yolo_molora_5views_32class/
-│   └── best.pt               # Champion Unified 32-Class YOLO26m MoLoRA 5-View detector (93.37% Mean DSC, 96.44% Median DSC)
-├── yolo_molora_32class/
-│   └── best.pt               # Stage 2 Unified 32-Class YOLO26m MoLoRA detector (94.62% DSC)
+├── molora/
+│   └── best.pt               # Champion Unified 32-Class YOLO26m MoLoRA detector (94.62% DSC)
 ├── view_classifier/
 │   └── view.pt               # (Legacy/Retired) EfficientNet-B3 Intraoral View Classifier
 ├── yolo_views/
