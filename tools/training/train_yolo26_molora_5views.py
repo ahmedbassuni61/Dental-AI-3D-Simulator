@@ -292,7 +292,31 @@ def main():
         default="weights/yolo_molora_5views_32class",
         help="Directory to save deployment checkpoint",
     )
+    parser.add_argument(
+        "--export-only",
+        action="store_true",
+        help="Export compact deployment checkpoint from existing trained weights without training",
+    )
     args = parser.parse_args()
+
+    project_dir = Path(args.project_dir) if Path(args.project_dir).is_absolute() else REPO_ROOT / args.project_dir
+    if args.export_only:
+        source_ckpt = project_dir / "weights" / "best.pt"
+        if not source_ckpt.exists() and args.weights:
+            source_ckpt = Path(args.weights)
+        export_dir = Path(args.export_dir) if Path(args.export_dir).is_absolute() else REPO_ROOT / args.export_dir
+        exported_path = export_dir / "best.pt"
+        export_inference_checkpoint(
+            source_ckpt=source_ckpt,
+            output_path=exported_path,
+            metadata={
+                "num_experts": args.num_experts,
+                "top_k": args.top_k,
+                "unfreeze_from": args.unfreeze_from,
+            },
+        )
+        print(f"[+] Exported compact deployment model: {exported_path}")
+        return
 
     weights_path = resolve_checkpoint(args.weights)
     data_path = resolve_dataset_config(args.data)
