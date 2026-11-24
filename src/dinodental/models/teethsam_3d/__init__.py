@@ -1,0 +1,42 @@
+"""3D TeethSAM surface segmentation and multimodal digital twin reconstruction subsystem."""
+
+from dinodental.surface3d.fault_lifter import FaultLifter, SurfaceDefectResult
+from dinodental.surface3d.fdi_constants import (
+    ALL_TEETH_FDI,
+    CANONICAL_VIEWS,
+    CARIES_FAULT_COLOR_RGB255,
+    FDI_COLORS_RGB255,
+    FDI_NAMES,
+    FDI_TO_LABEL,
+    GINGIVA_COLOR_RGB255,
+    LABEL_TO_FDI,
+    LOWER_TEETH_FDI,
+    UPPER_TEETH_FDI,
+    VIEW_NAME_TO_CANONICAL_INDEX,
+)
+from dinodental.surface3d.graph_cuts import DentalGraphCutSmoother
+from dinodental.surface3d.projector import ToothProjector
+from dinodental.surface3d.segmenter import MeshSegmenter3D
+from dinodental.surface3d.teethsam_engine import TeethSAMInferenceEngine
+from dinodental.surface3d.unity_exporter import export_unity_grouped_obj
+
+__all__ = [
+    "ToothProjector",
+    "FaultLifter",
+    "SurfaceDefectResult",
+    "DentalGraphCutSmoother",
+    "MeshSegmenter3D",
+    "TeethSAMInferenceEngine",
+    "export_unity_grouped_obj",
+    "UPPER_TEETH_FDI",
+    "LOWER_TEETH_FDI",
+    "ALL_TEETH_FDI",
+    "FDI_TO_LABEL",
+    "LABEL_TO_FDI",
+    "CANONICAL_VIEWS",
+    "FDI_NAMES",
+    "FDI_COLORS_RGB255",
+    "GINGIVA_COLOR_RGB255",
+    "CARIES_FAULT_COLOR_RGB255",
+    "VIEW_NAME_TO_CANONICAL_INDEX",
+]

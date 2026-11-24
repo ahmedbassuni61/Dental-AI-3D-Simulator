@@ -1,13 +1,22 @@
-"""DinoDental Mixture-of-Experts (MoE) Architecture Subpackage.
+"""Backward-compatibility shim for DinoDental Mixture-of-Experts (MoE) Architecture Subpackage.
 
-Surgically integrated from YOLO-Master for YOLO26m backbone enhancement.
+Re-exports all components from `dinodental.models.yolo.moe` to guarantee 100%
+compatibility with existing checkpoints and external imports.
 """
 
-from .experts import EfficientExpertGroup, InvertedResidualExpert
-from .loss import MoELoss
-from .molora import MoLoRAConfig, MoLoRALinear
-from .modules import A2C2fMoE, ES_MOE, register_moe_modules
-from .routers import BaseRouter, DentalSpatialRouter, UltraEfficientRouter
+from ..yolo.moe.experts import EfficientExpertGroup, InvertedResidualExpert
+from ..yolo.moe.loss import MoELoss
+from ..yolo.moe.molora import (
+    MoLoRAConfig,
+    MoLoRALinear,
+    MoLoRAConv2d,
+    expand_molora_conv_layer,
+    expand_molora_model,
+    inject_molora_to_yolo,
+    is_molora_layer,
+)
+from ..yolo.moe.modules import A2C2fMoE, ES_MOE, register_moe_modules
+from ..yolo.moe.routers import BaseRouter, DentalSpatialRouter, UltraEfficientRouter
 
 __all__ = [
     "BaseRouter",
@@ -21,4 +30,9 @@ __all__ = [
     "MoELoss",
     "MoLoRAConfig",
     "MoLoRALinear",
+    "MoLoRAConv2d",
+    "inject_molora_to_yolo",
+    "is_molora_layer",
+    "expand_molora_conv_layer",
+    "expand_molora_model",
 ]
