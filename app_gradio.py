@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
 import threading
 import time
@@ -602,6 +603,18 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
     return demo
 
 
+def find_available_port(start_port: int, max_scan: int = 50) -> int:
+    """Find the first available TCP port starting from start_port."""
+    for p in range(start_port, start_port + max_scan):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("", p))
+                return p
+            except OSError:
+                continue
+    return start_port
+
+
 def main():
     parser = argparse.ArgumentParser(description="Launch DinoDental Gradio Web Interface")
     parser.add_argument("--device", type=str, default=None, help="Inference device (e.g. cuda:0 or cpu)")
@@ -619,11 +632,22 @@ def main():
 
     demo = create_demo(device=dev, default_yolo_conf=args.yolo_conf, default_caries_thr=args.caries_thr)
     demo.queue(max_size=16)
-    demo.launch(
-        server_name=args.server_name,
-        server_port=args.server_port,
-        share=args.share,
-    )
+
+    initial_port = find_available_port(args.server_port)
+    for port_attempt in range(initial_port, initial_port + 30):
+        try:
+            print(f"[DinoDental UI] Launching Gradio on {args.server_name}:{port_attempt} (share={args.share})...")
+            demo.launch(
+                server_name=args.server_name,
+                server_port=port_attempt,
+                share=args.share,
+            )
+            break
+        except OSError as e:
+            if "port" in str(e).lower() and port_attempt < initial_port + 29:
+                print(f"[!] Notice: Port {port_attempt} unavailable ({e}), retrying port {port_attempt + 1}...")
+                continue
+            raise
 
 
 if __name__ == "__main__":

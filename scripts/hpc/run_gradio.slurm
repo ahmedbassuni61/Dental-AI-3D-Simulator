@@ -44,13 +44,12 @@ export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 echo "================================================================================"
 echo " Launching DinoDental Clinical Gradio Web App (Public Share Link)"
 echo " Node: $(hostname) | Job: ${SLURM_JOB_ID:-local} | Date: $(date)"
-echo " Models: View-Specific YOLO26m + Untrained sam2.1_t.pt + DINOv3 Caries"
+echo " Models: Unified 32-Class YOLO26-MoLoRA (Stage 2 Champion) + MobileSAM + DINOv3 Caries"
 echo "================================================================================"
 
 python -u app_gradio.py \
     --share \
     --device cuda:0 \
     --server-name 0.0.0.0 \
-    --server-port 7860 \
     --yolo-conf 0.15 \
     --caries-thr 0.25
