@@ -14,10 +14,6 @@ from .tooth_pipeline import (
     ToothInstancePrediction,
     ToothPipelinePrediction,
 )
-from .view_classifier import (
-    CANONICAL_VIEWS,
-    DentalViewClassifier,
-)
 from .yolo_detector import (
     ToothDetection,
     ToothDetectionResult,
@@ -33,8 +29,6 @@ __all__ = [
     "ToothFdiPipeline",
     "ToothInstancePrediction",
     "ToothPipelinePrediction",
-    "CANONICAL_VIEWS",
-    "DentalViewClassifier",
     "ToothDetection",
     "ToothDetectionResult",
     "YoloToothDetector",

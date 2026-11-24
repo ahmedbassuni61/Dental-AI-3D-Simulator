@@ -26,7 +26,14 @@ if str(REPO_ROOT / "src") not in sys.path:
 from dinodental.data.adapter import parse_annotation
 from dinodental.data.converter_yolo import ALL_FDI_LABELS, VIEW_CLASS_TO_FDI
 from dinodental.models.sam_segmenter import load_ultralytics_sam
-from dinodental.models.view_classifier import DentalViewClassifier, TARGET_3VIEWS
+try:
+    from tools.benchmarks.legacy_view_classifier import DentalViewClassifier, TARGET_3VIEWS
+except ImportError:
+    try:
+        from dinodental.models.view_classifier import DentalViewClassifier, TARGET_3VIEWS
+    except ImportError:
+        DentalViewClassifier = None
+        TARGET_3VIEWS = ("front", "upper", "lower")
 from dinodental.postprocess.rules import PostProcessParams, postprocess_instances
 
 WISDOM_FDIS = {18, 28, 38, 48}

@@ -23,13 +23,14 @@ from .models.caries_detector import CariesDinoV3Detector
 from .models.fault_encoder import attach_faults_to_instances
 from .models.sam_segmenter import SamToothSegmenter
 from .models.tooth_pipeline import ToothFdiPipeline, ToothPipelinePrediction
-from .models.view_classifier import CANONICAL_VIEWS, DentalViewClassifier
 from .models.yolo_detector import YoloToothDetector
 from .odontogram.arch import ArchAlignmentResult, estimate_arch_crowding_from_boxes
 from .odontogram.fdi import PERMANENT_TEETH_32, OdontogramStatus, analyze_odontogram
 from .postprocess.rules import PostProcessParams
 from .report.generator import generate_dental_report
 from .report.schema import DentalReport, ToothWithFaults
+
+CANONICAL_VIEWS: tuple[str, ...] = ("right", "front", "left", "upper", "lower")
 
 
 @dataclass
@@ -76,7 +77,7 @@ class DinoDentalPipeline:
     def __init__(
         self,
         tooth_pipeline: ToothFdiPipeline,
-        view_classifier: DentalViewClassifier | None = None,
+        view_classifier: Any = None,
         fault_threshold: float = 0.5,
         caries_detector: CariesDinoV3Detector | None = None,
         fault_classifier: Any = None,
@@ -100,7 +101,7 @@ class DinoDentalPipeline:
         caries_checkpoint: str | Path | None = "dinov3b_caries/best.pt",
         caries_config: str | Path | None = None,
         caries_score_thr: float = 0.25,
-        view_classifier: DentalViewClassifier | None = None,
+        view_classifier: Any = None,
         **kwargs: Any,
     ) -> DinoDentalPipeline:
         """Construct official champion clinical pipeline with unified 32-class MoLoRA, MobileSAM, and DINOv3 Caries.
@@ -197,15 +198,18 @@ class DinoDentalPipeline:
             if use_dinov3_caries
             else None
         )
-        view_cls = (
-            DentalViewClassifier(
-                weights_path=view_classifier_weights,
-                device=device,
-                pretrained=False,
-            )
-            if view_classifier_weights is not None
-            else None
-        )
+        view_cls = None
+        if view_classifier_weights is not None:
+            try:
+                from tools.benchmarks.legacy_view_classifier import DentalViewClassifier
+
+                view_cls = DentalViewClassifier(
+                    weights_path=view_classifier_weights,
+                    device=device,
+                    pretrained=False,
+                )
+            except Exception:
+                view_cls = None
 
         return cls(
             tooth_pipeline=tooth_pipe,
