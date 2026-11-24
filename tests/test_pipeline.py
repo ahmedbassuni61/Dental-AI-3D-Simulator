@@ -1,8 +1,6 @@
 import sys
 from pathlib import Path
 repo_root = Path(__file__).resolve().parents[1]
-if str(repo_root / 'src') not in sys.path:
-    sys.path.insert(0, str(repo_root / 'src'))
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
@@ -13,9 +11,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from dinodental.models.sam_segmenter import SamToothSegmenter
+from sam import SamToothSegmenter
 from dinodental.models.tooth_pipeline import ToothFdiPipeline
-from dinodental.models.yolo_detector import ToothDetection, ToothDetectionResult, YoloToothDetector
+from yolo import ToothDetection, ToothDetectionResult, YoloToothDetector
 from dinodental.postprocess.rules import PostProcessParams, postprocess_instances
 
 SAMPLE_IMG = Path(r"c:\Users\AHMED BASSUNI\Downloads\Patient_2\IOP_Center_2.png")

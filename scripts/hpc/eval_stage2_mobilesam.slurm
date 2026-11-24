@@ -24,7 +24,7 @@ echo "   Node: $(hostname) | Job ID: ${SLURM_JOB_ID} | GPU: $(nvidia-smi --query
 echo "   Weights: runs/train_molora/stage2_unfrozen/weights/best.pt"
 echo "================================================================================="
 
-python tools/benchmarks/evaluate_mobilesam_dsc.py \
+python sam/evaluate_dsc.py \
     --weights runs/train_molora/stage2_unfrozen/weights/best.pt \
     --sam-weights weights/sam/mobile_sam.pt \
     --out-prefix molora_stage2_unfrozen \

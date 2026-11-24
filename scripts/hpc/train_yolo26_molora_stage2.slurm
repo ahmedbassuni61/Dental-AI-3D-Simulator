@@ -37,7 +37,7 @@ echo "   Stage 1 Base: ${STAGE1_WEIGHTS}"
 echo "   Node: $(hostname) | Job ID: ${SLURM_JOB_ID} | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader)"
 echo "================================================================================="
 
-python tools/training/train_yolo26_molora_stage2.py \
+python yolo/train_stage2.py \
     --weights "$STAGE1_WEIGHTS" \
     --data /scratch/alexgp008/yolo_unified/data.yaml \
     --epochs 40 \

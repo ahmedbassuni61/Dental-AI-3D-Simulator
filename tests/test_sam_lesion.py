@@ -3,7 +3,7 @@
 import unittest
 import numpy as np
 
-from dinodental.models.sam_segmenter import SamToothSegmenter
+from sam import SamToothSegmenter
 
 
 class TestSamLesionSegmentation(unittest.TestCase):

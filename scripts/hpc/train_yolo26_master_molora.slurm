@@ -60,7 +60,7 @@ fi
 # Step 2: Execute YOLO26-MoLoRA Training
 echo ""
 echo ">>> [2/2] Launching MoLoRA (3 Experts: Upper, Lower, Front) Multi-View Training..."
-python tools/training/train_yolo26_molora.py \
+python yolo/train_stage1.py \
     --base-weights weights/yolo_views/upper/best.pt \
     --data /scratch/alexgp008/yolo_unified/data.yaml \
     --num-experts 3 \

@@ -2,8 +2,6 @@ import sys
 from pathlib import Path
 
 repo_root = Path(__file__).resolve().parents[1]
-if str(repo_root / "src") not in sys.path:
-    sys.path.insert(0, str(repo_root / "src"))
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
@@ -115,7 +113,7 @@ class TestOdontogramAndReport(unittest.TestCase):
 
     def test_zenodo_caries_mapping_and_report(self):
         from types import SimpleNamespace
-        from dinodental.models.fault_encoder import assign_detected_faults_to_teeth
+        from caries import assign_detected_faults_to_teeth
 
         mock_instances = [
             SimpleNamespace(fdi=16, bbox=(100.0, 100.0, 200.0, 200.0), score=0.95),

@@ -27,11 +27,11 @@ from .pipeline import (
     DentalCaseOutput,
     DinoDentalPipeline,
 )
-from .models.fault_encoder import (
+from caries import (
+    CariesDinoV3Detector,
     assign_detected_faults_to_teeth,
     attach_faults_to_instances,
 )
-from .models.caries_detector import CariesDinoV3Detector
 
 __version__ = "0.4.0"
 

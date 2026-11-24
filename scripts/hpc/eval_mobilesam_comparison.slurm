@@ -26,7 +26,7 @@ echo "==========================================================================
 # Benchmark 1: Old 3-Model Disjoint Pipeline + MobileSAM
 echo ""
 echo ">>> [1/3] Benchmarking Baseline: View Classifier + 3 Separate YOLO Models + MobileSAM..."
-python tools/benchmarks/evaluate_mobilesam_dsc.py \
+python sam/evaluate_dsc.py \
     --weights-dir weights/yolo_views \
     --sam-weights weights/sam/mobile_sam.pt \
     --out-prefix baseline_3models \
@@ -38,7 +38,7 @@ python tools/benchmarks/evaluate_mobilesam_dsc.py \
 if [ -f "runs/train_molora/unified_3expert/weights/best.pt" ]; then
     echo ""
     echo ">>> [2/3] Benchmarking Stage 1: MoLoRA (Frozen Backbone) + MobileSAM..."
-    python tools/benchmarks/evaluate_mobilesam_dsc.py \
+    python sam/evaluate_dsc.py \
         --weights runs/train_molora/unified_3expert/weights/best.pt \
         --sam-weights weights/sam/mobile_sam.pt \
         --out-prefix molora_stage1_frozen \
@@ -51,7 +51,7 @@ fi
 if [ -f "runs/train_molora/stage2_unfrozen/weights/best.pt" ]; then
     echo ""
     echo ">>> [3/3] Benchmarking Stage 2: MoLoRA (Unfrozen Backbone) + MobileSAM..."
-    python tools/benchmarks/evaluate_mobilesam_dsc.py \
+    python sam/evaluate_dsc.py \
         --weights runs/train_molora/stage2_unfrozen/weights/best.pt \
         --sam-weights weights/sam/mobile_sam.pt \
         --out-prefix molora_stage2_unfrozen \

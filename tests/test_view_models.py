@@ -8,8 +8,8 @@ from dinodental.data.converter_yolo import (
     VIEW_CLASS_TO_FDI,
     MIRROR_FDI,
 )
-from dinodental.models.sam_segmenter import SamToothSegmenter
-from dinodental.models.yolo_detector import ToothDetection, ToothDetectionResult, YoloToothDetector
+from sam import SamToothSegmenter
+from yolo import ToothDetection, ToothDetectionResult, YoloToothDetector
 
 
 class TestViewModels(unittest.TestCase):

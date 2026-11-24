@@ -56,7 +56,7 @@ echo "==========================================================================
 # Disable Ultralytics default image logging; clean custom telemetry runs in-process
 python -c "from ultralytics.utils import SETTINGS; SETTINGS['wandb'] = False" || true
 
-python tools/training/train_yolo26_molora_5views.py \
+python yolo/train_5views.py \
     --weights "$STAGE2_WEIGHTS" \
     --data "$DATA_5VIEWS" \
     --num-experts 5 \

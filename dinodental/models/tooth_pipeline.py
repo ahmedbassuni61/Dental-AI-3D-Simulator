@@ -9,8 +9,8 @@ from typing import Sequence
 import cv2
 import numpy as np
 
-from .sam_segmenter import SamToothSegmenter
-from .yolo_detector import ToothDetectionResult, YoloToothDetector
+from sam import SamToothSegmenter
+from yolo import ToothDetectionResult, YoloToothDetector
 from ..postprocess.rules import PostProcessParams, postprocess_instances
 
 

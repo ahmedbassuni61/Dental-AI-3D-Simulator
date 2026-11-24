@@ -8,16 +8,14 @@ from unittest.mock import patch
 import numpy as np
 
 repo_root = Path(__file__).resolve().parents[1]
-if str(repo_root / "src") not in sys.path:
-    sys.path.insert(0, str(repo_root / "src"))
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
 import app_gradio
-from dinodental.models.caries_detector import CariesDinoV3Detector
-from dinodental.models.sam_segmenter import SamToothSegmenter
+from caries import CariesDinoV3Detector
+from sam import SamToothSegmenter
 from dinodental.models.tooth_pipeline import ToothFdiPipeline
-from dinodental.models.yolo_detector import ToothDetection, ToothDetectionResult, YoloToothDetector
+from yolo import ToothDetection, ToothDetectionResult, YoloToothDetector
 from dinodental.pipeline import DinoDentalPipeline
 from dinodental.postprocess.rules import PostProcessParams
 

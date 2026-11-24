@@ -113,7 +113,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             category="yolo",
             destination_path="yolo/config.yaml",
             candidate_sources=[
-                REPO_ROOT / "src" / "dinodental" / "models" / "yolo" / "configs" / "yolo_unified_32class.yaml",
+                REPO_ROOT / "yolo" / "configs" / "yolo_unified_32class.yaml",
                 REPO_ROOT / "configs" / "yolo_unified_32class.yaml",
             ],
             description="Unified 32-Class FDI Taxonomy Configuration",
@@ -136,7 +136,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             category="sam",
             destination_path="sam/postprocessing.yaml",
             candidate_sources=[
-                REPO_ROOT / "src" / "dinodental" / "models" / "sam" / "configs" / "postprocessing.yaml",
+                REPO_ROOT / "sam" / "configs" / "postprocessing.yaml",
                 REPO_ROOT / "configs" / "postprocessing.yaml",
             ],
             description="Clinical Postprocessing Morphology & Parabolic Arch Rules Configuration",
@@ -161,7 +161,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             candidate_sources=[
                 weights_root / "teethsam" / "teethsam.pth",
                 Path("/nfs/slurm/alexgp008/DinoDental/weights/teethsam/teethsam.pth"),
-                Path("/nfs/slurm/alexgp008/DinoDental/src/dinodental/surface3d/teethsam/checkpoints/teethsam.pth"),
+                Path("/nfs/slurm/alexgp008/DinoDental/dinodental/surface3d/teethsam/checkpoints/teethsam.pth"),
             ],
             description="AAAI-2026 3DTeethSAM PEGNet + SAM2 Mesh Segmentation Checkpoint",
             required_for_pipeline=False,

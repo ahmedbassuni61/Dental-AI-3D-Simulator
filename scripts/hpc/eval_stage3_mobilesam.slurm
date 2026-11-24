@@ -32,7 +32,7 @@ echo "   Comparing against Stage 2 Champion (94.62% Mean DSC Baseline)"
 echo "   Node: $(hostname) | Job ID: ${SLURM_JOB_ID} | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader)"
 echo "================================================================================="
 
-python tools/benchmarks/evaluate_mobilesam_dsc.py \
+python sam/evaluate_dsc.py \
     --weights "$WEIGHTS" \
     --views front lower upper right left \
     --test-dir /scratch/alexgp008/yolo_unified_5views/images/test \

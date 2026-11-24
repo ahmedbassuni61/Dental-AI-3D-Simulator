@@ -17,7 +17,7 @@ repo_root = get_repo_root()
 if str(repo_root / "src") not in sys.path:
     sys.path.insert(0, str(repo_root / "src"))
 
-from dinodental.models.yolo.moe import register_moe_modules
+from yolo.moe import register_moe_modules
 register_moe_modules()
 
 def check_checkpoint(ckpt_path):
