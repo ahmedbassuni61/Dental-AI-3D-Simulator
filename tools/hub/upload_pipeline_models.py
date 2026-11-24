@@ -113,6 +113,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             category="yolo",
             destination_path="yolo/config.yaml",
             candidate_sources=[
+                REPO_ROOT / "src" / "models" / "yolo" / "configs" / "yolo_unified_32class.yaml",
                 REPO_ROOT / "src" / "yolo" / "configs" / "yolo_unified_32class.yaml",
                 REPO_ROOT / "yolo" / "configs" / "yolo_unified_32class.yaml",
                 REPO_ROOT / "configs" / "yolo_unified_32class.yaml",
@@ -137,6 +138,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             category="sam",
             destination_path="sam/postprocessing.yaml",
             candidate_sources=[
+                REPO_ROOT / "src" / "models" / "sam" / "configs" / "postprocessing.yaml",
                 REPO_ROOT / "src" / "sam" / "configs" / "postprocessing.yaml",
                 REPO_ROOT / "sam" / "configs" / "postprocessing.yaml",
                 REPO_ROOT / "configs" / "postprocessing.yaml",
@@ -164,6 +166,7 @@ def get_pipeline_artifacts(weights_root: Path) -> list[ModelArtifact]:
             candidate_sources=[
                 weights_root / "teethsam" / "teethsam.pth",
                 Path("/nfs/slurm/alexgp008/DinoDental/weights/teethsam/teethsam.pth"),
+                Path("/nfs/slurm/alexgp008/DinoDental/src/models/teethsam_3d/teethsam.pth"),
                 Path("/nfs/slurm/alexgp008/DinoDental/src/surface3d/teethsam/checkpoints/teethsam.pth"),
                 Path("/nfs/slurm/alexgp008/DinoDental/dinodental/surface3d/teethsam/checkpoints/teethsam.pth"),
             ],

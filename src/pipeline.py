@@ -19,9 +19,9 @@ import cv2
 import numpy as np
 
 from .data.converter_yolo import VIEW_FDI_LABELS
-from caries import CariesDinoV3Detector, attach_faults_to_instances
-from sam import SamToothSegmenter
-from yolo import YoloToothDetector
+from .models.caries import CariesDinoV3Detector, attach_faults_to_instances
+from .models.sam import SamToothSegmenter
+from .models.yolo import YoloToothDetector
 from .models.tooth_pipeline import ToothFdiPipeline, ToothPipelinePrediction
 from .odontogram.arch import ArchAlignmentResult, estimate_arch_crowding_from_boxes
 from .odontogram.fdi import PERMANENT_TEETH_32, OdontogramStatus, analyze_odontogram

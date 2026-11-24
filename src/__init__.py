@@ -66,23 +66,30 @@ from .pipeline import (
     DentalCaseOutput,
     DinoDentalPipeline,
 )
-from caries import (
+from .models.caries import (
     CariesDinoV3Detector,
     assign_detected_faults_to_teeth,
     attach_faults_to_instances,
 )
+from . import models
 
 # Synchronize submodule aliases
 for _sub in [
     "data", "evaluation", "models", "odontogram", "postprocess",
-    "report", "surface3d", "utils", "pipeline", "yolo", "sam",
-    "caries", "detection", "teethsam_3d", "view_classifier",
+    "report", "surface3d", "utils", "pipeline", "detection",
 ]:
     _src_sub = f"{__name__}.{_sub}" if __name__ != "dinodental" else None
     if _src_sub and _src_sub in sys.modules and f"dinodental.{_sub}" not in sys.modules:
         sys.modules[f"dinodental.{_sub}"] = sys.modules[_src_sub]
     elif _sub in sys.modules and f"dinodental.{_sub}" not in sys.modules:
         sys.modules[f"dinodental.{_sub}"] = sys.modules[_sub]
+
+for _sub in ["yolo", "sam", "caries", "teethsam_3d", "view_classifier"]:
+    _m = getattr(models, f"_{_sub}", None) or getattr(models, _sub, None)
+    if _m is not None:
+        sys.modules.setdefault(_sub, _m)
+        sys.modules.setdefault(f"models.{_sub}", _m)
+        sys.modules.setdefault(f"dinodental.models.{_sub}", _m)
 
 __version__ = "0.4.0"
 
