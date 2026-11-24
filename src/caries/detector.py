@@ -68,8 +68,11 @@ class CariesDinoV3Detector:
             return Path(config_arg)
 
         candidates = [
+            self.repo_root / "src/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py",
+            Path("src/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
             self.repo_root / "detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py",
             Path("detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
+            Path("/kaggle/working/DinoDental/src/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
             Path("/kaggle/working/DinoDental/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"),
             Path("/kaggle/working/custom_caries_config.py"),
         ]
@@ -217,9 +220,13 @@ class CariesDinoV3Detector:
 
         import glob
         import sys
-        det_root = str(self.repo_root / "detection")
-        for p in (det_root, str(self.repo_root)):
-            if p not in sys.path:
+        for p in (
+            str(self.repo_root / "src" / "detection"),
+            str(self.repo_root / "detection"),
+            str(self.repo_root / "src"),
+            str(self.repo_root),
+        ):
+            if p not in sys.path and Path(p).exists():
                 sys.path.insert(0, p)
 
         dinov3_dir, pretrained_ckpt = self._resolve_dinov3_paths()

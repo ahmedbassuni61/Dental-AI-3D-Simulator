@@ -230,6 +230,18 @@ def main():
     except Exception as e:
         print(f"[Sanitizer Notice] {e}")
 
+    # Resolve config path candidates
+    if not config_path.exists():
+        for cand in [
+            repo_root / "src" / args.config,
+            repo_root / args.config,
+            repo_root / "src" / "detection" / "projects" / "ViTDet" / "dinov3" / "caxries" / "zenodo_caries_dinov3b_fasterrcnn.py",
+            repo_root / "detection" / "projects" / "ViTDet" / "dinov3" / "caxries" / "zenodo_caries_dinov3b_fasterrcnn.py",
+        ]:
+            if cand.exists():
+                config_path = cand
+                break
+
     # 1. Resolve Checkpoint (priority: best.pt, latest.pt)
     checkpoint_path = None
     if args.checkpoint:
@@ -254,14 +266,26 @@ def main():
     env = os.environ.copy()
     env["DINOV3_PATH"] = env.get("DINOV3_PATH", "/kaggle/working/dinov3")
     env["DINOV2_PATH"] = env.get("DINOV2_PATH", str(Path.home() / "dinov2"))
-    detection_dir = Path("/kaggle/working/DinoDental/detection")
-    repo_dir = Path("/kaggle/working/DinoDental")
-    if not detection_dir.exists():
-        detection_dir = Path("detection")
-        repo_dir = Path(".")
-    env["PYTHONPATH"] = f"{detection_dir}:{repo_dir}:{env.get('PYTHONPATH', '')}"
+    detection_dir = None
+    for cand in [
+        Path("/kaggle/working/DinoDental/src/detection"),
+        Path("/kaggle/working/DinoDental/detection"),
+        repo_root / "src" / "detection",
+        repo_root / "detection",
+        Path("src/detection"),
+        Path("detection"),
+    ]:
+        if cand.exists():
+            detection_dir = cand
+            break
+    if detection_dir is None:
+        detection_dir = Path("src/detection")
+    repo_dir = repo_root
+    env["PYTHONPATH"] = f"{detection_dir}:{repo_root / 'src'}:{repo_dir}:{env.get('PYTHONPATH', '')}"
 
     test_script = detection_dir / "tools" / "test.py"
+    if not test_script.exists():
+        test_script = Path("src/detection/tools/test.py")
     if not test_script.exists():
         test_script = Path("detection/tools/test.py")
 

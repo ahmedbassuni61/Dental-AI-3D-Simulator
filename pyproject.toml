@@ -40,5 +40,4 @@ telemetry = [
 dinodental-ui = "app_gradio:main"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["dinodental*", "yolo*", "sam*", "caries*", "teethsam_3d*", "view_classifier*"]
+where = ["src"]

@@ -28,8 +28,9 @@ import numpy as np
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+for p in (REPO_ROOT / "src", REPO_ROOT / "src" / "detection", REPO_ROOT / "detection", REPO_ROOT):
+    if str(p) not in sys.path and p.exists():
+        sys.path.insert(0, str(p))
 
 from dinodental.pipeline import DentalCaseOutput, DinoDentalPipeline
 

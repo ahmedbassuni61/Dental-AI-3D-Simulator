@@ -37,7 +37,7 @@ ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
 ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
 
 export DINOV3_PATH="$HOME/dinov3"
-export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:${PYTHONPATH:-}"
+export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental/src/detection:$HOME/DinoDental:${PYTHONPATH:-}"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 
 
