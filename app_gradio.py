@@ -468,7 +468,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 m_path = Path(mesh_file.name)
                 target_faces = int(target_points * 2) if target_points else 60000
 
-                caries_to_pass = carious_fdis if (img is not None) else set()
+                caries_to_pass = carious_fdis if (mode == "unified" and img is not None) else None
 
                 res_3d = segmenter.segment_and_export_unity(
                     mesh_path=m_path,
@@ -511,10 +511,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     "| :--- | :--- | :--- | :--- | :--- |",
                 ])
                 for t in teeth_list:
-                    status_badge = (
-                        "🔴 **Caries (Red)**" if t["is_caries"]
-                        else "🟢 **Healthy (Green)**"
-                    )
+                    if caries_to_pass is None:
+                        status_badge = t.get("status", "FDI Identified")
+                    else:
+                        status_badge = (
+                            "🔴 **Caries (Red)**" if t["is_caries"]
+                            else "🟢 **Healthy (Green)**"
+                        )
                     sec.append(f"| **#{t['fdi']}** | {t['name']} | {status_badge} | `{t['faces']:,}` | `o tooth_{t['fdi']}` |")
 
                 report_sections.append("\n".join(sec))

@@ -166,31 +166,81 @@ class TeethSAMInferenceEngine:
 
     @staticmethod
     def _find_default_checkpoint() -> Path:
+        repo_root = Path(__file__).resolve().parent.parent.parent
         candidates = [
-            Path("/nfs/slurm/alexgp008/DinoDental/ckpts/best.pth"),
+            repo_root / "weights" / "teethsam_3d" / "best.pth",
+            repo_root / "weights" / "3dteethsam" / "best.pth",
+            repo_root / "weights" / "teethsam" / "teethsam.pth",
+            repo_root / "weights" / "best.pth",
+            Path.home() / "ckpts" / "best.pth",
+            repo_root / "ckpts" / "best.pth",
+            Path("weights/teethsam_3d/best.pth"),
             Path("ckpts/best.pth"),
+            Path("/nfs/slurm/alexgp008/ckpts/best.pth"),
+            Path("/nfs/slurm/alexgp008/DinoDental/weights/teethsam_3d/best.pth"),
+            Path("/nfs/slurm/alexgp008/DinoDental/ckpts/best.pth"),
+            Path(r"D:\GitHub\DinoDental\weights\teethsam_3d\best.pth"),
             Path(r"D:\GitHub\DinoDental\ckpts\best.pth"),
             Path(r"D:\GitHub\3DTeethSAM\ckpts\best.pth"),
         ]
         for c in candidates:
             if c.exists():
                 return c
+
+        # Optional Hugging Face Hub fallback if hosted under ahmedbassuni61/DinoDental
+        try:
+            from huggingface_hub import HfApi, hf_hub_download
+
+            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/DinoDental")
+            files = set(HfApi().list_repo_files(repo_id=repo_id))
+            for remote_name in ("teethsam_3d/best.pth", "teethsam_3d/teethsam.pth"):
+                if remote_name in files:
+                    logger.info(f"[TeethSAM] Downloading 3D checkpoint from HF Hub: {repo_id}/{remote_name}")
+                    return Path(hf_hub_download(repo_id=repo_id, filename=remote_name))
+        except Exception as exc:
+            logger.debug(f"[TeethSAM] Hugging Face fallback skipped: {exc}")
+
         raise FileNotFoundError(
             f"3DTeethSAM checkpoint 'best.pth' not found in standard paths: {candidates}"
         )
 
     @staticmethod
     def _find_sam_checkpoint() -> Path:
+        repo_root = Path(__file__).resolve().parent.parent.parent
         candidates = [
+            repo_root / "weights" / "sam" / "sam2.1_hiera_large.pt",
+            repo_root / "weights" / "teethsam_3d" / "sam2.1_hiera_large.pt",
+            Path.home() / "ckpts" / "sam2.1_hiera_large.pt",
+            repo_root / "model" / "sam2" / "checkpoints" / "sam2.1_hiera_large.pt",
+            repo_root / "ckpts" / "sam2.1_hiera_large.pt",
+            Path("weights/sam/sam2.1_hiera_large.pt"),
+            Path("model/sam2/checkpoints/sam2.1_hiera_large.pt"),
+            Path("/nfs/slurm/alexgp008/ckpts/sam2.1_hiera_large.pt"),
+            Path("/nfs/slurm/alexgp008/DinoDental/weights/sam/sam2.1_hiera_large.pt"),
             Path("/nfs/slurm/alexgp008/DinoDental/model/sam2/checkpoints/sam2.1_hiera_large.pt"),
             Path("/nfs/slurm/alexgp008/DinoDental/ckpts/sam2.1_hiera_large.pt"),
-            Path("model/sam2/checkpoints/sam2.1_hiera_large.pt"),
+            Path(r"D:\GitHub\DinoDental\weights\sam\sam2.1_hiera_large.pt"),
             Path(r"D:\GitHub\3DTeethSAM\model\sam2\checkpoints\sam2.1_hiera_large.pt"),
         ]
         for c in candidates:
             if c.exists():
                 return c
-        return Path("model/sam2/checkpoints/sam2.1_hiera_large.pt")
+
+        try:
+            from huggingface_hub import HfApi, hf_hub_download
+
+            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/DinoDental")
+            files = set(HfApi().list_repo_files(repo_id=repo_id))
+            for remote_name in ("sam/sam2.1_hiera_large.pt", "teethsam_3d/sam2.1_hiera_large.pt"):
+                if remote_name in files:
+                    logger.info(f"[TeethSAM] Downloading SAM2 checkpoint from HF Hub: {repo_id}/{remote_name}")
+                    return Path(hf_hub_download(repo_id=repo_id, filename=remote_name))
+        except Exception as exc:
+            logger.debug(f"[TeethSAM] Hugging Face SAM2 fallback skipped: {exc}")
+
+        raise FileNotFoundError(
+            f"SAM 2.1 Hiera-Large checkpoint 'sam2.1_hiera_large.pt' not found in standard paths: {candidates}"
+        )
 
     def _load_model(self):
         logger.info(f"[TeethSAM] Loading checkpoint from: {self.checkpoint_path}")
@@ -199,8 +249,15 @@ class TeethSAMInferenceEngine:
 
         config["finetune_sam"] = False
         config["freeze_prompt_generator"] = True
-        if self.sam_checkpoint_path.exists():
-            config["sam_checkpoint"] = str(self.sam_checkpoint_path)
+        if not self.sam_checkpoint_path.exists():
+            raise FileNotFoundError(f"SAM 2.1 checkpoint not found: {self.sam_checkpoint_path}")
+        config["sam_checkpoint"] = str(self.sam_checkpoint_path)
+
+        sam_cfg_dir = TEETHSAM_DIR / "model" / "sam2" / "configs"
+        sam_cfg = str(config.get("sam_config", "sam2.1_hiera_l.yaml"))
+        if not (sam_cfg_dir / sam_cfg).exists():
+            cand_name = Path(sam_cfg).name
+            config["sam_config"] = cand_name if (sam_cfg_dir / cand_name).exists() else "sam2.1_hiera_l.yaml"
 
         model = DentalSegmentationSystem(config).to(self.device)
         model.load_state_dict(checkpoint["model_state_dict"], strict=False)

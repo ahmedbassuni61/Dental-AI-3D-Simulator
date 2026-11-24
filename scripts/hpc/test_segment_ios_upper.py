@@ -7,9 +7,9 @@ from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-REPO_ROOT = Path("/nfs/slurm/alexgp008/DinoDental")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "src" / "dinodental" / "surface3d" / "teethsam"))
+sys.path.insert(0, str(REPO_ROOT / "src" / "surface3d" / "teethsam"))
 sys.path.insert(0, str(REPO_ROOT))
 
 from dinodental.surface3d import MeshSegmenter3D

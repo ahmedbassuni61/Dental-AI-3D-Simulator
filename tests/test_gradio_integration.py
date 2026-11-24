@@ -198,6 +198,31 @@ class TestGradioAndIntegration(unittest.TestCase):
         demo = app_gradio.create_demo(device="cpu")
         self.assertIsNotNone(demo)
 
+    def test_teethsam_checkpoint_resolution(self):
+        import tempfile
+        from dinodental.surface3d.teethsam_engine import TeethSAMInferenceEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home_ckpts = tmp_path / "home" / "ckpts"
+            home_ckpts.mkdir(parents=True)
+            best_pth = home_ckpts / "best.pth"
+            sam2_pt = home_ckpts / "sam2.1_hiera_large.pt"
+            best_pth.write_bytes(b"stub-best")
+            sam2_pt.write_bytes(b"stub-sam2")
+
+            with patch.object(Path, "home", return_value=tmp_path / "home"):
+                original_exists = Path.exists
+
+                def _mock_exists(self_path: Path) -> bool:
+                    if str(self_path).startswith(str(tmp_path)):
+                        return original_exists(self_path)
+                    return False
+
+                with patch.object(Path, "exists", _mock_exists):
+                    self.assertEqual(TeethSAMInferenceEngine._find_default_checkpoint(), best_pth)
+                    self.assertEqual(TeethSAMInferenceEngine._find_sam_checkpoint(), sam2_pt)
+
 
 if __name__ == "__main__":
     unittest.main()
