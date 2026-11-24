@@ -308,7 +308,13 @@ def load_ultralytics_sam(weights: str | Path, base_sam2_weights: str = "sam2.1_t
     from ultralytics import SAM
 
     w_str = str(weights)
-    if w_str.endswith(_KNOWN_SAM_SUFFIXES):
+    # Prefer organized weights directory if candidate exists
+    for candidate in [Path(w_str), Path("weights/sam") / w_str, Path("weights") / w_str]:
+        if candidate.is_file():
+            w_str = str(candidate)
+            break
+
+    if w_str.endswith(_KNOWN_SAM_SUFFIXES) or Path(w_str).is_file():
         return SAM(w_str)
 
     w_path = Path(w_str)

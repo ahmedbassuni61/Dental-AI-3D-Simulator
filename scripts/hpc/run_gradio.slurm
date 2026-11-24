@@ -33,10 +33,7 @@ if [ -f "$HOME/.secrets.env" ]; then
 fi
 export HF_TOKEN="${HF_TOKEN:-${Hugging_face:-}}"
 
-ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
-ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
-
-export DINOV3_PATH="$HOME/dinov3"
+export DINOV3_PATH="${DINOV3_PATH:-$HOME/dinov3}"
 export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental/src/detection:$HOME/DinoDental:${PYTHONPATH:-}"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 

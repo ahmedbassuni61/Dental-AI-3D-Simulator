@@ -41,22 +41,19 @@ export HF_TOKEN="${HF_TOKEN:-${Hugging_face}}"
 mkdir -p "$HOME/DinoDental/data"
 ln -sfn "$HOME/data/caries" "$HOME/DinoDental/data/caries"
 ln -sfn "$HOME/data/caries_coco" "$HOME/DinoDental/data/caries_coco"
-ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
-ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
-
 if [ ! -d "$HOME/DinoDental/data/caries/Benchmarking Dataset" ]; then
     ln -sfn "$HOME/DinoDental/data/caries" "$HOME/DinoDental/data/caries/Benchmarking Dataset"
 fi
 
-export DINOV3_PATH="$HOME/dinov3"
-export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
+export DINOV3_PATH="${DINOV3_PATH:-$HOME/dinov3}"
+export PYTHONPATH="$HOME/DinoDental/src/detection:$HOME/DinoDental/src:$HOME/DinoDental:$PYTHONPATH"
 
-CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
-WORK_DIR="work_dirs/dinov3b_caries_zenodo"
+CONFIG="src/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
+WORK_DIR="runs/work_dirs/dinov3b_caries_zenodo"
 
 # 3. Run Benchmark Evaluation
 echo "[*] Using Python: $(which python)"
 echo "[*] Evaluating DINOv3 Caries Model..."
-python caries/evaluate_zenodo.py \
+python src/models/caries/evaluate_zenodo.py \
     --config "$CONFIG" \
     --work-dir "$WORK_DIR"

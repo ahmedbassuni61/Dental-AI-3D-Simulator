@@ -49,24 +49,21 @@ python -c "import torch; print(f'[*] Python: {torch.sys.version.split()[0]} | Py
 mkdir -p "$HOME/DinoDental/data"
 ln -sfn "$HOME/data/caries" "$HOME/DinoDental/data/caries"
 ln -sfn "$HOME/data/caries_coco" "$HOME/DinoDental/data/caries_coco"
-ln -sfn "$HOME/dinov3" "$HOME/DinoDental/dinov3"
-ln -sfn "$HOME/ckpts" "$HOME/DinoDental/ckpts"
-
 # Ensure Benchmarking Dataset directory exists
 if [ ! -d "$HOME/DinoDental/data/caries/Benchmarking Dataset" ]; then
     ln -sfn "$HOME/DinoDental/data/caries" "$HOME/DinoDental/data/caries/Benchmarking Dataset"
 fi
 
-export DINOV3_PATH="$HOME/dinov3"
-export PYTHONPATH="$HOME/DinoDental/detection:$HOME/DinoDental:$PYTHONPATH"
+export DINOV3_PATH="${DINOV3_PATH:-$HOME/dinov3}"
+export PYTHONPATH="$HOME/DinoDental/src/detection:$HOME/DinoDental/src:$HOME/DinoDental:$PYTHONPATH"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 
 # 4. Launch Training
-CONFIG="detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
-WORK_DIR="work_dirs/dinov3b_caries_zenodo"
+CONFIG="src/detection/projects/ViTDet/dinov3/caxries/zenodo_caries_dinov3b_fasterrcnn.py"
+WORK_DIR="runs/work_dirs/dinov3b_caries_zenodo"
 
 echo "[*] Launching MMDetection training with config: $CONFIG"
-python detection/tools/train.py "$CONFIG" --work-dir "$WORK_DIR" --launcher none
+python src/detection/tools/train.py "$CONFIG" --work-dir "$WORK_DIR" --launcher none
 
 echo "===================================================================="
 echo "🎉 Training Completed Successfully at $(date)"
