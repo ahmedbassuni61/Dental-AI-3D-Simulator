@@ -11,6 +11,8 @@ from dinodental.surface3d import (
     DentalGraphCutSmoother,
     FaultLifter,
     ToothProjector,
+    close_tooth_bottom,
+    export_unity_grouped_obj,
 )
 
 SAMPLE_MESH = Path(r"C:\Users\AHMED BASSUNI\Downloads\01F4JV8X_upper_unity_grouped.obj")

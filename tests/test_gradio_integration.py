@@ -223,6 +223,87 @@ class TestGradioAndIntegration(unittest.TestCase):
                     self.assertEqual(TeethSAMInferenceEngine._find_default_checkpoint(), best_pth)
                     self.assertEqual(TeethSAMInferenceEngine._find_sam_checkpoint(), sam2_pt)
 
+    def test_close_tooth_bottom_and_unity_fbx_export(self):
+        import tempfile
+        import trimesh
+        from dinodental.surface3d import close_tooth_bottom, export_unity_grouped_obj
+
+        # Build a multi-part synthetic dental arch: open gum + 2 open-bottom tooth crowns (#11 and #16)
+        dome1 = trimesh.creation.icosphere(subdivisions=2, radius=4.5)
+        dome1 = dome1.submesh([dome1.triangles_center[:, 2] > -0.5], append=True)
+        dome1.apply_translation([-5.0, 0.0, 2.0])
+
+        dome2 = trimesh.creation.icosphere(subdivisions=2, radius=5.0)
+        dome2 = dome2.submesh([dome2.triangles_center[:, 2] > -0.5], append=True)
+        dome2.apply_translation([12.0, 8.0, 2.0])
+
+        gum = trimesh.creation.box(extents=[30.0, 20.0, 2.0])
+        gum.apply_translation([3.0, 4.0, -1.0])
+
+        self.assertFalse(dome1.is_watertight)
+        self.assertFalse(dome2.is_watertight)
+
+        # Verify direct close_tooth_bottom seals open dome into watertight closed solid
+        cv, cf, stats = close_tooth_bottom(dome1.vertices, dome1.faces)
+        self.assertTrue(stats["watertight"])
+        self.assertGreater(stats["cap_faces"], 0)
+        self.assertGreater(stats["loops_closed"], 0)
+        closed_tm = trimesh.Trimesh(vertices=cv, faces=cf, process=False)
+        self.assertTrue(closed_tm.is_watertight)
+        self.assertGreater(closed_tm.volume, 0.0)
+
+        # Combine into single mesh + vertex labels (0=gum, 11, 16)
+        all_verts = np.vstack([gum.vertices, dome1.vertices, dome2.vertices])
+        off1 = len(gum.vertices)
+        off2 = off1 + len(dome1.vertices)
+        all_faces = np.vstack([gum.faces, dome1.faces + off1, dome2.faces + off2])
+        labels = np.concatenate([
+            np.zeros(len(gum.vertices), dtype=np.int32),
+            np.full(len(dome1.vertices), 11, dtype=np.int32),
+            np.full(len(dome2.vertices), 16, dtype=np.int32),
+        ])
+        combined = trimesh.Trimesh(vertices=all_verts, faces=all_faces, process=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_obj = Path(tmp) / "arch_unity_grouped.obj"
+            res = export_unity_grouped_obj(
+                mesh=combined,
+                labels=labels,
+                output_obj_path=out_obj,
+                scale_to_meters=True,
+                write_mtl=True,
+                export_glb=True,
+                export_fbx=True,
+                close_tooth_bottoms=True,
+                caries_teeth={16},
+            )
+
+            self.assertTrue(res["output_obj"].exists())
+            self.assertTrue(res["output_mtl"].exists())
+            self.assertTrue(res["output_glb"].exists())
+            self.assertTrue(res["output_fbx"].exists())
+            self.assertTrue(res["closed_teeth_watertight"]["tooth_11"])
+            self.assertTrue(res["closed_teeth_watertight"]["tooth_16"])
+
+            fbx_text = res["output_fbx"].read_text(encoding="utf-8")
+            self.assertIn("FBXVersion: 7400", fbx_text)
+            self.assertIn('"Model::gum_00", "Mesh"', fbx_text)
+            self.assertIn('"Model::tooth_11", "Mesh"', fbx_text)
+            self.assertIn('"Model::tooth_16", "Mesh"', fbx_text)
+            self.assertIn('"Geometry::tooth_11", "Mesh"', fbx_text)
+            self.assertIn('"Material::mat_tooth_16"', fbx_text)
+            self.assertIn('P: "UnitScaleFactor", "double", "Number", "",100', fbx_text)
+            self.assertIn('C: "OO",1000002,0', fbx_text)
+
+            # Verify GLB loads as multi-node scene with closed tooth sub-meshes
+            loaded_scene = trimesh.load(str(res["output_glb"]))
+            self.assertIsInstance(loaded_scene, trimesh.Scene)
+            self.assertIn("tooth_11", loaded_scene.geometry)
+            self.assertIn("tooth_16", loaded_scene.geometry)
+            self.assertIn("gum_00", loaded_scene.geometry)
+            self.assertTrue(loaded_scene.geometry["tooth_11"].is_watertight)
+            self.assertTrue(loaded_scene.geometry["tooth_16"].is_watertight)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,6 +53,8 @@ class MeshSegmenter3D:
         auto_decimate: bool = True,
         target_faces: int = 60000,
         caries_teeth: set[int] | list[int] | None = None,
+        close_tooth_bottoms: bool = True,
+        export_fbx: bool = True,
     ) -> dict[str, Any]:
         """Process 3D dental mesh and export Unity-grouped OBJ and GLB assets.
 
@@ -118,8 +120,8 @@ class MeshSegmenter3D:
             )
             logger.info("[MeshSegmenter3D] 3DTeethSAM deep learning segmentation completed successfully!")
 
-        # 3. Export Unity-ready multi-object OBJ and GLB
-        logger.info(f"[MeshSegmenter3D] Exporting Unity grouped OBJ to: {out_obj}")
+        # 3. Export Unity-ready multi-object OBJ, FBX, and GLB
+        logger.info(f"[MeshSegmenter3D] Exporting Unity grouped OBJ/FBX/GLB to: {out_obj}")
         export_summary = export_unity_grouped_obj(
             mesh=raw_mesh,
             labels=labels,
@@ -127,6 +129,8 @@ class MeshSegmenter3D:
             scale_to_meters=scale_to_meters,
             write_mtl=True,
             export_glb=True,
+            export_fbx=export_fbx,
+            close_tooth_bottoms=close_tooth_bottoms,
             caries_teeth=caries_teeth,
         )
 

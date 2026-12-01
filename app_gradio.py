@@ -421,6 +421,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             height=650,
         )
         with gr.Row():
+            out_fbx_download = gr.File(label="Download Unity Multi-Object FBX (.fbx)")
             out_obj_download = gr.File(label="Download Unity Grouped OBJ (.obj)")
             out_glb_download = gr.File(label="Download Colorized Model (.glb)")
 
@@ -459,6 +460,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             # 2. 3D Surface Mesh Segmentation & Pathology Color Mapping
             out_glb_path = None
             out_obj_path = None
+            out_fbx_path = None
             res_3d = None
 
             if mesh_file is not None and mode in ("unified", "3d_only"):
@@ -479,10 +481,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     auto_decimate=auto_decimate,
                     target_faces=target_faces,
                     caries_teeth=caries_to_pass,
+                    close_tooth_bottoms=True,
+                    export_fbx=True,
                 )
 
                 out_glb_path = str(res_3d["output_glb"])
                 out_obj_path = str(res_3d["output_obj"])
+                out_fbx_path = str(res_3d["output_fbx"]) if res_3d.get("output_fbx") else None
 
             # 3. Assemble Clinical Report
             report_sections = []
@@ -545,6 +550,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 yolo_rgb,
                 caries_rgb,
                 out_glb_path,
+                out_fbx_path,
                 out_obj_path,
                 out_glb_path,
                 combined_report,
@@ -568,6 +574,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_yolo,
             out_caries,
             out_3d_model,
+            out_fbx_download,
             out_obj_download,
             out_glb_download,
             out_report,

@@ -45,6 +45,10 @@ def main():
     print(f"Generated OBJ: {res['output_obj']}")
     print(f"Generated MTL: {res['output_mtl']}")
     print(f"Generated GLB: {res['output_glb']}")
+    print(f"Generated FBX: {res.get('output_fbx')}")
+    wt = res.get("closed_teeth_watertight", {})
+    if wt:
+        print(f"Closed Teeth Watertight: {sum(1 for v in wt.values() if v)}/{len(wt)} ({wt})")
     print("=" * 70)
 
 if __name__ == "__main__":

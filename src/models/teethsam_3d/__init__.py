@@ -18,7 +18,11 @@ from dinodental.surface3d.graph_cuts import DentalGraphCutSmoother
 from dinodental.surface3d.projector import ToothProjector
 from dinodental.surface3d.segmenter import MeshSegmenter3D
 from dinodental.surface3d.teethsam_engine import TeethSAMInferenceEngine
-from dinodental.surface3d.unity_exporter import export_unity_grouped_obj
+from dinodental.surface3d.unity_exporter import (
+    close_tooth_bottom,
+    export_unity_fbx,
+    export_unity_grouped_obj,
+)
 
 __all__ = [
     "ToothProjector",
@@ -27,6 +31,8 @@ __all__ = [
     "DentalGraphCutSmoother",
     "MeshSegmenter3D",
     "TeethSAMInferenceEngine",
+    "close_tooth_bottom",
+    "export_unity_fbx",
     "export_unity_grouped_obj",
     "UPPER_TEETH_FDI",
     "LOWER_TEETH_FDI",
