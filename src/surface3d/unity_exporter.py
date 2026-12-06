@@ -288,24 +288,29 @@ def _clean_spurious_tooth_segments(
 
         uniq_v, inv = np.unique(part_faces, return_inverse=True)
         local_f = inv.reshape(-1, 3)
-        n_v = len(uniq_v)
-        e01 = local_f[:, [0, 1]]
-        e12 = local_f[:, [1, 2]]
-        e20 = local_f[:, [2, 0]]
+        # Weld coincident vertex coordinates so un-welded STL meshes group into real components
+        tol_scale = 1e5 if in_meters else 1e2
+        coords_q = np.round(vertices[uniq_v] * tol_scale).astype(np.int64)
+        _, weld_inv = np.unique(coords_q, axis=0, return_inverse=True)
+        weld_f = weld_inv[local_f]
+        n_w = int(weld_inv.max()) + 1
+        e01 = weld_f[:, [0, 1]]
+        e12 = weld_f[:, [1, 2]]
+        e20 = weld_f[:, [2, 0]]
         edges = np.vstack([e01, e12, e20, e01[:, ::-1], e12[:, ::-1], e20[:, ::-1]])
         adj = sparse.coo_matrix(
             (np.ones(len(edges), dtype=np.int8), (edges[:, 0], edges[:, 1])),
-            shape=(n_v, n_v),
+            shape=(n_w, n_w),
         ).tocsr()
         n_comp, comp_labels = connected_components(adj, directed=False)
         if n_comp > 1:
-            face_comp = comp_labels[local_f[:, 0]]
+            face_comp = comp_labels[weld_f[:, 0]]
             counts = np.bincount(face_comp, minlength=n_comp)
             max_c = int(counts.max())
             keep_comp = counts >= max(15, int(0.15 * max_c))
-            if not np.any(keep_comp):
-                keep_comp[int(np.argmax(counts))] = True
-            drop_verts = uniq_v[~keep_comp[comp_labels]]
+            keep_comp[int(np.argmax(counts))] = True
+            drop_mask = ~keep_comp[comp_labels[weld_inv]]
+            drop_verts = uniq_v[drop_mask]
             if len(drop_verts) > 0:
                 cleaned[drop_verts] = 0
 

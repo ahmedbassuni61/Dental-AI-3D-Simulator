@@ -661,6 +661,7 @@ class ToothTemplateFuser:
                 "applied": False,
                 "reason": "template_dir_not_found",
                 "matched_teeth": [],
+                "elapsed_seconds": round(time.perf_counter() - t0, 3),
                 "per_tooth": {},
             }
 
@@ -670,6 +671,7 @@ class ToothTemplateFuser:
                 "applied": False,
                 "reason": "no_teeth_in_scan",
                 "matched_teeth": [],
+                "elapsed_seconds": round(time.perf_counter() - t0, 3),
                 "per_tooth": {},
             }
 
@@ -758,6 +760,7 @@ class ToothTemplateFuser:
                 "applied": False,
                 "reason": "no_matching_templates",
                 "matched_teeth": [],
+                "elapsed_seconds": round(time.perf_counter() - t0, 3),
                 "per_tooth": {},
             }
 
