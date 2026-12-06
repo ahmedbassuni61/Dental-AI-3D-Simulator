@@ -1,16 +1,16 @@
 """Unity Multi-Object Grouped OBJ, GLB & FBX Exporter for Segmented Dental Meshes.
 
-Exports segmented dental arches where each tooth ('tooth_11', ...) is closed
-from below (sealing open gingival/cervical base loops) and written both as:
+Exports segmented dental arches where each tooth ('tooth_11', ...) is fused with
+ToothFairy3 anatomical templates (roots, inner dentin, pulp cavity/canals) and
+written as:
 - A single multi-object FBX 7.4 ASCII file ('*_unity_grouped.fbx') with each
-  tooth and 'gum_00' as a separate clickable object & material in Unity
+  tooth layer and 'gum_00' as a separate clickable object & material in Unity
 - A grouped Wavefront OBJ ('*_unity_grouped.obj') + companion MTL
 - A colorized multi-node GLB scene ('*_unity_grouped.glb') for Gradio/WebGL
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,206 +20,13 @@ import trimesh
 
 from dinodental.surface3d.fdi_constants import (
     CARIES_FAULT_COLOR_RGB255,
+    DENTIN_COLOR_RGB255,
     FDI_COLORS_RGB255,
     GINGIVA_COLOR_RGB255,
     HEALTHY_TOOTH_COLOR_RGB255,
+    PULP_COLOR_RGB255,
 )
-
-
-def _cap_closed_loop(
-    loop: list[int],
-    verts_list: list[np.ndarray],
-    cap_faces: list[list[int]],
-    existing_face_sets: set[frozenset[int]],
-) -> int:
-    """Triangulate a single directed boundary loop using consistent outward winding.
-
-    A boundary half-edge ``u -> v`` on the shell requires the adjacent cap
-    triangle to traverse ``v -> u`` so adjacent face normals remain outward.
-    """
-    k = len(loop)
-    if k < 3:
-        return 0
-
-    if k == 3:
-        tri_key = frozenset(loop)
-        if tri_key in existing_face_sets:
-            return 0
-        cap_faces.append([loop[2], loop[1], loop[0]])
-        existing_face_sets.add(tri_key)
-        return 1
-
-    if k == 4:
-        t1 = [loop[2], loop[1], loop[0]]
-        t2 = [loop[3], loop[2], loop[0]]
-        added = 0
-        for tri in (t1, t2):
-            tri_key = frozenset(tri)
-            if tri_key not in existing_face_sets:
-                cap_faces.append(tri)
-                existing_face_sets.add(tri_key)
-                added += 1
-        return added
-
-    # Fan triangulation from the loop centroid cleanly seals arbitrary cervical rims
-    loop_coords = np.asarray([verts_list[idx] for idx in loop], dtype=np.float64)
-    center = loop_coords.mean(axis=0)
-    center_idx = len(verts_list)
-    verts_list.append(center)
-
-    for i in range(k):
-        u = loop[i]
-        v = loop[(i + 1) % k]
-        cap_faces.append([v, u, center_idx])
-    return k
-
-
-def close_tooth_bottom(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Close open bottom boundary loops of a segmented tooth sub-mesh.
-
-    Args:
-        vertices: Local vertex coordinates of shape ``(V, 3)``.
-        faces: Local triangle vertex indices of shape ``(F, 3)``.
-
-    Returns:
-        Tuple of ``(closed_vertices, closed_faces, stats)``.
-    """
-    v_arr = np.asarray(vertices, dtype=np.float64)
-    f_arr = np.asarray(faces, dtype=np.int64)
-
-    if len(v_arr) == 0 or len(f_arr) == 0:
-        return v_arr, f_arr, {"loops_closed": 0, "cap_faces": 0, "watertight": False}
-
-    # Drop degenerate triangles with repeated vertex indices
-    non_deg = (f_arr[:, 0] != f_arr[:, 1]) & (f_arr[:, 1] != f_arr[:, 2]) & (f_arr[:, 2] != f_arr[:, 0])
-    f_arr = f_arr[non_deg]
-    if len(f_arr) == 0:
-        return v_arr, f_arr, {"loops_closed": 0, "cap_faces": 0, "watertight": False}
-
-    sub = trimesh.Trimesh(vertices=v_arr, faces=f_arr, process=False)
-    orig_norm_sum = sub.face_normals.sum(axis=0)
-
-    # Normalize local winding consistency without flipping the whole crown inside out
-    trimesh.repair.fix_winding(sub)
-    if float(np.dot(sub.face_normals.sum(axis=0), orig_norm_sum)) < 0.0:
-        sub.invert()
-
-    v_clean = np.asarray(sub.vertices, dtype=np.float64)
-    f_clean = np.asarray(sub.faces, dtype=np.int64)
-
-    # Identify unpaired boundary half-edges
-    directed_counts: Counter[tuple[int, int]] = Counter()
-    for a, b, c in f_clean:
-        ia, ib, ic = int(a), int(b), int(c)
-        directed_counts[(ia, ib)] += 1
-        directed_counts[(ib, ic)] += 1
-        directed_counts[(ic, ia)] += 1
-
-    adj: dict[int, list[int]] = defaultdict(list)
-    total_boundary_edges = 0
-    for (u, v), cnt in directed_counts.items():
-        diff = cnt - directed_counts.get((v, u), 0)
-        for _ in range(max(0, diff)):
-            adj[u].append(v)
-            total_boundary_edges += 1
-
-    if total_boundary_edges == 0:
-        return v_clean, f_clean, {"loops_closed": 0, "cap_faces": 0, "watertight": bool(sub.is_watertight)}
-
-    verts_list: list[np.ndarray] = [row.copy() for row in v_clean]
-    cap_faces: list[list[int]] = []
-    existing_face_sets = {frozenset((int(a), int(b), int(c))) for a, b, c in f_clean}
-    loops_closed = 0
-
-    def _pick_next(curr_v: int, prev_v: int | None) -> int:
-        candidates = adj[curr_v]
-        if len(candidates) == 1 or prev_v is None:
-            return candidates.pop()
-        prev_dir = verts_list[curr_v] - verts_list[prev_v]
-        prev_norm = float(np.linalg.norm(prev_dir))
-        if prev_norm < 1e-12:
-            return candidates.pop()
-        prev_unit = prev_dir / prev_norm
-        best_idx = 0
-        best_dot = -2.0
-        for idx, cand_v in enumerate(candidates):
-            step = verts_list[cand_v] - verts_list[curr_v]
-            step_norm = float(np.linalg.norm(step))
-            score = float(np.dot(prev_unit, step / step_norm)) if step_norm > 1e-12 else -1.0
-            if score > best_dot:
-                best_dot = score
-                best_idx = idx
-        return candidates.pop(best_idx)
-
-    # Trace closed boundary loops (also splits figure-8 pinch cycles cleanly)
-    active_starts = list(adj.keys())
-    for start_v in active_starts:
-        while adj.get(start_v):
-            nxt = adj[start_v].pop()
-            loop: list[int] = [start_v]
-            in_loop: dict[int, int] = {start_v: 0}
-            prev_v: int | None = start_v
-            curr_v = nxt
-
-            steps = 0
-            max_steps = total_boundary_edges + 4
-            while steps < max_steps:
-                steps += 1
-                if curr_v in in_loop:
-                    cut_idx = in_loop[curr_v]
-                    cycle = loop[cut_idx:]
-                    if len(cycle) >= 3:
-                        added = _cap_closed_loop(cycle, verts_list, cap_faces, existing_face_sets)
-                        if added > 0:
-                            loops_closed += 1
-                    if cut_idx == 0:
-                        break
-                    # Trim closed sub-cycle and continue outer loop from pinch vertex
-                    for removed_v in loop[cut_idx:]:
-                        in_loop.pop(removed_v, None)
-                    loop = loop[:cut_idx]
-                    in_loop[curr_v] = len(loop)
-                    loop.append(curr_v)
-                else:
-                    in_loop[curr_v] = len(loop)
-                    loop.append(curr_v)
-
-                if not adj.get(curr_v):
-                    # Handle rare open chains that fail to close
-                    if len(loop) >= 3:
-                        added = _cap_closed_loop(loop, verts_list, cap_faces, existing_face_sets)
-                        if added > 0:
-                            loops_closed += 1
-                    break
-
-                nxt_v = _pick_next(curr_v, prev_v)
-                prev_v = curr_v
-                curr_v = nxt_v
-
-    closed_verts = np.asarray(verts_list, dtype=np.float64)
-    closed_faces = (
-        np.vstack([f_clean, np.asarray(cap_faces, dtype=np.int64)])
-        if cap_faces
-        else f_clean
-    )
-
-    closed_mesh = trimesh.Trimesh(vertices=closed_verts, faces=closed_faces, process=False)
-    if closed_mesh.is_watertight and float(closed_mesh.volume) < 0.0:
-        closed_mesh.invert()
-        closed_faces = np.asarray(closed_mesh.faces, dtype=np.int64)
-
-    return (
-        np.asarray(closed_mesh.vertices, dtype=np.float64),
-        closed_faces,
-        {
-            "loops_closed": loops_closed,
-            "cap_faces": len(cap_faces),
-            "watertight": bool(closed_mesh.is_watertight),
-        },
-    )
+from dinodental.surface3d.template_fusion import ToothTemplateFuser
 
 
 def _format_fbx_array(values: np.ndarray | list[Any], fmt: str, per_line: int = 12) -> str:
@@ -430,6 +237,27 @@ def _extract_isolated_part(
     return local_verts, local_faces
 
 
+def _part_sort_key(name: str) -> tuple[int, int, int]:
+    if name == "gum_00":
+        return (0, 0, 0)
+    if name.startswith("tooth_"):
+        parts = name.split("_")
+        try:
+            fdi = int(parts[1])
+        except (IndexError, ValueError):
+            fdi = 999
+        layer_order = 0
+        if len(parts) > 2:
+            if parts[2] == "dentin":
+                layer_order = 1
+            elif parts[2] == "pulp":
+                layer_order = 2
+            else:
+                layer_order = 3
+        return (1, fdi, layer_order)
+    return (2, 0, 0)
+
+
 def export_unity_grouped_obj(
     mesh: trimesh.Trimesh,
     labels: np.ndarray,
@@ -438,14 +266,13 @@ def export_unity_grouped_obj(
     write_mtl: bool = True,
     export_glb: bool = True,
     export_fbx: bool = True,
-    close_tooth_bottoms: bool = True,
+    fuse_templates: bool = True,
+    template_dir: str | Path | None = None,
+    arch_type: str = "upper",
+    fusion_device: str = "cpu",
     caries_teeth: set[int] | list[int] | None = None,
 ) -> dict[str, Any]:
-    """Export segmented dental mesh to Unity-ready OBJ, FBX, and GLB assets.
-
-    Each segmented tooth (``seg_id > 0``) has its open cervical base sealed
-    from below by default so every tooth forms a closed clickable solid in Unity.
-    """
+    """Export segmented dental mesh (plus optional 3-layer ToothFairy3 anatomy) to OBJ, FBX, and GLB."""
     output_obj_path = Path(output_obj_path)
     output_obj_path.parent.mkdir(parents=True, exist_ok=True)
     base_stem = output_obj_path.stem
@@ -468,30 +295,62 @@ def export_unity_grouped_obj(
     unique_ids = np.unique(labels)
     caries_set = {int(x) for x in caries_teeth} if caries_teeth is not None else None
 
-    # 2. Isolate each segment & close each tooth from below
-    exported_parts: list[dict[str, Any]] = []
-    parts_summary: dict[str, int] = {}
-    closed_watertight: dict[str, bool] = {}
-
+    # 2. Isolate each segment as a Trimesh
+    seg_meshes: dict[str, trimesh.Trimesh] = {}
     for seg_id_raw in unique_ids:
         seg_id = int(seg_id_raw)
         local_v, local_f = _extract_isolated_part(vertices, faces, seg_id, face_labels)
         if len(local_f) == 0:
             continue
+        part_name = "gum_00" if seg_id == 0 else f"tooth_{seg_id}"
+        seg_meshes[part_name] = trimesh.Trimesh(vertices=local_v, faces=local_f, process=False)
 
-        if seg_id == 0:
-            part_name = "gum_00"
+    # 3. Fuse segmented crowns with ToothFairy3 roots, dentin, and pulp cavity
+    fusion_summary: dict[str, Any] = {
+        "applied": False,
+        "reason": "disabled",
+        "matched_teeth": [],
+        "per_tooth": {},
+    }
+    if fuse_templates and seg_meshes:
+        fuser = ToothTemplateFuser(template_dir=template_dir, device=fusion_device)
+        seg_meshes, fusion_summary = fuser.fuse_arch(
+            seg_meshes,
+            arch_type=arch_type,
+            input_in_meters=None,
+        )
+
+    # 4. Assemble ordered exported parts with anatomical/diagnostic colors
+    exported_parts: list[dict[str, Any]] = []
+    parts_summary: dict[str, int] = {}
+
+    for part_name in sorted(seg_meshes.keys(), key=_part_sort_key):
+        part_mesh = seg_meshes[part_name]
+        local_v = np.asarray(part_mesh.vertices, dtype=np.float64)
+        local_f = np.asarray(part_mesh.faces, dtype=np.int64)
+        if len(local_v) == 0 or len(local_f) == 0:
+            continue
+
+        if part_name == "gum_00":
+            seg_id = 0
             col = GINGIVA_COLOR_RGB255
-        else:
-            part_name = f"tooth_{seg_id}"
-            if caries_set is not None:
+        elif part_name.startswith("tooth_"):
+            tokens = part_name.split("_")
+            try:
+                seg_id = int(tokens[1])
+            except (IndexError, ValueError):
+                seg_id = 0
+            if part_name.endswith("_dentin"):
+                col = DENTIN_COLOR_RGB255
+            elif part_name.endswith("_pulp"):
+                col = PULP_COLOR_RGB255
+            elif caries_set is not None:
                 col = CARIES_FAULT_COLOR_RGB255 if seg_id in caries_set else HEALTHY_TOOTH_COLOR_RGB255
             else:
                 col = FDI_COLORS_RGB255.get(seg_id, (230, 230, 230))
-
-            if close_tooth_bottoms:
-                local_v, local_f, cap_stats = close_tooth_bottom(local_v, local_f)
-                closed_watertight[part_name] = bool(cap_stats["watertight"])
+        else:
+            seg_id = 0
+            col = (220, 220, 220)
 
         parts_summary[part_name] = int(len(local_f))
         exported_parts.append({
@@ -502,7 +361,7 @@ def export_unity_grouped_obj(
             "color_rgb255": col,
         })
 
-    # 3. Companion .mtl material library
+    # 5. Companion .mtl material library
     if write_mtl:
         with open(mtl_path, "w", encoding="utf-8") as f_mtl:
             f_mtl.write(f"# Material Library for {output_obj_path.name}\n\n")
@@ -516,7 +375,7 @@ def export_unity_grouped_obj(
                 f_mtl.write(f"Ka {tr * 0.5:.4f} {tg * 0.5:.4f} {tb * 0.5:.4f}\n")
                 f_mtl.write(f"Ks {ks:.4f} {ks:.4f} {ks:.4f}\nNs {ns:.1f}\nillum 2\n\n")
 
-    # 4. Write Wavefront OBJ with isolated objects ('o gum_00', 'o tooth_XX')
+    # 6. Write Wavefront OBJ with isolated objects ('o gum_00', 'o tooth_XX', 'o tooth_XX_dentin', 'o tooth_XX_pulp')
     total_vertices = 0
     total_faces = 0
     with open(output_obj_path, "w", encoding="utf-8") as f_obj:
@@ -539,11 +398,11 @@ def export_unity_grouped_obj(
             total_vertices += len(p_verts)
             total_faces += len(p_faces)
 
-    # 5. Export Unity Multi-Object FBX (.fbx)
+    # 7. Export Unity Multi-Object FBX (.fbx)
     if export_fbx and exported_parts:
         export_unity_fbx(exported_parts, fbx_path, unit_scale=fbx_unit_scale)
 
-    # 6. Export multi-node colorized GLB scene for Gradio / Web viewers
+    # 8. Export multi-node colorized GLB scene for Gradio / Web viewers
     if export_glb:
         scene = trimesh.Scene()
         for part in exported_parts:
@@ -572,5 +431,6 @@ def export_unity_grouped_obj(
         "total_faces": total_faces,
         "unique_segments": [int(s) for s in unique_ids],
         "parts_summary": parts_summary,
-        "closed_teeth_watertight": closed_watertight,
+        "exported_parts": exported_parts,
+        "fusion_summary": fusion_summary,
     }

@@ -114,3 +114,5 @@ FDI_COLORS_RGB255: dict[int, tuple[int, int, int]] = {
 GINGIVA_COLOR_RGB255: tuple[int, int, int] = (220, 150, 175) # Natural gingival pink
 CARIES_FAULT_COLOR_RGB255: tuple[int, int, int] = (231, 76, 60) # High-visibility diagnostic red (pathology)
 HEALTHY_TOOTH_COLOR_RGB255: tuple[int, int, int] = (46, 204, 113) # Clinical diagnostic green (healthy)
+DENTIN_COLOR_RGB255: tuple[int, int, int] = (238, 206, 130) # Warm anatomical ivory/gold
+PULP_COLOR_RGB255: tuple[int, int, int] = (220, 45, 55) # Anatomical pulp chamber crimson

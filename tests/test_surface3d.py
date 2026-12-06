@@ -6,12 +6,15 @@ import numpy as np
 from dinodental.surface3d import (
     ALL_TEETH_FDI,
     CANONICAL_VIEWS,
+    DENTIN_COLOR_RGB255,
     FDI_COLORS_RGB255,
     FDI_NAMES,
+    PULP_COLOR_RGB255,
     DentalGraphCutSmoother,
     FaultLifter,
     ToothProjector,
-    close_tooth_bottom,
+    ToothTemplateFuser,
+    build_xray_plotly_figure,
     export_unity_grouped_obj,
 )
 
@@ -91,6 +94,133 @@ def test_graph_cut_smoother():
 
     smoothed = smoother.smooth_face_labels(mesh, labels, target_label=1, source_label=0)
     assert len(smoothed) == len(labels)
+
+
+def _create_synthetic_templates(tpl_dir: Path) -> None:
+    import json
+    import trimesh
+
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    for fdi in (11, 12, 21, 31, 32, 41):
+        outer = trimesh.creation.icosphere(subdivisions=2, radius=0.0045)
+        outer.apply_scale([1.0, 1.0, 2.2])
+        dentin = trimesh.creation.icosphere(subdivisions=2, radius=0.0033)
+        dentin.apply_scale([1.0, 1.0, 2.0])
+        pulp = trimesh.creation.icosphere(subdivisions=1, radius=0.0012)
+        pulp.apply_scale([1.0, 1.0, 1.6])
+
+        outer.export(str(tpl_dir / f"tooth_{fdi}_outer.stl"))
+        dentin.export(str(tpl_dir / f"tooth_{fdi}_dentin.stl"))
+        pulp.export(str(tpl_dir / f"tooth_{fdi}_pulp.stl"))
+
+    meta = {
+        "upper_crown_axis": [0.0, 0.0, 1.0],
+        "lower_crown_axis": [0.0, 0.0, 1.0],
+    }
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+
+def _create_synthetic_arch_scan(arch_type: str = "upper"):
+    import trimesh
+
+    gum = trimesh.creation.box(extents=[0.040, 0.025, 0.006])
+    gum.apply_translation([0.0, 0.0, -0.006])
+    fdis = [11, 12, 21] if arch_type == "upper" else [31, 32, 41]
+    xs = [-0.010, 0.0, 0.010]
+
+    parts = [gum]
+    labels_parts = [np.zeros(len(gum.vertices), dtype=np.int32)]
+    for fdi, x in zip(fdis, xs):
+        crown = trimesh.creation.icosphere(subdivisions=2, radius=0.0042)
+        crown.apply_translation([x, 0.0, 0.004])
+        parts.append(crown)
+        labels_parts.append(np.full(len(crown.vertices), fdi, dtype=np.int32))
+
+    combined = trimesh.util.concatenate(parts)
+    labels = np.concatenate(labels_parts)
+    return combined, labels, fdis
+
+
+def test_template_fusion_3layer_upper_and_lower(tmp_path):
+    """Verify 3-layer template fusion & OBJ/FBX/GLB export for both upper and lower arches."""
+    tpl_dir = tmp_path / "templates"
+    _create_synthetic_templates(tpl_dir)
+
+    assert len(DENTIN_COLOR_RGB255) == 3
+    assert len(PULP_COLOR_RGB255) == 3
+
+    for arch in ("upper", "lower"):
+        mesh, labels, fdis = _create_synthetic_arch_scan(arch)
+        out_obj = tmp_path / f"{arch}_fused.obj"
+        summary = export_unity_grouped_obj(
+            mesh=mesh,
+            labels=labels,
+            output_obj_path=out_obj,
+            scale_to_meters=True,
+            fuse_templates=True,
+            template_dir=tpl_dir,
+            arch_type=arch,
+            fusion_device="cpu",
+            caries_teeth={fdis[0]},
+        )
+
+        assert summary["fusion_summary"]["applied"] is True
+        assert out_obj.exists()
+        assert summary["output_fbx"].exists()
+        assert summary["output_glb"].exists()
+
+        obj_text = out_obj.read_text(encoding="utf-8")
+        assert "o gum_00" in obj_text
+        for fdi in fdis:
+            assert f"o tooth_{fdi}\n" in obj_text
+            assert f"o tooth_{fdi}_dentin\n" in obj_text
+            assert f"o tooth_{fdi}_pulp\n" in obj_text
+
+        fig = build_xray_plotly_figure(summary["exported_parts"], caries_teeth={fdis[0]})
+        assert len(fig.data) == len(summary["exported_parts"])
+
+
+def test_export_without_fusion(tmp_path):
+    """Verify export_unity_grouped_obj works cleanly when fuse_templates=False."""
+    mesh, labels, fdis = _create_synthetic_arch_scan("upper")
+    out_obj = tmp_path / "no_fusion.obj"
+    summary = export_unity_grouped_obj(
+        mesh=mesh,
+        labels=labels,
+        output_obj_path=out_obj,
+        scale_to_meters=True,
+        fuse_templates=False,
+    )
+    assert summary["fusion_summary"]["applied"] is False
+    obj_text = out_obj.read_text(encoding="utf-8")
+    assert "o gum_00" in obj_text
+    for fdi in fdis:
+        assert f"o tooth_{fdi}\n" in obj_text
+        assert f"_dentin" not in obj_text
+        assert f"_pulp" not in obj_text
+
+
+def test_fuser_direct_unit(tmp_path):
+    """Verify ToothTemplateFuser preserves all objects and layer counts."""
+    tpl_dir = tmp_path / "templates"
+    _create_synthetic_templates(tpl_dir)
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
+
+    import trimesh
+    gum = trimesh.creation.box(extents=[0.04, 0.02, 0.005])
+    gum.apply_translation([0.0, 0.0, -0.006])
+    t11 = trimesh.creation.icosphere(subdivisions=2, radius=0.004)
+    t11.apply_translation([-0.005, 0.0, 0.004])
+    t12 = trimesh.creation.icosphere(subdivisions=2, radius=0.004)
+    t12.apply_translation([0.005, 0.0, 0.004])
+    t21 = trimesh.creation.icosphere(subdivisions=2, radius=0.004)
+    t21.apply_translation([0.015, 0.0, 0.004])
+
+    fused, meta = fuser.fuse_arch({"gum_00": gum, "tooth_11": t11, "tooth_12": t12, "tooth_21": t21}, arch_type="upper")
+    assert meta["applied"] is True
+    for k in ("gum_00", "tooth_11", "tooth_11_dentin", "tooth_11_pulp", "tooth_12", "tooth_12_dentin", "tooth_12_pulp"):
+        assert k in fused
+        assert len(fused[k].faces) > 0
 
 
 if __name__ == "__main__":

@@ -53,7 +53,8 @@ class MeshSegmenter3D:
         auto_decimate: bool = True,
         target_faces: int = 60000,
         caries_teeth: set[int] | list[int] | None = None,
-        close_tooth_bottoms: bool = True,
+        fuse_templates: bool = True,
+        template_dir: str | Path | None = None,
         export_fbx: bool = True,
     ) -> dict[str, Any]:
         """Process 3D dental mesh and export Unity-grouped OBJ and GLB assets.
@@ -130,23 +131,33 @@ class MeshSegmenter3D:
             write_mtl=True,
             export_glb=True,
             export_fbx=export_fbx,
-            close_tooth_bottoms=close_tooth_bottoms,
+            fuse_templates=fuse_templates,
+            template_dir=template_dir,
+            arch_type=arch_type,
+            fusion_device=self.device,
             caries_teeth=caries_teeth,
         )
 
         # Detailed anatomical breakdown
         unique_ids = export_summary["unique_segments"]
         caries_set = {int(x) for x in caries_teeth} if caries_teeth is not None else None
+        fusion_per_tooth = export_summary.get("fusion_summary", {}).get("per_tooth", {})
         detected_teeth = []
         for fdi in unique_ids:
             if fdi == 0:
                 continue
             is_caries = (caries_set is not None) and (fdi in caries_set)
             status = "🔴 Caries (Red)" if is_caries else ("🟢 Healthy (Green)" if caries_set is not None else "FDI Identified")
+            t_key = f"tooth_{fdi}"
+            t_fuse = fusion_per_tooth.get(t_key, {})
             detected_teeth.append({
                 "fdi": fdi,
                 "name": FDI_NAMES.get(fdi, f"Tooth #{fdi}"),
-                "faces": export_summary["parts_summary"].get(f"tooth_{fdi}", 0),
+                "faces": export_summary["parts_summary"].get(t_key, 0),
+                "dentin_faces": export_summary["parts_summary"].get(f"{t_key}_dentin", 0),
+                "pulp_faces": export_summary["parts_summary"].get(f"{t_key}_pulp", 0),
+                "fusion_rmse_mm": t_fuse.get("rmse_mm"),
+                "fusion_fitness": t_fuse.get("fitness"),
                 "is_caries": is_caries,
                 "status": status,
             })

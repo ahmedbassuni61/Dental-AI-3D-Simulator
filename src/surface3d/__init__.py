@@ -11,12 +11,14 @@ from dinodental.surface3d.fdi_constants import (
     ALL_TEETH_FDI,
     CANONICAL_VIEWS,
     CARIES_FAULT_COLOR_RGB255,
+    DENTIN_COLOR_RGB255,
     FDI_COLORS_RGB255,
     FDI_NAMES,
     FDI_TO_LABEL,
     GINGIVA_COLOR_RGB255,
     LABEL_TO_FDI,
     LOWER_TEETH_FDI,
+    PULP_COLOR_RGB255,
     UPPER_TEETH_FDI,
     VIEW_NAME_TO_CANONICAL_INDEX,
 )
@@ -25,8 +27,11 @@ from dinodental.surface3d.graph_cuts import DentalGraphCutSmoother
 from dinodental.surface3d.projector import ToothProjector
 from dinodental.surface3d.segmenter import MeshSegmenter3D
 from dinodental.surface3d.teethsam_engine import TeethSAMInferenceEngine
+from dinodental.surface3d.template_fusion import (
+    ToothTemplateFuser,
+    build_xray_plotly_figure,
+)
 from dinodental.surface3d.unity_exporter import (
-    close_tooth_bottom,
     export_unity_fbx,
     export_unity_grouped_obj,
 )
@@ -38,7 +43,8 @@ __all__ = [
     "DentalGraphCutSmoother",
     "MeshSegmenter3D",
     "TeethSAMInferenceEngine",
-    "close_tooth_bottom",
+    "ToothTemplateFuser",
+    "build_xray_plotly_figure",
     "export_unity_fbx",
     "export_unity_grouped_obj",
     "UPPER_TEETH_FDI",
@@ -51,5 +57,7 @@ __all__ = [
     "FDI_COLORS_RGB255",
     "GINGIVA_COLOR_RGB255",
     "CARIES_FAULT_COLOR_RGB255",
+    "DENTIN_COLOR_RGB255",
+    "PULP_COLOR_RGB255",
     "VIEW_NAME_TO_CANONICAL_INDEX",
 ]

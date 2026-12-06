@@ -391,6 +391,11 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     value=True,
                     label="Scale Coordinates to Unity Meters (0.001x)",
                 )
+                in_fuse_templates = gr.Checkbox(
+                    value=True,
+                    label="🦷 Fuse ToothFairy3 Anatomy (Roots + Dentin + Pulp Cavity)",
+                    info="Fuses 3DTeethSAM crowns with aligned ToothFairy3 roots, inner dentin, and pulp cavity/canals.",
+                )
 
         # Action Buttons
         with gr.Row():
@@ -415,11 +420,17 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
 
         gr.Markdown("---")
         gr.Markdown("## 🦷 2. 3D Intraoral Digital Twin (Pathology Mapped)")
-        out_3d_model = gr.Model3D(
-            label="Interactive 3D Digital Twin (🔴 Red = Caries | 🟢 Green = Healthy | 🌸 Pink = Gingiva)",
-            display_mode="solid",
-            height=650,
-        )
+        with gr.Tabs():
+            with gr.Tab("🧊 Solid Unity Model (GLB)", id="tab_3d_solid"):
+                out_3d_model = gr.Model3D(
+                    label="Interactive 3D Digital Twin (🔴 Red = Caries | 🟢 Green = Healthy | 🌸 Pink = Gingiva)",
+                    display_mode="solid",
+                    height=650,
+                )
+            with gr.Tab("🔬 Translucent X-Ray Anatomy (Enamel + Dentin + Pulp)", id="tab_3d_xray"):
+                out_3d_xray = gr.Plot(
+                    label="Interactive Translucent 3D Anatomy (Click legend to toggle layers)",
+                )
         with gr.Row():
             out_fbx_download = gr.File(label="Download Unity Multi-Object FBX (.fbx)")
             out_obj_download = gr.File(label="Download Unity Grouped OBJ (.obj)")
@@ -433,7 +444,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         # ------------------------------------------------------------------
         # Unified Pipeline Execution Handler
         # ------------------------------------------------------------------
-        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode):
+        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode):
             if mode == "2d_only" and img is None:
                 raise gr.Error("⚠️ Please upload a 2D intraoral photograph or radiograph.")
             if mode == "3d_only" and mesh_file is None:
@@ -457,14 +468,15 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     view_label="unified",
                 )
 
-            # 2. 3D Surface Mesh Segmentation & Pathology Color Mapping
+            # 2. 3D Surface Mesh Segmentation, ToothFairy3 Template Fusion & Pathology Color Mapping
             out_glb_path = None
             out_obj_path = None
             out_fbx_path = None
+            xray_fig = None
             res_3d = None
 
             if mesh_file is not None and mode in ("unified", "3d_only"):
-                from dinodental.surface3d import MeshSegmenter3D
+                from dinodental.surface3d import MeshSegmenter3D, build_xray_plotly_figure
                 segmenter = MeshSegmenter3D(device=device)
 
                 m_path = Path(mesh_file.name)
@@ -481,13 +493,18 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     auto_decimate=auto_decimate,
                     target_faces=target_faces,
                     caries_teeth=caries_to_pass,
-                    close_tooth_bottoms=True,
+                    fuse_templates=bool(fuse_templates),
                     export_fbx=True,
                 )
 
                 out_glb_path = str(res_3d["output_glb"])
                 out_obj_path = str(res_3d["output_obj"])
                 out_fbx_path = str(res_3d["output_fbx"]) if res_3d.get("output_fbx") else None
+                if res_3d.get("exported_parts"):
+                    xray_fig = build_xray_plotly_figure(
+                        res_3d["exported_parts"],
+                        caries_teeth=caries_to_pass,
+                    )
 
             # 3. Assemble Clinical Report
             report_sections = []
@@ -498,6 +515,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 teeth_list = res_3d.get("detected_teeth", [])
                 caries_found = res_3d.get("caries_teeth_found", [])
                 healthy_found = res_3d.get("healthy_teeth_found", [])
+                fusion_info = res_3d.get("fusion_summary", {}) or {}
 
                 sec = [
                     "## 🦷 3D Intraoral Digital Twin Anatomical Segmentation",
@@ -505,6 +523,16 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     f"- **Mesh Resolution:** `{res_3d['total_vertices']:,}` vertices | `{res_3d['total_faces']:,}` faces (Decimated: `{auto_decimate}`)",
                     f"- **Gingival Palate (`gum_00`):** `{res_3d.get('gum_faces', 0):,}` faces (🌸 Natural Pink)",
                 ]
+                if fusion_info.get("applied"):
+                    sec.append(
+                        f"- **ToothFairy3 3-Layer Fusion:** ✅ Applied to `{len(fusion_info.get('matched_teeth', []))}` teeth "
+                        f"in `{fusion_info.get('elapsed_seconds', 0):.2f}s` on `{fusion_info.get('device', 'cpu')}` "
+                        f"(Outer+Roots, Dentin, Pulp Cavity)"
+                    )
+                elif fuse_templates:
+                    sec.append(
+                        f"- **ToothFairy3 3-Layer Fusion:** ⚠️ Skipped (`{fusion_info.get('reason', 'unavailable')}`)"
+                    )
                 if caries_to_pass is not None:
                     sec.append(
                         f"- **Synchronized Pathology Mapping:** 🔴 **{len(caries_found)} Caries Teeth** | 🟢 **{len(healthy_found)} Healthy Teeth**"
@@ -512,8 +540,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 sec.extend([
                     f"- **Total Segmented Teeth:** `{len(teeth_list)}` individual teeth",
                     "",
-                    "| FDI Code | Anatomical Tooth Name | 3D Clinical Status | Face Count | Unity Object Tag |",
-                    "| :--- | :--- | :--- | :--- | :--- |",
+                    "| FDI Code | Anatomical Tooth Name | 3D Clinical Status | Outer/Root Faces | Dentin Faces | Pulp Faces | ICP RMSE | Unity Object Tag |",
+                    "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |",
                 ])
                 for t in teeth_list:
                     if caries_to_pass is None:
@@ -523,7 +551,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                             "🔴 **Caries (Red)**" if t["is_caries"]
                             else "🟢 **Healthy (Green)**"
                         )
-                    sec.append(f"| **#{t['fdi']}** | {t['name']} | {status_badge} | `{t['faces']:,}` | `o tooth_{t['fdi']}` |")
+                    d_faces = t.get("dentin_faces", 0)
+                    p_faces = t.get("pulp_faces", 0)
+                    rmse_val = t.get("fusion_rmse_mm")
+                    rmse_str = f"`{rmse_val:.2f} mm`" if rmse_val is not None else "—"
+                    sec.append(
+                        f"| **#{t['fdi']}** | {t['name']} | {status_badge} | `{t['faces']:,}` | `{d_faces:,}` | `{p_faces:,}` | {rmse_str} | `o tooth_{t['fdi']}` |"
+                    )
 
                 report_sections.append("\n".join(sec))
 
@@ -541,6 +575,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     "caries_teeth_mapped": res_3d.get("caries_teeth_found", []) if res_3d else [],
                     "healthy_teeth_mapped": res_3d.get("healthy_teeth_found", []) if res_3d else [],
                     "detected_teeth": res_3d.get("detected_teeth", []) if res_3d else [],
+                    "fusion_summary": res_3d.get("fusion_summary") if res_3d else None,
                 } if res_3d else None,
             }
 
@@ -550,6 +585,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 yolo_rgb,
                 caries_rgb,
                 out_glb_path,
+                xray_fig,
                 out_fbx_path,
                 out_obj_path,
                 out_glb_path,
@@ -567,6 +603,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             in_auto_decimate,
             in_target_points,
             in_scale_unity,
+            in_fuse_templates,
         ]
         all_outputs = [
             out_sam,
@@ -574,6 +611,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_yolo,
             out_caries,
             out_3d_model,
+            out_3d_xray,
             out_fbx_download,
             out_obj_download,
             out_glb_download,
@@ -581,14 +619,14 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_json,
         ]
 
-        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="unified")
+        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="unified")
 
-        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="2d_only")
+        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="2d_only")
 
-        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, mode="3d_only")
+        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="3d_only")
 
         btn_unified.click(
             fn=_run_unified,

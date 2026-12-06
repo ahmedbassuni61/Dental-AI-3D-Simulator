@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""Selective 3-Layer ToothFairy3 Template Extractor (Outer+Roots, Dentin, Pulp Cavity).
+
+Downloads ONLY `dataset.json` and the minimal `labelsTr/ToothFairy3F_*.nii(.gz)`
+segmentation masks needed to cover all 32 permanent FDI teeth (never `imagesTr/`
+or the full dataset), extracts concentric 3-layer meshes in meters:
+  - `tooth_{fdi}_outer.stl`  (enamel + root outer surface)
+  - `tooth_{fdi}_dentin.stl` (anatomical inner dentin core)
+  - `tooth_{fdi}_pulp.stl`   (pulp chamber + root canals)
+along with `templates_meta.json` containing exact `upper_crown_axis` and
+`lower_crown_axis` vectors for arch-aware runtime registration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import trimesh
+from scipy import ndimage
+from skimage.measure import marching_cubes
+
+TARGET_FDI: list[int] = [q * 10 + t for q in (1, 2, 3, 4) for t in range(1, 9)]
+MIRROR_QUAD: dict[int, int] = {1: 2, 2: 1, 3: 4, 4: 3}
+REPLACE_WITH: dict[str, str] = {
+    "tooth_17": "tooth_16",
+    "tooth_18": "tooth_16",
+    "tooth_27": "tooth_26",
+    "tooth_28": "tooth_26",
+}
+DECIMATE_TARGETS: dict[str, int] = {
+    "outer": 6000,
+    "dentin": 4000,
+    "pulp": 2000,
+}
+
+
+def pulp_bounds(fdi: int) -> tuple[int, int]:
+    """Return (good_min, max_cap) pulp voxels by tooth type."""
+    pos = fdi % 10
+    if pos in (1, 2):
+        return (200, 650)
+    if pos in (3, 4, 5):
+        return (350, 900)
+    return (650, 1050)
+
+
+def min_outer_voxels(fdi: int) -> int:
+    """Return minimum outer tooth voxels to avoid truncated roots."""
+    pos = fdi % 10
+    if pos in (1, 2):
+        return 6000
+    if pos in (3, 4, 5):
+        return 8000
+    return 12000
+
+
+def _load_nifti(path: Path) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+    """Load NIfTI volume, affine matrix (mm), and voxel spacing (mm)."""
+    try:
+        import nibabel as nib
+
+        nii = nib.load(str(path))
+        vol = np.asarray(nii.dataobj, dtype=np.int16)
+        affine = np.asarray(nii.affine, dtype=np.float64)
+        zooms = tuple(float(z) for z in nii.header.get_zooms()[:3])
+        return vol, affine, zooms
+    except ImportError:
+        import SimpleITK as sitk
+
+        img = sitk.ReadImage(str(path))
+        vol_zyx = sitk.GetArrayFromImage(img).astype(np.int16)
+        vol = np.transpose(vol_zyx, (2, 1, 0))
+        spacing = np.asarray(img.GetSpacing(), dtype=np.float64)
+        direction = np.asarray(img.GetDirection(), dtype=np.float64).reshape(3, 3)
+        origin = np.asarray(img.GetOrigin(), dtype=np.float64)
+        # Convert ITK LPS -> RAS affine
+        lps_to_ras = np.diag([-1.0, -1.0, 1.0])
+        affine = np.eye(4, dtype=np.float64)
+        affine[:3, :3] = lps_to_ras @ (direction * spacing[None, :])
+        affine[:3, 3] = lps_to_ras @ origin
+        zooms = (float(spacing[0]), float(spacing[1]), float(spacing[2]))
+        return vol, affine, zooms
+
+
+def _mask_to_mesh_meters(
+    sub_mask: np.ndarray,
+    lo_offset: np.ndarray,
+    affine_mm: np.ndarray,
+    smooth_iters: int = 8,
+    keep_largest_only: bool = True,
+) -> trimesh.Trimesh | None:
+    """Extract a smoothed trimesh in meters from a cropped binary mask."""
+    if int(sub_mask.sum()) < 25:
+        return None
+    padded = np.pad(sub_mask.astype(np.float32), pad_width=1, mode="constant")
+    verts_local, faces, _, _ = marching_cubes(padded, level=0.5)
+    verts_vox = verts_local - 1.0 + lo_offset[None, :]
+    verts_h = np.hstack([verts_vox, np.ones((len(verts_vox), 1), dtype=np.float64)])
+    verts_m = (verts_h @ affine_mm.T)[:, :3] * 0.001
+
+    mesh = trimesh.Trimesh(vertices=verts_m, faces=faces, process=True)
+    if np.linalg.det(affine_mm[:3, :3]) < 0:
+        mesh.invert()
+
+    parts = mesh.split(only_watertight=False)
+    if len(parts) > 1:
+        if keep_largest_only:
+            mesh = max(parts, key=lambda m: len(m.faces))
+        else:
+            kept = [p for p in parts if len(p.faces) >= 25]
+            if len(kept) == 1:
+                mesh = kept[0]
+            elif len(kept) > 1:
+                mesh = trimesh.util.concatenate(kept)
+            else:
+                mesh = max(parts, key=lambda m: len(m.faces))
+
+    if smooth_iters > 0 and len(mesh.vertices) > 10:
+        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=smooth_iters)
+    mesh.fix_normals()
+    return mesh
+
+
+def _extract_dentin_mask(
+    sub_outer: np.ndarray,
+    sub_pulp: np.ndarray,
+    affine_mm: np.ndarray,
+    zooms_mm: tuple[float, float, float],
+    arch_crown_axis: np.ndarray,
+) -> np.ndarray:
+    """Compute anatomical dentin mask via 3D Euclidean distance transform from outer surface."""
+    d_mm = ndimage.distance_transform_edt(sub_outer, sampling=zooms_mm)
+
+    coords = np.argwhere(sub_outer)
+    phys_dirs = (coords @ affine_mm[:3, :3].T) @ arch_crown_axis
+    p_min = float(phys_dirs.min())
+    p_span = max(float(phys_dirs.max() - p_min), 1e-6)
+    h_vals = (phys_dirs - p_min) / p_span
+
+    # Root cementum (<=0.55): 0.35 mm -> cervical ramp -> crown enamel (>=0.72): 1.10..1.35 mm
+    t_vals = np.empty_like(h_vals, dtype=np.float32)
+    root_mask = h_vals <= 0.55
+    ramp_mask = (h_vals > 0.55) & (h_vals < 0.72)
+    crown_mask = h_vals >= 0.72
+
+    t_vals[root_mask] = 0.35
+    t_vals[ramp_mask] = 0.35 + ((h_vals[ramp_mask] - 0.55) / 0.17) * (1.10 - 0.35)
+    t_vals[crown_mask] = 1.10 + 0.25 * ((h_vals[crown_mask] - 0.72) / 0.28)
+
+    t_grid = np.zeros(sub_outer.shape, dtype=np.float32)
+    t_grid[coords[:, 0], coords[:, 1], coords[:, 2]] = t_vals
+
+    pulp_guard = ndimage.binary_dilation(sub_pulp, iterations=1) & sub_outer & (d_mm >= 0.30)
+    dentin_mask = (sub_outer & (d_mm >= t_grid)) | pulp_guard | sub_pulp
+    return dentin_mask.astype(bool)
+
+
+def _decimate_mesh(mesh: trimesh.Trimesh, target_faces: int) -> trimesh.Trimesh:
+    """Quadric-decimate mesh via Open3D (with pyfqmr fallback)."""
+    if len(mesh.faces) <= target_faces:
+        return mesh
+    try:
+        import open3d as o3d
+
+        o3d_m = o3d.geometry.TriangleMesh(
+            o3d.utility.Vector3dVector(mesh.vertices),
+            o3d.utility.Vector3iVector(mesh.faces),
+        )
+        o3d_m.remove_duplicated_vertices()
+        o3d_m.remove_duplicated_triangles()
+        o3d_m = o3d_m.simplify_quadric_decimation(target_number_of_triangles=target_faces)
+        out = trimesh.Trimesh(
+            vertices=np.asarray(o3d_m.vertices, dtype=np.float64),
+            faces=np.asarray(o3d_m.triangles, dtype=np.int64),
+            process=True,
+        )
+        out.fix_normals()
+        if len(out.faces) > 0:
+            return out
+    except Exception:
+        pass
+
+    try:
+        import pyfqmr
+
+        simplifier = pyfqmr.Simplify()
+        simplifier.setMesh(mesh.vertices, mesh.faces)
+        simplifier.simplify_mesh(target_count=target_faces, aggressiveness=7, preserve_border=True)
+        v_dec, f_dec, _ = simplifier.getMesh()
+        out = trimesh.Trimesh(
+            vertices=np.asarray(v_dec, dtype=np.float64),
+            faces=np.asarray(f_dec, dtype=np.int64),
+            process=True,
+        )
+        out.fix_normals()
+        if len(out.faces) > 0:
+            return out
+    except Exception:
+        pass
+
+    return mesh
+
+
+def _compute_arch_axis_vote(
+    vol: np.ndarray,
+    affine_mm: np.ndarray,
+    jaw_label: int,
+    fdi_lo: int,
+    fdi_hi: int,
+) -> np.ndarray | None:
+    """Compute unit direction vector from jawbone centroid to arch teeth centroid in physical space."""
+    jaw_coords = np.argwhere(vol == jaw_label)
+    teeth_coords = np.argwhere((vol >= fdi_lo) & (vol <= fdi_hi))
+    if len(jaw_coords) == 0 or len(teeth_coords) == 0:
+        return None
+    jaw_m = (np.append(jaw_coords.mean(axis=0), 1.0) @ affine_mm.T)[:3]
+    teeth_m = (np.append(teeth_coords.mean(axis=0), 1.0) @ affine_mm.T)[:3]
+    vec = teeth_m - jaw_m
+    norm = float(np.linalg.norm(vec))
+    if norm < 1e-6:
+        return None
+    return vec / norm
+
+
+def _download_selective_file(kagglehub_mod: Any, dataset: str, rel_path: str) -> str:
+    return kagglehub_mod.dataset_download(dataset, path=rel_path)
+
+
+def build_templates(
+    output_dir: Path,
+    cache_dir: Path,
+    dataset: str = "sadhvikbathini/toothfairy3-small",
+    max_cases: int = 15,
+    cleanup_cache: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Selectively fetch ToothFairy3 label masks and build 96 3-layer STL templates."""
+    meta_path = output_dir / "templates_meta.json"
+    if not force and meta_path.exists():
+        existing_stls = [
+            output_dir / f"tooth_{fdi}_{suffix}.stl"
+            for fdi in TARGET_FDI
+            for suffix in ("outer", "dentin", "pulp")
+        ]
+        if all(p.exists() and p.stat().st_size > 0 for p in existing_stls):
+            print(f"[TF3 Prep] All 96 templates + metadata already present in {output_dir}. Skipping.")
+            return json.loads(meta_path.read_text(encoding="utf-8"))
+
+    # CRITICAL: set KAGGLEHUB_CACHE before importing kagglehub so $HOME/.cache is never used
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["KAGGLEHUB_CACHE"] = str(cache_dir)
+    import kagglehub
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir = output_dir / "_raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[TF3 Prep] Fetching dataset.json from {dataset} into cache {cache_dir}...")
+    json_path = _download_selective_file(kagglehub, dataset, "dataset.json")
+    meta = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    print(f"[TF3 Prep] Loaded dataset.json ({len(meta.get('labels', {}))} labels).")
+
+    best_found: dict[int, tuple[int, int, str]] = {}
+    upper_votes: list[np.ndarray] = []
+    lower_votes: list[np.ndarray] = []
+
+    for idx in range(1, max_cases + 1):
+        if all(
+            fdi in best_found
+            and best_found[fdi][0] >= pulp_bounds(fdi)[0]
+            and best_found[fdi][1] >= min_outer_voxels(fdi)
+            for fdi in TARGET_FDI
+        ):
+            print(f"[TF3 Prep] All {len(TARGET_FDI)} teeth met quality bounds; stopping early at case {idx - 1}.")
+            break
+
+        case_id = f"ToothFairy3F_{idx:03d}"
+        lp: str | None = None
+        for ext in (".nii", ".nii.gz"):
+            try:
+                lp = _download_selective_file(kagglehub, dataset, f"labelsTr/{case_id}{ext}")
+                break
+            except Exception:
+                lp = None
+        if lp is None:
+            print(f"[TF3 Prep] {case_id}: label file unavailable, skipping.")
+            continue
+
+        vol, affine, zooms = _load_nifti(Path(lp))
+        present = set(np.unique(vol).tolist())
+
+        if len(upper_votes) < 5:
+            uv = _compute_arch_axis_vote(vol, affine, jaw_label=2, fdi_lo=11, fdi_hi=28)
+            if uv is not None:
+                upper_votes.append(uv)
+        if len(lower_votes) < 5:
+            lv = _compute_arch_axis_vote(vol, affine, jaw_label=1, fdi_lo=31, fdi_hi=48)
+            if lv is not None:
+                lower_votes.append(lv)
+
+        case_upper_axis = (
+            (np.mean(upper_votes, axis=0) / np.linalg.norm(np.mean(upper_votes, axis=0)))
+            if upper_votes
+            else np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        )
+        case_lower_axis = (
+            (np.mean(lower_votes, axis=0) / np.linalg.norm(np.mean(lower_votes, axis=0)))
+            if lower_votes
+            else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        )
+
+        updated: list[str] = []
+        for fdi in TARGET_FDI:
+            tid = fdi
+            pid = 100 + fdi
+            if tid not in present or pid not in present:
+                continue
+
+            _, hi_pulp = pulp_bounds(fdi)
+            pulp_mask = vol == pid
+            pulp_vox = int(pulp_mask.sum())
+            if pulp_vox < 50 or pulp_vox > hi_pulp:
+                continue
+
+            outer_mask = (vol == tid) | pulp_mask
+            outer_vox = int(outer_mask.sum())
+            if outer_vox < min_outer_voxels(fdi):
+                continue
+
+            prev = best_found.get(fdi)
+            if prev is not None and pulp_vox <= prev[0]:
+                continue
+
+            coords = np.argwhere(outer_mask)
+            lo = np.maximum(coords.min(axis=0) - 2, 0)
+            hi = np.minimum(coords.max(axis=0) + 3, outer_mask.shape)
+
+            sub_outer = outer_mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+            sub_pulp = pulp_mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+            arch_axis = case_upper_axis if (fdi // 10) in (1, 2) else case_lower_axis
+            sub_dentin = _extract_dentin_mask(sub_outer, sub_pulp, affine, zooms, arch_axis)
+
+            outer_mesh = _mask_to_mesh_meters(sub_outer, lo, affine, smooth_iters=10, keep_largest_only=True)
+            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=8, keep_largest_only=True)
+            pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=6, keep_largest_only=False)
+
+            if outer_mesh is None or dentin_mesh is None or pulp_mesh is None:
+                continue
+
+            # Center all three concentric layers by the EXACT same outer centroid
+            shift = outer_mesh.centroid.copy()
+            outer_mesh.apply_translation(-shift)
+            dentin_mesh.apply_translation(-shift)
+            pulp_mesh.apply_translation(-shift)
+
+            outer_mesh.export(str(raw_dir / f"tooth_{fdi}_outer.stl"))
+            dentin_mesh.export(str(raw_dir / f"tooth_{fdi}_dentin.stl"))
+            pulp_mesh.export(str(raw_dir / f"tooth_{fdi}_pulp.stl"))
+
+            best_found[fdi] = (pulp_vox, outer_vox, case_id)
+            updated.append(f"{fdi}({pulp_vox}v)")
+
+        print(f"[TF3 Prep] {case_id}: updated {len(updated):2d} teeth -> {', '.join(updated) if updated else '-'}")
+        del vol
+        gc.collect()
+
+    # Contralateral mirroring for any missing teeth (1x <-> 2x, 3x <-> 4x)
+    for fdi in TARGET_FDI:
+        if fdi in best_found:
+            continue
+        twin = MIRROR_QUAD[fdi // 10] * 10 + (fdi % 10)
+        if twin not in best_found:
+            continue
+        for suffix in ("outer", "dentin", "pulp"):
+            m = trimesh.load(str(raw_dir / f"tooth_{twin}_{suffix}.stl"), force="mesh", process=False)
+            m.vertices[:, 0] *= -1.0
+            m.invert()
+            m.fix_normals()
+            m.export(str(raw_dir / f"tooth_{fdi}_{suffix}.stl"))
+        best_found[fdi] = (best_found[twin][0], best_found[twin][1], f"mirrored_{twin}")
+        print(f"[TF3 Prep] Mirrored missing tooth_{fdi} from tooth_{twin} (outer, dentin, pulp)")
+
+    missing = [fdi for fdi in TARGET_FDI if fdi not in best_found]
+    if missing:
+        raise RuntimeError(f"Failed to extract/mirror all 32 FDI teeth; missing: {missing}")
+
+    # Decimate into final output_dir with clean molar replacement
+    face_counts: dict[str, int] = {}
+    tooth_sources: dict[str, str] = {}
+    for fdi in TARGET_FDI:
+        stem = f"tooth_{fdi}"
+        src_stem = REPLACE_WITH.get(stem, stem)
+        src_tag = best_found[fdi][2]
+        if src_stem != stem:
+            src_tag = f"{src_stem}({best_found[int(src_stem.split('_')[1])][2]})"
+        tooth_sources[stem] = src_tag
+
+        for suffix, target_faces in DECIMATE_TARGETS.items():
+            src_path = raw_dir / f"{src_stem}_{suffix}.stl"
+            dst_path = output_dir / f"{stem}_{suffix}.stl"
+            mesh = trimesh.load(str(src_path), force="mesh", process=True)
+            dec = _decimate_mesh(mesh, target_faces)
+            dec.export(str(dst_path))
+            face_counts[f"{stem}_{suffix}.stl"] = int(len(dec.faces))
+
+    upper_axis = (
+        (np.mean(upper_votes, axis=0) / np.linalg.norm(np.mean(upper_votes, axis=0)))
+        if upper_votes
+        else np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    )
+    lower_axis = (
+        (np.mean(lower_votes, axis=0) / np.linalg.norm(np.mean(lower_votes, axis=0)))
+        if lower_votes
+        else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    )
+
+    out_meta = {
+        "dataset": dataset,
+        "layers": ["outer", "dentin", "pulp"],
+        "units": "meters",
+        "upper_crown_axis": [float(x) for x in upper_axis],
+        "lower_crown_axis": [float(x) for x in lower_axis],
+        "tooth_sources": tooth_sources,
+        "face_counts": face_counts,
+    }
+    meta_path.write_text(json.dumps(out_meta, indent=2), encoding="utf-8")
+
+    # Verify all 96 STLs exist and are non-empty before removing cache
+    expected_files = [
+        output_dir / f"tooth_{fdi}_{suffix}.stl"
+        for fdi in TARGET_FDI
+        for suffix in ("outer", "dentin", "pulp")
+    ]
+    missing_out = [p.name for p in expected_files if not p.exists() or p.stat().st_size == 0]
+    if missing_out:
+        raise RuntimeError(f"Output verification failed; missing/empty STLs: {missing_out}")
+
+    if cleanup_cache:
+        if raw_dir.exists():
+            shutil.rmtree(raw_dir, ignore_errors=True)
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        print(f"[TF3 Prep] Cleaned temporary raw staging & cache dir: {cache_dir}")
+
+    print(f"[TF3 Prep] Successfully generated 96 3-layer STLs + templates_meta.json in {output_dir}")
+    return out_meta
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build selective 3-layer ToothFairy3 templates.")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("/scratch/alexgp008/toothfairy3_templates"),
+        help="Destination directory for decimated 3-layer STL templates.",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("/scratch/alexgp008/.tf3_cache"),
+        help="Temporary kagglehub cache directory inside /scratch.",
+    )
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="sadhvikbathini/toothfairy3-small",
+        help="KaggleHub dataset slug.",
+    )
+    parser.add_argument(
+        "--max-cases",
+        type=int,
+        default=15,
+        help="Maximum ToothFairy3F_XXX label cases to scan.",
+    )
+    parser.add_argument(
+        "--cleanup-cache",
+        action="store_true",
+        help="Delete temporary .nii cache and raw un-decimated meshes after verification.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild templates even if all 96 STLs already exist.",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    build_templates(
+        output_dir=args.output_dir,
+        cache_dir=args.cache_dir,
+        dataset=args.dataset,
+        max_cases=args.max_cases,
+        cleanup_cache=args.cleanup_cache,
+        force=args.force,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
