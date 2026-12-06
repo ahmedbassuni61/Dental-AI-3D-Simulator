@@ -287,24 +287,191 @@ def batched_icp_gpu(
     return R_cum, t_cum, s_cum, fitness, rmse
 
 
+def _build_crown_envelope(
+    ios_crown: trimesh.Trimesh,
+    ios_up: np.ndarray,
+    n_bins: int = 36,
+) -> dict[str, Any]:
+    """Build a tooth-local cylindrical envelope & 2D occlusal ceiling tree for `ios_crown`."""
+    from scipy.spatial import cKDTree
+
+    u = np.asarray(ios_up, dtype=np.float64)
+    u = u / max(float(np.linalg.norm(u)), 1e-12)
+    ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    if abs(float(np.dot(u, ref))) > 0.9:
+        ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    e1 = np.cross(u, ref)
+    e1 = e1 / max(float(np.linalg.norm(e1)), 1e-12)
+    e2 = np.cross(u, e1)
+
+    origin = np.asarray(ios_crown.centroid, dtype=np.float64)
+    rel = np.asarray(ios_crown.vertices, dtype=np.float64) - origin
+    x = rel @ e1
+    y = rel @ e2
+    z = rel @ u
+    r = np.hypot(x, y)
+    theta = np.arctan2(y, x)
+    bins = np.floor(((theta + np.pi) / (2.0 * np.pi)) * n_bins).astype(np.int64) % n_bins
+
+    h_rim = np.full(n_bins, np.nan, dtype=np.float64)
+    r_rim = np.full(n_bins, np.nan, dtype=np.float64)
+    r_max = np.full(n_bins, np.nan, dtype=np.float64)
+
+    for b in range(n_bins):
+        mask = bins == b
+        if not np.any(mask):
+            continue
+        zb = z[mask]
+        rb = r[mask]
+        h_rim[b] = float(np.percentile(zb, 5))
+        low = zb <= float(np.percentile(zb, 25))
+        r_rim[b] = float(np.median(rb[low])) if np.any(low) else float(np.median(rb))
+        r_max[b] = float(np.max(rb))
+
+    def _interp_circular(arr: np.ndarray, fallback: float) -> np.ndarray:
+        valid = np.nonzero(~np.isnan(arr))[0]
+        if len(valid) == 0:
+            return np.full_like(arr, fallback)
+        if len(valid) == len(arr):
+            return arr
+        xp = np.concatenate([valid - n_bins, valid, valid + n_bins]).astype(np.float64)
+        fp = np.concatenate([arr[valid], arr[valid], arr[valid]])
+        return np.interp(np.arange(n_bins, dtype=np.float64), xp, fp)
+
+    h_rim = _interp_circular(h_rim, float(np.percentile(z, 5)))
+    r_rim = _interp_circular(r_rim, float(np.median(r)))
+    r_max = _interp_circular(r_max, float(np.max(r)))
+
+    upper_mask = z >= h_rim[bins]
+    if not np.any(upper_mask):
+        upper_mask = np.ones(len(z), dtype=bool)
+    xy_upper = np.column_stack([x[upper_mask], y[upper_mask]])
+    z_upper = z[upper_mask]
+    xy_tree = cKDTree(xy_upper)
+
+    return {
+        "origin": origin,
+        "e1": e1,
+        "e2": e2,
+        "u": u,
+        "n_bins": n_bins,
+        "x": x,
+        "y": y,
+        "z": z,
+        "r": r,
+        "bins": bins,
+        "h_rim": h_rim,
+        "r_rim": r_rim,
+        "r_max": r_max,
+        "xy_tree": xy_tree,
+        "z_upper": z_upper,
+    }
+
+
+def _to_cylindrical(env: dict[str, Any], pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    rel = np.asarray(pts, dtype=np.float64) - env["origin"]
+    x = rel @ env["e1"]
+    y = rel @ env["e2"]
+    z = rel @ env["u"]
+    r = np.hypot(x, y)
+    theta = np.arctan2(y, x)
+    bins = np.floor(((theta + np.pi) / (2.0 * np.pi)) * env["n_bins"]).astype(np.int64) % env["n_bins"]
+    return x, y, z, r, bins
+
+
+def _query_occlusal_ceiling(env: dict[str, Any], pts_xy: np.ndarray) -> np.ndarray:
+    k = min(8, len(env["z_upper"]))
+    _, idxs = env["xy_tree"].query(pts_xy, k=k)
+    if k == 1:
+        return env["z_upper"][idxs]
+    return np.percentile(env["z_upper"][idxs], 25, axis=1)
+
+
+def _query_local_crown_radius(env: dict[str, Any], q_bins: np.ndarray, q_z: np.ndarray) -> np.ndarray:
+    out = env["r_rim"][q_bins].copy()
+    n_bins = env["n_bins"]
+    for idx in range(len(q_bins)):
+        b = int(q_bins[idx])
+        zv = float(q_z[idx]) - 0.0015
+        in_bin = (env["bins"] == b) & (env["z"] >= zv)
+        if np.any(in_bin):
+            out[idx] = float(np.max(env["r"][in_bin]))
+        else:
+            adj = (
+                ((env["bins"] == b) | (env["bins"] == (b - 1) % n_bins) | (env["bins"] == (b + 1) % n_bins))
+                & (env["z"] >= zv)
+            )
+            if np.any(adj):
+                out[idx] = float(np.max(env["r"][adj]))
+    return out
+
+
+def _is_valid_ios_crown(mesh: trimesh.Trimesh, ios_up: np.ndarray) -> bool:
+    """Return True only when `mesh` represents a real crown (not stray edentulous gum noise)."""
+    if len(mesh.faces) < 30 or len(mesh.vertices) < 18:
+        return False
+    u = np.asarray(ios_up, dtype=np.float64)
+    u = u / max(float(np.linalg.norm(u)), 1e-12)
+    z_proj = mesh.vertices @ u
+    height = float(z_proj.max() - z_proj.min())
+    if height < 0.0020:
+        return False
+    horiz_span = float(np.max(mesh.extents))
+    if horiz_span < 0.0030:
+        return False
+    if float(mesh.area) < 1.5e-5:
+        return False
+    return True
+
+
 def build_lower_root_fast(
     tpl_outer_aligned: trimesh.Trimesh,
     ios_crown: trimesh.Trimesh,
     ios_up: np.ndarray,
-    style: str = "full_core",
-    inset: float = 0.00015,
-) -> trimesh.Trimesh:
-    """Blend aligned template outer surface smoothly inside the real IOS crown above the gumline."""
-    ios_h = ios_crown.vertices @ ios_up
-    gumline_h = float(np.percentile(ios_h, 5))
-
+    style: str = "root_only",
+    inset: float = 0.0002,
+) -> trimesh.Trimesh | None:
+    """Extract aligned template roots strictly below the patient's local cervical rim."""
+    env = _build_crown_envelope(ios_crown, ios_up)
     m = tpl_outer_aligned.copy()
+
     if style == "root_only":
         face_centers = m.vertices[m.faces].mean(axis=1)
-        sub = fast_submesh(m, (face_centers @ ios_up) <= (gumline_h + 0.0020))
-        if sub is not None and len(sub.faces) >= 20:
-            m = sub
+        _, _, fc_z, _, fc_bins = _to_cylindrical(env, face_centers)
+        keep_faces = fc_z <= (env["h_rim"][fc_bins] + 0.0004)
+        sub = fast_submesh(m, keep_faces)
+        if sub is None or len(sub.faces) < 20:
+            return None
+        m = sub
 
+        vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
+        rim_z = env["h_rim"][vbins]
+        rim_r = env["r_rim"][vbins]
+
+        # Cap any top root-rim vertex strictly at h_rim + 0.4 mm (never poke above gumline)
+        vz = np.minimum(vz, rim_z + 0.0004)
+
+        # Tuck root collar inward inside the real IOS cervical rim
+        w = np.clip((vz - (rim_z - 0.0020)) / 0.0020, 0.0, 1.0)
+        target_r = np.maximum(rim_r - inset, 0.0003)
+        tuck = (w > 0.0) & (vr > target_r) & (vr > 1e-8)
+        if np.any(tuck):
+            new_r = vr[tuck] * (1.0 - w[tuck]) + target_r[tuck] * w[tuck]
+            scale = new_r / vr[tuck]
+            vx[tuck] *= scale
+            vy[tuck] *= scale
+
+        m.vertices = (
+            env["origin"][None, :]
+            + vx[:, None] * env["e1"][None, :]
+            + vy[:, None] * env["e2"][None, :]
+            + vz[:, None] * env["u"][None, :]
+        )
+        m.fix_normals()
+        return m
+
+    ios_h = ios_crown.vertices @ ios_up
+    gumline_h = float(np.percentile(ios_h, 5))
     face_normals = _outward_face_normals(ios_crown)
     v_h = m.vertices @ ios_up
     blend = np.clip((v_h - (gumline_h - 0.0010)) / 0.0010, 0.0, 1.0)
@@ -331,39 +498,43 @@ def clamp_dentin_inside_crown(
     ios_up: np.ndarray,
     enamel_margin: float = 0.0007,
 ) -> trimesh.Trimesh:
-    """Ensure aligned dentin remains strictly inside the real IOS crown by enamel_margin."""
+    """Clamp aligned dentin strictly inside the real IOS crown radially and below the occlusal ceiling."""
     m = dentin.copy()
     if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
         return m
 
-    ios_h = ios_crown.vertices @ ios_up
-    gumline_h = float(np.percentile(ios_h, 5))
-    occlusal_h = float(np.percentile(ios_h, 98)) - enamel_margin
+    env = _build_crown_envelope(ios_crown, ios_up)
+    vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
+    rim_z = env["h_rim"][vbins]
 
-    face_normals = _outward_face_normals(ios_crown)
-    v_h = m.vertices @ ios_up
-    blend = np.clip((v_h - (gumline_h - 0.0010)) / 0.0010, 0.0, 1.0)
-    above_mask = blend > 0.0
+    above = vz > (rim_z - 0.0010)
+    if np.any(above):
+        w = np.clip((vz[above] - (rim_z[above] - 0.0015)) / 0.0015, 0.0, 1.0)
+        r_local = _query_local_crown_radius(env, vbins[above], vz[above])
+        r_lim = np.maximum(r_local - enamel_margin, 0.0004)
+        vr_a = vr[above]
+        shrink = (vr_a > r_lim) & (vr_a > 1e-8)
+        if np.any(shrink):
+            new_r = vr_a[shrink] * (1.0 - w[shrink]) + r_lim[shrink] * w[shrink]
+            scale = new_r / vr_a[shrink]
+            vx_a = vx[above].copy()
+            vy_a = vy[above].copy()
+            vx_a[shrink] *= scale
+            vy_a[shrink] *= scale
+            vx[above] = vx_a
+            vy[above] = vy_a
 
-    if np.any(above_mask):
-        pts = m.vertices[above_mask].copy()
-        closest_pts, _, tri_ids = _nearest_surface_points(ios_crown, pts)
-        normals = face_normals[tri_ids]
-        signed_d = np.sum((pts - closest_pts) * normals, axis=1)
-        protruding = signed_d > -enamel_margin
-        if np.any(protruding):
-            w = blend[above_mask][protruding, None]
-            target = closest_pts[protruding] - normals[protruding] * enamel_margin
-            pts[protruding] = pts[protruding] * (1.0 - w) + target * w
-            m.vertices[above_mask] = pts
+        z_ceil = _query_occlusal_ceiling(env, np.column_stack([vx[above], vy[above]]))
+        global_ceil = float(np.percentile(env["z"], 98)) - enamel_margin
+        z_lim = np.minimum(z_ceil - enamel_margin, global_ceil)
+        vz[above] = np.minimum(vz[above], z_lim)
 
-    # Cap occlusal dentin height below real crown cusp tips
-    v_h_after = m.vertices @ ios_up
-    too_high = v_h_after > occlusal_h
-    if np.any(too_high):
-        excess = (v_h_after[too_high] - occlusal_h)[:, None]
-        m.vertices[too_high] -= excess * ios_up[None, :]
-
+    m.vertices = (
+        env["origin"][None, :]
+        + vx[:, None] * env["e1"][None, :]
+        + vy[:, None] * env["e2"][None, :]
+        + vz[:, None] * env["u"][None, :]
+    )
     m.fix_normals()
     return m
 
@@ -383,17 +554,43 @@ def enforce_pulp_clearance_gpu(
     if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
         return m, float("nan")
 
+    env = _build_crown_envelope(ios_crown, ios_up)
+    vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
+    rim_z = env["h_rim"][vbins]
+    above = vz > (rim_z - 0.0010)
+    if np.any(above):
+        pulp_margin_r = max(min_margin + 0.0004, 0.0010)
+        pulp_margin_z = max(min_margin + 0.0005, 0.0011)
+        r_local = _query_local_crown_radius(env, vbins[above], vz[above])
+        r_lim = np.maximum(r_local - pulp_margin_r, 0.0002)
+        vr_a = vr[above]
+        shrink = (vr_a > r_lim) & (vr_a > 1e-8)
+        if np.any(shrink):
+            scale = r_lim[shrink] / vr_a[shrink]
+            vx_a = vx[above].copy()
+            vy_a = vy[above].copy()
+            vx_a[shrink] *= scale
+            vy_a[shrink] *= scale
+            vx[above] = vx_a
+            vy[above] = vy_a
+
+        z_ceil = _query_occlusal_ceiling(env, np.column_stack([vx[above], vy[above]]))
+        global_ceil = float(np.percentile(env["z"], 98)) - pulp_margin_z
+        z_lim = np.minimum(z_ceil - pulp_margin_z, global_ceil)
+        vz[above] = np.minimum(vz[above], z_lim)
+
+        m.vertices = (
+            env["origin"][None, :]
+            + vx[:, None] * env["e1"][None, :]
+            + vy[:, None] * env["e2"][None, :]
+            + vz[:, None] * env["u"][None, :]
+        )
+
     ios_h = ios_crown.vertices @ ios_up
     cervical_h = float(np.percentile(ios_h, 10))
-    occlusal_h = float(np.percentile(ios_h, 98))
-
     in_crown = (m.vertices @ ios_up) >= cervical_h
     if not np.any(in_crown):
         return m, float("nan")
-
-    pulp_top = float((m.vertices @ ios_up).max())
-    if pulp_top > occlusal_h - 0.0010:
-        m.apply_translation(ios_up * ((occlusal_h - 0.0010) - pulp_top))
 
     p_gpu = torch.tensor(m.vertices[in_crown], device=device, dtype=torch.float32)
     min_d = float(torch.cdist(p_gpu, ios_pts_gpu).min().item())
@@ -406,6 +603,11 @@ def enforce_pulp_clearance_gpu(
         steps += 1
 
     if dentin is not None and len(dentin.vertices) > 0 and len(dentin.faces) > 0:
+        d_top = float((dentin.vertices @ env["u"]).max()) - 0.0003
+        m_proj = m.vertices @ env["u"]
+        if float(m_proj.max()) > d_top:
+            m.vertices = m.vertices - np.maximum(m_proj - d_top, 0.0)[:, None] * env["u"][None, :]
+
         dn = _outward_face_normals(dentin)
         for _ in range(3):
             closest_d, _, tri_ids = _nearest_surface_points(dentin, m.vertices)
@@ -428,7 +630,7 @@ class ToothTemplateFuser:
         crown_slice_ratio: float = 0.42,
         min_wall_margin_m: float = 0.0006,
         enamel_margin_m: float = 0.0007,
-        root_style: str = "full_core",
+        root_style: str = "root_only",
         n_coarse: int = 512,
         n_fine: int = 1024,
         yaw_angles: int = 12,
@@ -501,6 +703,9 @@ class ToothTemplateFuser:
 
         for name in sorted(tooth_keys):
             ios_mesh = work_meshes[name]
+            if not _is_valid_ios_crown(ios_mesh, ios_up):
+                logger.info(f"[TemplateFusion] Skipping {name}: insufficient crown geometry for template fusion.")
+                continue
             op = self.template_dir / f"{name}_outer.stl"
             dp = self.template_dir / f"{name}_dentin.stl"
             pp = self.template_dir / f"{name}_pulp.stl"
@@ -634,10 +839,25 @@ class ToothTemplateFuser:
                 mode_tag = "rigid"
 
             T_total = T_delta @ T_pre_list[idx]
+            ios_mesh = ios_list[idx]
+            if fit < 0.25:
+                logger.warning(f"[TemplateFusion] Low ICP fitness ({fit:.3f}) for {name}; keeping original surface only.")
+                output_meshes[name] = ios_mesh
+                per_tooth[name] = {
+                    "mode": "skipped_low_fit",
+                    "scale": round(total_scale, 3),
+                    "fitness": round(fit, 4),
+                    "rmse_mm": round(rmse * 1000.0, 3),
+                    "pulp_clearance_mm": None,
+                    "outer_faces": int(len(ios_mesh.faces)),
+                    "dentin_faces": 0,
+                    "pulp_faces": 0,
+                }
+                continue
+
             tpl_outer = tpl_outer_list[idx].copy()
             tpl_dentin = tpl_dentin_list[idx].copy() if tpl_dentin_list[idx] is not None else None
             tpl_pulp = tpl_pulp_list[idx].copy()
-            ios_mesh = ios_list[idx]
 
             tpl_outer.apply_transform(T_total)
             if tpl_dentin is not None:
@@ -659,6 +879,9 @@ class ToothTemplateFuser:
 
             if self.root_style == "replace_crown":
                 fused_outer = tpl_outer
+            elif self.root_style == "root_only":
+                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, style="root_only")
+                fused_outer = trimesh.util.concatenate([ios_mesh, ext_root]) if ext_root is not None else ios_mesh.copy()
             else:
                 ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, self.root_style)
                 fc = ext_root.vertices[ext_root.faces].mean(axis=1)
@@ -696,12 +919,13 @@ class ToothTemplateFuser:
                 m.vertices = m.vertices * 1000.0
 
         elapsed_s = time.perf_counter() - t0
+        matched = [k for k in names if per_tooth[k]["mode"] != "skipped_low_fit"]
         summary = {
-            "applied": True,
+            "applied": bool(matched),
             "device": str(self.device),
             "template_dir": str(self.template_dir),
             "arch_type": arch_type,
-            "matched_teeth": names,
+            "matched_teeth": matched,
             "elapsed_seconds": round(elapsed_s, 3),
             "per_tooth": per_tooth,
         }

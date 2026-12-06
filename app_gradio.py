@@ -421,13 +421,19 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         gr.Markdown("---")
         gr.Markdown("## 🦷 2. 3D Intraoral Digital Twin (Pathology Mapped)")
         with gr.Tabs():
-            with gr.Tab("🧊 Solid Unity Model (GLB)", id="tab_3d_solid"):
-                out_3d_model = gr.Model3D(
-                    label="Interactive 3D Digital Twin (🔴 Red = Caries | 🟢 Green = Healthy | 🌸 Pink = Gingiva)",
+            with gr.Tab("🦷 Surface Scan (FDI / Pathology)", id="tab_3d_surface"):
+                out_3d_surface = gr.Model3D(
+                    label="Original Segmented Surface Scan (FDI / Caries Colors)",
                     display_mode="solid",
                     height=650,
                 )
-            with gr.Tab("🔬 Translucent X-Ray Anatomy (Enamel + Dentin + Pulp)", id="tab_3d_xray"):
+            with gr.Tab("🧊 Fused Solid Anatomy (Surface + Roots/Dentin/Pulp)", id="tab_3d_solid"):
+                out_3d_model = gr.Model3D(
+                    label="Fused Unity Digital Twin (Original Surface Crowns + CBCT Roots, Dentin & Pulp)",
+                    display_mode="solid",
+                    height=650,
+                )
+            with gr.Tab("🔬 Translucent X-Ray Anatomy (Surface + Dentin + Pulp)", id="tab_3d_xray"):
                 out_3d_xray = gr.Plot(
                     label="Interactive Translucent 3D Anatomy (Click legend to toggle layers)",
                 )
@@ -469,11 +475,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 )
 
             # 2. 3D Surface Mesh Segmentation, ToothFairy3 Template Fusion & Pathology Color Mapping
+            out_surface_glb_path = None
             out_glb_path = None
             out_obj_path = None
             out_fbx_path = None
             xray_fig = None
             res_3d = None
+            caries_to_pass = None
 
             if mesh_file is not None and mode in ("unified", "3d_only"):
                 from dinodental.surface3d import MeshSegmenter3D, build_xray_plotly_figure
@@ -497,6 +505,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     export_fbx=True,
                 )
 
+                out_surface_glb_path = str(res_3d["output_surface_glb"]) if res_3d.get("output_surface_glb") else None
                 out_glb_path = str(res_3d["output_glb"])
                 out_obj_path = str(res_3d["output_obj"])
                 out_fbx_path = str(res_3d["output_fbx"]) if res_3d.get("output_fbx") else None
@@ -584,6 +593,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 grid_rgb,
                 yolo_rgb,
                 caries_rgb,
+                out_surface_glb_path,
                 out_glb_path,
                 xray_fig,
                 out_fbx_path,
@@ -610,6 +620,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_grid,
             out_yolo,
             out_caries,
+            out_3d_surface,
             out_3d_model,
             out_3d_xray,
             out_fbx_download,

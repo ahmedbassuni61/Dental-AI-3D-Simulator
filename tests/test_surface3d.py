@@ -105,7 +105,7 @@ def _create_synthetic_templates(tpl_dir: Path) -> None:
     import trimesh
 
     tpl_dir.mkdir(parents=True, exist_ok=True)
-    for fdi in (11, 12, 21, 31, 32, 41):
+    for fdi in (11, 12, 16, 21, 31, 32, 41):
         outer = trimesh.creation.icosphere(subdivisions=2, radius=0.0045)
         outer.apply_scale([1.0, 1.0, 2.2])
         dentin = trimesh.creation.icosphere(subdivisions=2, radius=0.0033)
@@ -172,16 +172,58 @@ def test_template_fusion_3layer_upper_and_lower(tmp_path):
         assert out_obj.exists()
         assert summary["output_fbx"].exists()
         assert summary["output_glb"].exists()
+        assert summary["output_surface_glb"].exists()
 
         obj_text = out_obj.read_text(encoding="utf-8")
         assert "o gum_00" in obj_text
+        parts_by_name = {p["name"]: p for p in summary["exported_parts"]}
+        orig_crown_top_z = 0.0082
         for fdi in fdis:
             assert f"o tooth_{fdi}\n" in obj_text
             assert f"o tooth_{fdi}_dentin\n" in obj_text
             assert f"o tooth_{fdi}_pulp\n" in obj_text
+            assert float(parts_by_name[f"tooth_{fdi}"]["vertices"][:, 2].max()) <= orig_crown_top_z + 1e-5
+            assert float(parts_by_name[f"tooth_{fdi}_dentin"]["vertices"][:, 2].max()) <= orig_crown_top_z - 0.0005
+            assert float(parts_by_name[f"tooth_{fdi}_pulp"]["vertices"][:, 2].max()) <= orig_crown_top_z - 0.0008
 
         fig = build_xray_plotly_figure(summary["exported_parts"], caries_teeth={fdis[0]})
         assert len(fig.data) == len(summary["exported_parts"])
+
+
+def test_missing_tooth_noise_patch_not_fused(tmp_path):
+    """Verify tiny stray segmentation noise on an edentulous area never spawns a phantom CBCT tooth."""
+    import trimesh
+
+    tpl_dir = tmp_path / "templates"
+    _create_synthetic_templates(tpl_dir)
+    mesh, labels, fdis = _create_synthetic_arch_scan("upper")
+
+    # Add a tiny 0.5mm stray noise patch labeled as missing tooth 16 on the gum
+    noise_patch = trimesh.creation.box(extents=[0.0006, 0.0006, 0.0006])
+    noise_patch.apply_translation([-0.018, 0.0, -0.003])
+    combined = trimesh.util.concatenate([mesh, noise_patch])
+    combined_labels = np.concatenate([labels, np.full(len(noise_patch.vertices), 16, dtype=np.int32)])
+
+    out_obj = tmp_path / "missing_16.obj"
+    summary = export_unity_grouped_obj(
+        mesh=combined,
+        labels=combined_labels,
+        output_obj_path=out_obj,
+        scale_to_meters=True,
+        fuse_templates=True,
+        template_dir=tpl_dir,
+        arch_type="upper",
+        fusion_device="cpu",
+    )
+
+    obj_text = out_obj.read_text(encoding="utf-8")
+    assert "o tooth_16\n" not in obj_text
+    assert "o tooth_16_dentin\n" not in obj_text
+    assert "o tooth_16_pulp\n" not in obj_text
+    assert "tooth_16" not in summary["parts_summary"]
+    assert "tooth_16" not in summary["fusion_summary"]["matched_teeth"]
+    for fdi in fdis:
+        assert f"o tooth_{fdi}\n" in obj_text
 
 
 def test_export_without_fusion(tmp_path):

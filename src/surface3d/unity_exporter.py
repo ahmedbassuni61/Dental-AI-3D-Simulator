@@ -258,6 +258,96 @@ def _part_sort_key(name: str) -> tuple[int, int, int]:
     return (2, 0, 0)
 
 
+def _clean_spurious_tooth_segments(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    labels: np.ndarray,
+) -> np.ndarray:
+    """Reassign tiny stray noise fragments (<15% component or <3mm / <30 faces) back to gum (0)."""
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components
+
+    cleaned = np.asarray(labels, dtype=np.int32).copy()
+    if len(vertices) == 0 or len(faces) == 0:
+        return cleaned
+
+    in_meters = float(np.ptp(vertices, axis=0).max()) <= 0.5
+    min_extent = 0.0030 if in_meters else 3.0
+    min_area = 1.5e-5 if in_meters else 15.0
+
+    for seg_id_raw in np.unique(cleaned):
+        seg_id = int(seg_id_raw)
+        if seg_id <= 0:
+            continue
+
+        face_mask = np.sum(cleaned[faces] == seg_id, axis=1) >= 2
+        part_faces = faces[face_mask]
+        if len(part_faces) < 30:
+            cleaned[cleaned == seg_id] = 0
+            continue
+
+        uniq_v, inv = np.unique(part_faces, return_inverse=True)
+        local_f = inv.reshape(-1, 3)
+        n_v = len(uniq_v)
+        e01 = local_f[:, [0, 1]]
+        e12 = local_f[:, [1, 2]]
+        e20 = local_f[:, [2, 0]]
+        edges = np.vstack([e01, e12, e20, e01[:, ::-1], e12[:, ::-1], e20[:, ::-1]])
+        adj = sparse.coo_matrix(
+            (np.ones(len(edges), dtype=np.int8), (edges[:, 0], edges[:, 1])),
+            shape=(n_v, n_v),
+        ).tocsr()
+        n_comp, comp_labels = connected_components(adj, directed=False)
+        if n_comp > 1:
+            face_comp = comp_labels[local_f[:, 0]]
+            counts = np.bincount(face_comp, minlength=n_comp)
+            max_c = int(counts.max())
+            keep_comp = counts >= max(15, int(0.15 * max_c))
+            if not np.any(keep_comp):
+                keep_comp[int(np.argmax(counts))] = True
+            drop_verts = uniq_v[~keep_comp[comp_labels]]
+            if len(drop_verts) > 0:
+                cleaned[drop_verts] = 0
+
+        surviving_mask = np.sum(cleaned[faces] == seg_id, axis=1) >= 2
+        surviving_faces = faces[surviving_mask]
+        if len(surviving_faces) < 30:
+            cleaned[cleaned == seg_id] = 0
+            continue
+
+        sv = vertices[np.unique(surviving_faces)]
+        ext = float(np.ptp(sv, axis=0).max())
+        area = float(trimesh.Trimesh(vertices=vertices, faces=surviving_faces, process=False).area)
+        if ext < min_extent or area < min_area:
+            cleaned[cleaned == seg_id] = 0
+
+    return cleaned
+
+
+def _export_parts_to_glb(
+    parts: list[dict[str, Any]],
+    glb_path: Path,
+    fallback_mesh: trimesh.Trimesh,
+) -> None:
+    scene = trimesh.Scene()
+    for part in parts:
+        p_verts = part["vertices"]
+        p_faces = part["faces"]
+        col = part["color_rgb255"]
+        v_cols = np.empty((len(p_verts), 4), dtype=np.uint8)
+        v_cols[:, 0] = col[0]
+        v_cols[:, 1] = col[1]
+        v_cols[:, 2] = col[2]
+        v_cols[:, 3] = 255
+        sub_tm = trimesh.Trimesh(vertices=p_verts, faces=p_faces, process=False)
+        sub_tm.visual.vertex_colors = v_cols
+        scene.add_geometry(sub_tm, node_name=part["name"], geom_name=part["name"])
+    if len(scene.geometry) > 0:
+        scene.export(str(glb_path))
+    else:
+        fallback_mesh.export(str(glb_path))
+
+
 def export_unity_grouped_obj(
     mesh: trimesh.Trimesh,
     labels: np.ndarray,
@@ -278,6 +368,7 @@ def export_unity_grouped_obj(
     base_stem = output_obj_path.stem
     mtl_path = output_obj_path.parent / f"{base_stem}.mtl"
     glb_path = output_obj_path.parent / f"{base_stem}.glb"
+    surface_glb_path = output_obj_path.parent / f"{base_stem}_surface_fdi.glb"
     fbx_path = output_obj_path.parent / f"{base_stem}.fbx"
 
     # 1. Scale coordinates (Unity uses meters, dental scans are in mm)
@@ -291,12 +382,14 @@ def export_unity_grouped_obj(
 
     vertices = np.asarray(mesh.vertices, dtype=np.float64) * scale_factor
     faces = np.asarray(mesh.faces, dtype=np.int64)
-    face_labels = labels[faces]
-    unique_ids = np.unique(labels)
+    cleaned_labels = _clean_spurious_tooth_segments(vertices, faces, labels)
+    face_labels = cleaned_labels[faces]
+    unique_ids = np.unique(cleaned_labels)
     caries_set = {int(x) for x in caries_teeth} if caries_teeth is not None else None
 
-    # 2. Isolate each segment as a Trimesh
+    # 2. Isolate each segment as a Trimesh and snapshot original surface FDI parts
     seg_meshes: dict[str, trimesh.Trimesh] = {}
+    surface_parts: list[dict[str, Any]] = []
     for seg_id_raw in unique_ids:
         seg_id = int(seg_id_raw)
         local_v, local_f = _extract_isolated_part(vertices, faces, seg_id, face_labels)
@@ -304,6 +397,22 @@ def export_unity_grouped_obj(
             continue
         part_name = "gum_00" if seg_id == 0 else f"tooth_{seg_id}"
         seg_meshes[part_name] = trimesh.Trimesh(vertices=local_v, faces=local_f, process=False)
+        if seg_id == 0:
+            s_col = GINGIVA_COLOR_RGB255
+        elif caries_set is not None:
+            s_col = CARIES_FAULT_COLOR_RGB255 if seg_id in caries_set else HEALTHY_TOOTH_COLOR_RGB255
+        else:
+            s_col = FDI_COLORS_RGB255.get(seg_id, (230, 230, 230))
+        surface_parts.append({
+            "seg_id": seg_id,
+            "name": part_name,
+            "vertices": local_v,
+            "faces": local_f,
+            "color_rgb255": s_col,
+        })
+
+    if export_glb:
+        _export_parts_to_glb(surface_parts, surface_glb_path, mesh)
 
     # 3. Fuse segmented crowns with ToothFairy3 roots, dentin, and pulp cavity
     fusion_summary: dict[str, Any] = {
@@ -404,28 +513,13 @@ def export_unity_grouped_obj(
 
     # 8. Export multi-node colorized GLB scene for Gradio / Web viewers
     if export_glb:
-        scene = trimesh.Scene()
-        for part in exported_parts:
-            p_verts = part["vertices"]
-            p_faces = part["faces"]
-            col = part["color_rgb255"]
-            v_cols = np.empty((len(p_verts), 4), dtype=np.uint8)
-            v_cols[:, 0] = col[0]
-            v_cols[:, 1] = col[1]
-            v_cols[:, 2] = col[2]
-            v_cols[:, 3] = 255
-            sub_tm = trimesh.Trimesh(vertices=p_verts, faces=p_faces, process=False)
-            sub_tm.visual.vertex_colors = v_cols
-            scene.add_geometry(sub_tm, node_name=part["name"], geom_name=part["name"])
-        if len(scene.geometry) > 0:
-            scene.export(str(glb_path))
-        else:
-            mesh.export(str(glb_path))
+        _export_parts_to_glb(exported_parts, glb_path, mesh)
 
     return {
         "output_obj": output_obj_path,
         "output_mtl": mtl_path if write_mtl else None,
         "output_glb": glb_path if export_glb else None,
+        "output_surface_glb": surface_glb_path if export_glb else None,
         "output_fbx": fbx_path if (export_fbx and exported_parts) else None,
         "total_vertices": total_vertices,
         "total_faces": total_faces,
