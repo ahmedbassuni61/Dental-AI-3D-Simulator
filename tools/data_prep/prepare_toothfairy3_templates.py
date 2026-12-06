@@ -562,7 +562,7 @@ def build_templates(
             sub_dentin = _extract_dentin_mask(sub_outer, sub_pulp, affine, zooms, arch_axis)
 
             outer_mesh = _mask_to_mesh_meters(sub_outer, lo, affine, smooth_iters=10, keep_largest_only=True)
-            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=8, keep_largest_only=True)
+            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=8, keep_largest_only=False)
             pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=6, keep_largest_only=False)
 
             if outer_mesh is None or dentin_mesh is None or pulp_mesh is None:

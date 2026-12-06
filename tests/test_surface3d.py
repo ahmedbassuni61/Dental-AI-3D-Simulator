@@ -55,6 +55,10 @@ def test_projector_initialization():
 
 def test_fault_lifter_end_to_end(tmp_path):
     """Test full 2D-to-3D FDI fault lifting on actual dental scan."""
+    if not SAMPLE_MESH.exists():
+        import pytest
+
+        pytest.skip(f"Sample mesh not present: {SAMPLE_MESH}")
     lifter = FaultLifter(image_size=512, device="cpu", prefer_pytorch3d=False)
     mesh, v_labels, tooth_dict = lifter.load_grouped_mesh(SAMPLE_MESH)
 
