@@ -150,6 +150,64 @@ def _extract_isosurface(padded_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return verts_local, faces, True
 
 
+def _taubin_smooth_safe(
+    mesh: trimesh.Trimesh,
+    lamb: float = 0.5,
+    nu: float = 0.53,
+    iterations: int = 12,
+) -> None:
+    """Zero-drift Taubin smoothing using exact degree-normalized adjacency and centered vertices."""
+    n_verts = len(mesh.vertices)
+    if n_verts < 4 or len(mesh.faces) == 0 or iterations <= 0:
+        return
+
+    from scipy import sparse
+
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    edges = np.vstack([
+        faces[:, [0, 1]],
+        faces[:, [1, 2]],
+        faces[:, [2, 0]],
+        faces[:, [1, 0]],
+        faces[:, [2, 1]],
+        faces[:, [0, 2]],
+    ])
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    if len(edges) == 0:
+        return
+
+    # Deduplicate directed edges so non-manifold/duplicate triangles never skew weights
+    edge_keys = edges[:, 0] * n_verts + edges[:, 1]
+    _, uniq_idx = np.unique(edge_keys, return_index=True)
+    edges = edges[uniq_idx]
+
+    row_idx = edges[:, 0]
+    col_idx = edges[:, 1]
+    deg = np.bincount(row_idx, minlength=n_verts).astype(np.float64)
+
+    # Isolated vertices stay fixed via self-loop weight 1.0
+    isolated = np.nonzero(deg == 0)[0]
+    if len(isolated) > 0:
+        row_idx = np.concatenate([row_idx, isolated])
+        col_idx = np.concatenate([col_idx, isolated])
+        deg[isolated] = 1.0
+
+    weights = 1.0 / deg[row_idx]
+    A = sparse.coo_matrix((weights, (row_idx, col_idx)), shape=(n_verts, n_verts)).tocsr()
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    center = verts.mean(axis=0)
+    verts -= center
+    for idx in range(iterations):
+        dot = A.dot(verts) - verts
+        if idx % 2 == 0:
+            verts += lamb * dot
+        else:
+            verts -= nu * dot
+    verts += center
+    mesh.vertices = verts
+
+
 def _mask_to_mesh_meters(
     sub_mask: np.ndarray,
     lo_offset: np.ndarray,
@@ -185,9 +243,9 @@ def _mask_to_mesh_meters(
             else:
                 mesh = max(parts, key=lambda m: len(m.faces))
 
-    effective_smooth = max(smooth_iters, 16) if (used_voxel_surface and smooth_iters > 0) else smooth_iters
+    effective_smooth = max(smooth_iters, 14) if (used_voxel_surface and smooth_iters > 0) else smooth_iters
     if effective_smooth > 0 and len(mesh.vertices) > 10:
-        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=effective_smooth)
+        _taubin_smooth_safe(mesh, lamb=0.5, nu=0.53, iterations=effective_smooth)
     mesh.fix_normals()
     return mesh
 
@@ -279,18 +337,70 @@ def _compute_arch_axis_vote(
     fdi_lo: int,
     fdi_hi: int,
 ) -> np.ndarray | None:
-    """Compute unit direction vector from jawbone centroid to arch teeth centroid in physical space."""
+    """Compute pure vertical crown-pointing unit vector from anterior teeth or jaw-to-teeth Z sign."""
+    # Prefer direct anterior crown-vs-root span along the vertical axis (no sagittal +Y bias)
+    anteriors = [fdi_lo, fdi_lo + 1, fdi_lo + 2, fdi_lo + 10, fdi_lo + 11, fdi_lo + 12]
+    hi_spans, lo_spans, ext_votes = [], [], []
+    for fdi in anteriors:
+        pts = np.argwhere(vol == fdi)
+        if len(pts) < 100:
+            continue
+        mm = (np.hstack([pts, np.ones((len(pts), 1), dtype=np.float64)]) @ affine_mm.T)[:, :3]
+        ext = np.ptp(mm, axis=0)
+        ext_votes.append(ext)
+        ax = int(np.argmax(ext))
+        other = [a for a in range(3) if a != ax]
+        h = mm[:, ax]
+        h_min, span = float(h.min()), max(float(h.max() - h.min()), 1e-6)
+        hi = mm[(h >= h_min + 0.65 * span) & (h <= h_min + 0.90 * span)][:, other]
+        lo = mm[(h >= h_min + 0.10 * span) & (h <= h_min + 0.35 * span)][:, other]
+        if len(hi) > 10 and len(lo) > 10:
+            hi_spans.append(float(np.linalg.norm(np.ptp(hi, axis=0))))
+            lo_spans.append(float(np.linalg.norm(np.ptp(lo, axis=0))))
+
+    if ext_votes and hi_spans and lo_spans:
+        ax = int(np.argmax(np.mean(ext_votes, axis=0)))
+        vec = np.zeros(3, dtype=np.float64)
+        vec[ax] = 1.0 if np.mean(hi_spans) >= np.mean(lo_spans) else -1.0
+        return vec
+
     jaw_coords = np.argwhere(vol == jaw_label)
     teeth_coords = np.argwhere((vol >= fdi_lo) & (vol <= fdi_hi))
     if len(jaw_coords) == 0 or len(teeth_coords) == 0:
         return None
     jaw_m = (np.append(jaw_coords.mean(axis=0), 1.0) @ affine_mm.T)[:3]
     teeth_m = (np.append(teeth_coords.mean(axis=0), 1.0) @ affine_mm.T)[:3]
-    vec = teeth_m - jaw_m
-    norm = float(np.linalg.norm(vec))
-    if norm < 1e-6:
-        return None
-    return vec / norm
+    vec = np.zeros(3, dtype=np.float64)
+    vec[2] = 1.0 if (teeth_m[2] - jaw_m[2]) >= 0.0 else -1.0
+    return vec
+
+
+def _detect_arch_axis_from_stls(template_dir: Path, fdis: tuple[int, ...], default_sign: float) -> np.ndarray:
+    """Compute pure axis-aligned crown-pointing unit vector from extracted anterior STLs."""
+    anteriors = [
+        trimesh.load(str(template_dir / f"tooth_{fdi}_outer.stl"), force="mesh", process=False)
+        for fdi in fdis
+        if (template_dir / f"tooth_{fdi}_outer.stl").exists()
+    ]
+    if not anteriors:
+        return np.array([0.0, 0.0, default_sign], dtype=np.float64)
+
+    axis = int(np.argmax(np.mean([m.extents for m in anteriors], axis=0)))
+    other = [a for a in range(3) if a != axis]
+    hi_s, lo_s = [], []
+    for m in anteriors:
+        h = m.vertices[:, axis]
+        h_min, span = float(h.min()), max(float(h.max() - h.min()), 1e-8)
+        hi = m.vertices[(h >= h_min + 0.65 * span) & (h <= h_min + 0.90 * span)][:, other]
+        lo = m.vertices[(h >= h_min + 0.10 * span) & (h <= h_min + 0.35 * span)][:, other]
+        if len(hi) > 10 and len(lo) > 10:
+            hi_s.append(float(np.linalg.norm(np.ptp(hi, axis=0))))
+            lo_s.append(float(np.linalg.norm(np.ptp(lo, axis=0))))
+
+    sign = default_sign if not hi_s else (1.0 if np.mean(hi_s) >= np.mean(lo_s) else -1.0)
+    up = np.zeros(3, dtype=np.float64)
+    up[axis] = sign
+    return up
 
 
 def _download_selective_file(dataset: str, rel_path: str, cache_dir: Path) -> str:
@@ -410,14 +520,14 @@ def build_templates(
                 lower_votes.append(lv)
 
         case_upper_axis = (
-            (np.mean(upper_votes, axis=0) / np.linalg.norm(np.mean(upper_votes, axis=0)))
+            (np.mean(upper_votes, axis=0) / max(float(np.linalg.norm(np.mean(upper_votes, axis=0))), 1e-8))
             if upper_votes
-            else np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            else np.array([0.0, 0.0, 1.0], dtype=np.float64)
         )
         case_lower_axis = (
-            (np.mean(lower_votes, axis=0) / np.linalg.norm(np.mean(lower_votes, axis=0)))
+            (np.mean(lower_votes, axis=0) / max(float(np.linalg.norm(np.mean(lower_votes, axis=0))), 1e-8))
             if lower_votes
-            else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            else np.array([0.0, 0.0, -1.0], dtype=np.float64)
         )
 
         updated: list[str] = []
@@ -514,16 +624,10 @@ def build_templates(
             dec.export(str(dst_path))
             face_counts[f"{stem}_{suffix}.stl"] = int(len(dec.faces))
 
-    upper_axis = (
-        (np.mean(upper_votes, axis=0) / np.linalg.norm(np.mean(upper_votes, axis=0)))
-        if upper_votes
-        else np.array([0.0, 0.0, -1.0], dtype=np.float64)
-    )
-    lower_axis = (
-        (np.mean(lower_votes, axis=0) / np.linalg.norm(np.mean(lower_votes, axis=0)))
-        if lower_votes
-        else np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    )
+    upper_axis = _detect_arch_axis_from_stls(output_dir, (11, 12, 13, 21, 22, 23), default_sign=1.0)
+    lower_axis = _detect_arch_axis_from_stls(output_dir, (31, 32, 33, 41, 42, 43), default_sign=-1.0)
+    if float(np.dot(upper_axis, lower_axis)) > -0.9:
+        lower_axis = -upper_axis
 
     out_meta = {
         "dataset": dataset,
