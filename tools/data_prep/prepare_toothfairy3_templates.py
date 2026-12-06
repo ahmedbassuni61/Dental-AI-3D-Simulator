@@ -18,13 +18,14 @@ import gc
 import json
 import os
 import shutil
+import urllib.parse
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import trimesh
 from scipy import ndimage
-from skimage.measure import marching_cubes
 
 TARGET_FDI: list[int] = [q * 10 + t for q in (1, 2, 3, 4) for t in range(1, 9)]
 MIRROR_QUAD: dict[int, int] = {1: 2, 2: 1, 3: 4, 4: 3}
@@ -89,6 +90,66 @@ def _load_nifti(path: Path) -> tuple[np.ndarray, np.ndarray, tuple[float, float,
         return vol, affine, zooms
 
 
+def _extract_isosurface(padded_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Extract surface vertices (in padded voxel coordinates) and faces.
+
+    Uses `skimage.measure.marching_cubes` when installed, falling back to a
+    vectorized pure-NumPy boundary-voxel surface extractor otherwise.
+    """
+    try:
+        from skimage.measure import marching_cubes
+
+        verts_local, faces, _, _ = marching_cubes(padded_mask.astype(np.float32), level=0.5)
+        return np.asarray(verts_local, dtype=np.float64), np.asarray(faces, dtype=np.int64), False
+    except ImportError:
+        pass
+
+    mask = np.asarray(padded_mask, dtype=bool)
+    nx, ny, nz = mask.shape
+    ny1, nz1 = ny + 1, nz + 1
+
+    def _vid(cx: np.ndarray, cy: np.ndarray, cz: np.ndarray) -> np.ndarray:
+        return (cx * ny1 + cy) * nz1 + cz
+
+    tri_chunks: list[np.ndarray] = []
+    # Exposed boundary faces between True voxels and False neighbors
+    face_specs = [
+        # (slice_cond, dx, dy, dz, corners offsets [(ox,oy,oz) x 4])
+        (mask[:-1, :, :] & ~mask[1:, :, :], 0, 0, 0, ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))),
+        (mask[1:, :, :] & ~mask[:-1, :, :], 1, 0, 0, ((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0))),
+        (mask[:, :-1, :] & ~mask[:, 1:, :], 0, 0, 0, ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0))),
+        (mask[:, 1:, :] & ~mask[:, :-1, :], 0, 1, 0, ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1))),
+        (mask[:, :, :-1] & ~mask[:, :, 1:], 0, 0, 0, ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))),
+        (mask[:, :, 1:] & ~mask[:, :, :-1], 0, 0, 1, ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0))),
+    ]
+
+    for cond, sx, sy, sz, quad in face_specs:
+        ix, iy, iz = np.nonzero(cond)
+        if len(ix) == 0:
+            continue
+        vx, vy, vz = ix + sx, iy + sy, iz + sz
+        c0 = _vid(vx + quad[0][0], vy + quad[0][1], vz + quad[0][2])
+        c1 = _vid(vx + quad[1][0], vy + quad[1][1], vz + quad[1][2])
+        c2 = _vid(vx + quad[2][0], vy + quad[2][1], vz + quad[2][2])
+        c3 = _vid(vx + quad[3][0], vy + quad[3][1], vz + quad[3][2])
+        tri_chunks.append(np.column_stack([c0, c1, c2]))
+        tri_chunks.append(np.column_stack([c0, c2, c3]))
+
+    if not tri_chunks:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64), True
+
+    all_tris = np.vstack(tri_chunks)
+    uniq_ids, inv = np.unique(all_tris, return_inverse=True)
+    faces = inv.reshape(-1, 3)
+
+    cx = uniq_ids // (ny1 * nz1)
+    rem = uniq_ids % (ny1 * nz1)
+    cy = rem // nz1
+    cz = rem % nz1
+    verts_local = np.column_stack([cx, cy, cz]).astype(np.float64) - 0.5
+    return verts_local, faces, True
+
+
 def _mask_to_mesh_meters(
     sub_mask: np.ndarray,
     lo_offset: np.ndarray,
@@ -99,8 +160,10 @@ def _mask_to_mesh_meters(
     """Extract a smoothed trimesh in meters from a cropped binary mask."""
     if int(sub_mask.sum()) < 25:
         return None
-    padded = np.pad(sub_mask.astype(np.float32), pad_width=1, mode="constant")
-    verts_local, faces, _, _ = marching_cubes(padded, level=0.5)
+    padded = np.pad(sub_mask.astype(bool), pad_width=1, mode="constant")
+    verts_local, faces, used_voxel_surface = _extract_isosurface(padded)
+    if len(faces) == 0:
+        return None
     verts_vox = verts_local - 1.0 + lo_offset[None, :]
     verts_h = np.hstack([verts_vox, np.ones((len(verts_vox), 1), dtype=np.float64)])
     verts_m = (verts_h @ affine_mm.T)[:, :3] * 0.001
@@ -122,8 +185,9 @@ def _mask_to_mesh_meters(
             else:
                 mesh = max(parts, key=lambda m: len(m.faces))
 
-    if smooth_iters > 0 and len(mesh.vertices) > 10:
-        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=smooth_iters)
+    effective_smooth = max(smooth_iters, 16) if (used_voxel_surface and smooth_iters > 0) else smooth_iters
+    if effective_smooth > 0 and len(mesh.vertices) > 10:
+        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=effective_smooth)
     mesh.fix_normals()
     return mesh
 
@@ -229,8 +293,49 @@ def _compute_arch_axis_vote(
     return vec / norm
 
 
-def _download_selective_file(kagglehub_mod: Any, dataset: str, rel_path: str) -> str:
-    return kagglehub_mod.dataset_download(dataset, path=rel_path)
+def _download_selective_file(dataset: str, rel_path: str, cache_dir: Path) -> str:
+    """Selectively fetch a single dataset file via kagglehub or Kaggle public REST API."""
+    try:
+        import kagglehub
+
+        return kagglehub.dataset_download(dataset, path=rel_path)
+    except ImportError:
+        pass
+
+    import requests
+
+    target_path = cache_dir / rel_path
+    if target_path.exists() and target_path.stat().st_size > 0:
+        return str(target_path)
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    encoded_rel = urllib.parse.quote(rel_path, safe="")
+    url = f"https://www.kaggle.com/api/v1/datasets/download/{dataset}/{encoded_rel}"
+    part_path = target_path.with_suffix(target_path.suffix + ".part")
+
+    with requests.get(url, stream=True, timeout=180, allow_redirects=True) as resp:
+        if resp.status_code == 404:
+            raise FileNotFoundError(f"Remote dataset file not found (404): {rel_path}")
+        resp.raise_for_status()
+        with open(part_path, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+
+    with open(part_path, "rb") as f:
+        magic = f.read(2)
+
+    if magic == b"PK":
+        with zipfile.ZipFile(part_path, "r") as zf:
+            members = zf.namelist()
+            match = next((m for m in members if m == rel_path or m.endswith("/" + rel_path)), members[0])
+            with zf.open(match) as src, open(target_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        part_path.unlink(missing_ok=True)
+    else:
+        part_path.replace(target_path)
+
+    return str(target_path)
 
 
 def build_templates(
@@ -256,14 +361,13 @@ def build_templates(
     # CRITICAL: set KAGGLEHUB_CACHE before importing kagglehub so $HOME/.cache is never used
     cache_dir.mkdir(parents=True, exist_ok=True)
     os.environ["KAGGLEHUB_CACHE"] = str(cache_dir)
-    import kagglehub
 
     output_dir.mkdir(parents=True, exist_ok=True)
     raw_dir = output_dir / "_raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[TF3 Prep] Fetching dataset.json from {dataset} into cache {cache_dir}...")
-    json_path = _download_selective_file(kagglehub, dataset, "dataset.json")
+    json_path = _download_selective_file(dataset, "dataset.json", cache_dir)
     meta = json.loads(Path(json_path).read_text(encoding="utf-8"))
     print(f"[TF3 Prep] Loaded dataset.json ({len(meta.get('labels', {}))} labels).")
 
@@ -285,7 +389,7 @@ def build_templates(
         lp: str | None = None
         for ext in (".nii", ".nii.gz"):
             try:
-                lp = _download_selective_file(kagglehub, dataset, f"labelsTr/{case_id}{ext}")
+                lp = _download_selective_file(dataset, f"labelsTr/{case_id}{ext}", cache_dir)
                 break
             except Exception:
                 lp = None

@@ -2,6 +2,7 @@
 #SBATCH --job-name=prep_tf3
 #SBATCH --partition=main
 #SBATCH --nodelist=gpu3
+#SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=01:00:00
@@ -46,18 +47,6 @@ echo " Selective ToothFairy3 3-Layer Template Extraction (Outer + Dentin + Pulp)
 echo " Node: $(hostname) | Job: ${SLURM_JOB_ID:-local} | Date: $(date)"
 echo " Output: $TEMPLATE_OUT"
 echo "================================================================================"
-
-# Install only missing lightweight packages on compute node (never login node)
-MISSING_PKGS=()
-python -c "import kagglehub" 2>/dev/null || MISSING_PKGS+=("kagglehub")
-python -c "import skimage" 2>/dev/null || MISSING_PKGS+=("scikit-image")
-python -c "import nibabel" 2>/dev/null || MISSING_PKGS+=("nibabel")
-python -c "import rtree" 2>/dev/null || MISSING_PKGS+=("rtree")
-
-if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
-    echo "[*] Installing missing packages: ${MISSING_PKGS[*]}"
-    pip install --no-cache-dir --quiet "${MISSING_PKGS[@]}"
-fi
 
 python -u tools/data_prep/prepare_toothfairy3_templates.py \
     --output-dir "$TEMPLATE_OUT" \
