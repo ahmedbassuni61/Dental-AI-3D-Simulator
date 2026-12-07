@@ -404,6 +404,7 @@ def test_templates_never_protrude_above_sloped_open_crown(tmp_path):
         orig_max_z = float(orig.vertices[:, 2].max())
         env = _build_crown_envelope(orig, ios_up)
 
+        assert len(fused[name].faces) > len(orig.faces) + 50
         assert float(fused[name].vertices[:, 2].max()) <= orig_max_z + 1e-5
         assert float(fused[f"{name}_dentin"].vertices[:, 2].max()) <= orig_max_z - 0.0005
         assert float(fused[f"{name}_pulp"].vertices[:, 2].max()) <= orig_max_z - 0.0008
@@ -481,6 +482,7 @@ def test_templates_never_protrude_tilted_crown_3d(tmp_path):
         orig_f_cnt = len(orig.faces)
         orig_fn = _outward_face_normals(orig)
         orig_z_min = float(orig.vertices[:, 2].min())
+        assert len(fused_outer.faces) > orig_f_cnt + 50
 
         # Split back the root portion of fused_outer
         if len(fused_outer.faces) > orig_f_cnt:

@@ -857,6 +857,7 @@ def build_lower_root_fast(
                 return None
             m = sub2
 
+        m.merge_vertices()
         parts = m.split(only_watertight=False)
         if len(parts) > 1:
             kept_parts = [p for p in parts if len(p.faces) >= 25]
@@ -1273,9 +1274,9 @@ class ToothTemplateFuser:
             if not (op.exists() and pp.exists()):
                 continue
 
-            tpl_outer = trimesh.load(str(op), force="mesh", process=False)
-            tpl_dentin = trimesh.load(str(dp), force="mesh", process=False) if dp.exists() else None
-            tpl_pulp = trimesh.load(str(pp), force="mesh", process=False)
+            tpl_outer = trimesh.load(str(op), force="mesh", process=True)
+            tpl_dentin = trimesh.load(str(dp), force="mesh", process=True) if dp.exists() else None
+            tpl_pulp = trimesh.load(str(pp), force="mesh", process=True)
 
             if self.decimation_ratio < 0.999:
                 tpl_outer = _decimate_template_mesh(tpl_outer, self.decimation_ratio, min_faces=600)
