@@ -810,7 +810,7 @@ def build_lower_root_fast(
     if style == "root_only":
         vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
         rim_cut_all = env.get("h_rim_cut", env["h_rim"])
-        v_ok = vz <= (rim_cut_all[vbins] + 0.0003)
+        v_ok = vz <= (rim_cut_all[vbins] + 0.0006)
         keep_faces = np.all(v_ok[m.faces], axis=1)
         sub = fast_submesh(m, keep_faces)
         if sub is None or len(sub.faces) < 20:
@@ -838,17 +838,20 @@ def build_lower_root_fast(
             + vz[:, None] * env["u"][None, :]
         )
 
-        # Prune any face touching a vertex that protrudes above/through the IOS crown
-        z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
-        bad_v = (vz > (env["z_max"] - 0.0005)) | (inside & (vz > (z_top - 0.0002)))
+        # Tuck any collar vertices extending outside the crown skirt cleanly inside instead of deleting the skirt
         near_crown = np.nonzero(vz > (env["z_min"] - 0.0002))[0]
         if len(near_crown) > 0:
             closest, _, tri_ids = _nearest_surface_points(ios_crown, m.vertices[near_crown])
             fn_ios = _outward_face_normals(ios_crown)
             sd = np.sum((m.vertices[near_crown] - closest) * fn_ios[tri_ids], axis=1)
-            prot = (vz[near_crown] > (env["z_min"] + 0.0004)) & (sd > -0.0001)
+            prot = (vz[near_crown] > (env["z_min"] + 0.0004)) & (sd > -0.00015)
             if np.any(prot):
-                bad_v[near_crown[prot]] = True
+                m.vertices[near_crown[prot]] = closest[prot] - fn_ios[tri_ids[prot]] * 0.00025
+
+        # Prune any face rising above the IOS occlusal ceiling
+        vx, vy, vz, _, _ = _to_cylindrical(env, m.vertices)
+        z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+        bad_v = (vz > (env["z_max"] - 0.0005)) | (inside & (vz > (z_top - 0.0002)))
 
         if np.any(bad_v):
             keep = ~np.any(bad_v[m.faces], axis=1)
