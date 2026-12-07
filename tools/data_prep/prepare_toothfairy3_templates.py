@@ -208,21 +208,70 @@ def _taubin_smooth_safe(
     mesh.vertices = verts
 
 
+def _smooth_voxel_surface_sdf(
+    verts_local: np.ndarray,
+    padded_mask: np.ndarray,
+    sigma: float = 0.65,
+    steps: int = 5,
+    max_disp: float = 0.55,
+) -> np.ndarray:
+    """Project stepped voxel-cube vertices onto the smooth Gaussian-filtered SDF zero-isosurface."""
+    if len(verts_local) == 0 or sigma <= 0.0 or steps <= 0:
+        return verts_local
+
+    dist_in = ndimage.distance_transform_edt(padded_mask).astype(np.float32)
+    dist_out = ndimage.distance_transform_edt(~padded_mask).astype(np.float32)
+    sdf = dist_in - dist_out
+    sdf = ndimage.gaussian_filter(sdf, sigma=float(sigma))
+    gx, gy, gz = np.gradient(sdf)
+
+    v = np.asarray(verts_local, dtype=np.float64).copy()
+    for _ in range(steps):
+        coords = v.T
+        val = ndimage.map_coordinates(sdf, coords, order=1, mode="nearest")
+        grad = np.column_stack([
+            ndimage.map_coordinates(gx, coords, order=1, mode="nearest"),
+            ndimage.map_coordinates(gy, coords, order=1, mode="nearest"),
+            ndimage.map_coordinates(gz, coords, order=1, mode="nearest"),
+        ])
+        g2 = np.sum(grad * grad, axis=1) + 1e-6
+        step = np.clip(val / g2, -0.35, 0.35)
+        v = v - 0.7 * step[:, None] * grad
+
+        delta = v - verts_local
+        norms = np.linalg.norm(delta, axis=1)
+        over = norms > max_disp
+        if np.any(over):
+            v[over] = verts_local[over] + delta[over] * (max_disp / norms[over])[:, None]
+
+    return v
+
+
 def _mask_to_mesh_meters(
     sub_mask: np.ndarray,
     lo_offset: np.ndarray,
     affine_mm: np.ndarray,
-    smooth_iters: int = 8,
+    smooth_iters: int = 28,
     keep_largest_only: bool = True,
+    sdf_sigma: float = 0.65,
 ) -> trimesh.Trimesh | None:
     """Extract a smoothed trimesh in meters from a cropped binary mask."""
     if int(sub_mask.sum()) < 25:
         return None
-    padded = np.pad(sub_mask.astype(bool), pad_width=1, mode="constant")
+    pad_w = 2
+    padded = np.pad(sub_mask.astype(bool), pad_width=pad_w, mode="constant")
     verts_local, faces, used_voxel_surface = _extract_isosurface(padded)
     if len(faces) == 0:
         return None
-    verts_vox = verts_local - 1.0 + lo_offset[None, :]
+    if used_voxel_surface:
+        verts_local = _smooth_voxel_surface_sdf(
+            verts_local,
+            padded,
+            sigma=sdf_sigma,
+            steps=5,
+            max_disp=0.55,
+        )
+    verts_vox = verts_local - float(pad_w) + lo_offset[None, :]
     verts_h = np.hstack([verts_vox, np.ones((len(verts_vox), 1), dtype=np.float64)])
     verts_m = (verts_h @ affine_mm.T)[:, :3] * 0.001
 
@@ -243,7 +292,7 @@ def _mask_to_mesh_meters(
             else:
                 mesh = max(parts, key=lambda m: len(m.faces))
 
-    effective_smooth = max(smooth_iters, 14) if (used_voxel_surface and smooth_iters > 0) else smooth_iters
+    effective_smooth = max(smooth_iters, 32) if (used_voxel_surface and smooth_iters > 0) else smooth_iters
     if effective_smooth > 0 and len(mesh.vertices) > 10:
         _taubin_smooth_safe(mesh, lamb=0.5, nu=0.53, iterations=effective_smooth)
     mesh.fix_normals()
@@ -561,9 +610,9 @@ def build_templates(
             arch_axis = case_upper_axis if (fdi // 10) in (1, 2) else case_lower_axis
             sub_dentin = _extract_dentin_mask(sub_outer, sub_pulp, affine, zooms, arch_axis)
 
-            outer_mesh = _mask_to_mesh_meters(sub_outer, lo, affine, smooth_iters=10, keep_largest_only=True)
-            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=8, keep_largest_only=False)
-            pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=6, keep_largest_only=False)
+            outer_mesh = _mask_to_mesh_meters(sub_outer, lo, affine, smooth_iters=40, keep_largest_only=True, sdf_sigma=0.75)
+            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=36, keep_largest_only=False, sdf_sigma=0.65)
+            pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=24, keep_largest_only=False, sdf_sigma=0.35)
 
             if outer_mesh is None or dentin_mesh is None or pulp_mesh is None:
                 continue
@@ -621,6 +670,9 @@ def build_templates(
             dst_path = output_dir / f"{stem}_{suffix}.stl"
             mesh = trimesh.load(str(src_path), force="mesh", process=True)
             dec = _decimate_mesh(mesh, target_faces)
+            if len(dec.vertices) > 10:
+                _taubin_smooth_safe(dec, lamb=0.5, nu=0.53, iterations=12 if suffix != "pulp" else 6)
+                dec.fix_normals()
             dec.export(str(dst_path))
             face_counts[f"{stem}_{suffix}.stl"] = int(len(dec.faces))
 

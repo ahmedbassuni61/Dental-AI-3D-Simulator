@@ -421,6 +421,95 @@ def test_templates_never_protrude_above_sloped_open_crown(tmp_path):
                 assert np.all(vz[~inside] <= env["h_rim"][vbins[~inside]] + 1e-5)
 
 
+def test_templates_never_protrude_tilted_crown_3d(tmp_path):
+    """Verify zero 3D shell protrusion for root, dentin, and pulp even on 18-deg tilted open crowns."""
+    import json
+    import trimesh
+    from dinodental.surface3d.template_fusion import (
+        _nearest_surface_points,
+        _outward_face_normals,
+        fast_submesh,
+    )
+
+    tpl_dir = tmp_path / "tilted_templates"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    fdis = (11, 12, 21)
+    for fdi in fdis:
+        outer = trimesh.creation.icosphere(subdivisions=3, radius=0.0058)
+        outer.apply_scale([1.0, 1.0, 2.4])
+        dentin = trimesh.creation.icosphere(subdivisions=3, radius=0.0050)
+        dentin.apply_scale([1.0, 1.0, 2.2])
+        pulp = trimesh.creation.icosphere(subdivisions=2, radius=0.0036)
+        pulp.apply_scale([1.0, 1.0, 1.9])
+        outer.export(str(tpl_dir / f"tooth_{fdi}_outer.stl"))
+        dentin.export(str(tpl_dir / f"tooth_{fdi}_dentin.stl"))
+        pulp.export(str(tpl_dir / f"tooth_{fdi}_pulp.stl"))
+
+    meta = {"upper_crown_axis": [0.0, 0.0, 1.0], "lower_crown_axis": [0.0, 0.0, 1.0]}
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    gum = trimesh.creation.box(extents=[0.045, 0.025, 0.004])
+    gum.apply_translation([0.0, 0.0, -0.002])
+    R_tilt = trimesh.transformations.rotation_matrix(np.deg2rad(18.0), [1.0, 0.0, 0.0])
+
+    scan_meshes: dict[str, trimesh.Trimesh] = {"gum_00": gum}
+    orig_crowns: dict[str, trimesh.Trimesh] = {}
+    for fdi, (x, y) in zip(fdis, ((-0.012, 0.0), (0.0, 0.008), (0.012, 0.0))):
+        sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.0045)
+        fc = sphere.vertices[sphere.faces].mean(axis=1)
+        dome = fast_submesh(sphere, fc[:, 2] >= 0.0)
+        assert dome is not None
+        dome.apply_scale([1.0, 0.85, 0.007 / max(float(dome.vertices[:, 2].max()), 1e-6)])
+        dome.apply_transform(R_tilt)
+        dome.vertices[:, 2] -= float(dome.vertices[:, 2].min())
+        dome.apply_translation([x, y, 0.0])
+        name = f"tooth_{fdi}"
+        scan_meshes[name] = dome
+        orig_crowns[name] = dome.copy()
+
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
+    fused, summary = fuser.fuse_arch(scan_meshes, arch_type="upper", input_in_meters=True)
+    assert summary["applied"] is True
+
+    for fdi in fdis:
+        name = f"tooth_{fdi}"
+        orig = orig_crowns[name]
+        fused_outer = fused[name]
+        dentin = fused[f"{name}_dentin"]
+        pulp = fused[f"{name}_pulp"]
+
+        orig_f_cnt = len(orig.faces)
+        orig_fn = _outward_face_normals(orig)
+        orig_z_min = float(orig.vertices[:, 2].min())
+
+        # Split back the root portion of fused_outer
+        if len(fused_outer.faces) > orig_f_cnt:
+            root_faces = fused_outer.faces[orig_f_cnt:]
+            uniq, inv = np.unique(root_faces, return_inverse=True)
+            ext_root = trimesh.Trimesh(vertices=fused_outer.vertices[uniq], faces=inv.reshape(-1, 3), process=False)
+            cp_r, _, tri_r = _nearest_surface_points(orig, ext_root.vertices)
+            sd_r = np.sum((ext_root.vertices - cp_r) * orig_fn[tri_r], axis=1)
+            above_neck = ext_root.vertices[:, 2] > (orig_z_min + 0.0005)
+            if np.any(above_neck):
+                assert int(np.sum(sd_r[above_neck] > -0.00005)) == 0
+            shell_fn = np.vstack([orig_fn, _outward_face_normals(ext_root)])
+        else:
+            shell_fn = orig_fn
+
+        cp_d, _, tri_d = _nearest_surface_points(fused_outer, dentin.vertices)
+        sd_d = np.sum((dentin.vertices - cp_d) * shell_fn[tri_d], axis=1)
+        assert int(np.sum(sd_d > 1e-5)) == 0
+
+        cp_p, _, tri_p = _nearest_surface_points(fused_outer, pulp.vertices)
+        sd_p = np.sum((pulp.vertices - cp_p) * shell_fn[tri_p], axis=1)
+        assert int(np.sum(sd_p > 1e-5)) == 0
+
+        dentin_fn = _outward_face_normals(dentin)
+        cp_pd, _, tri_pd = _nearest_surface_points(dentin, pulp.vertices)
+        sd_pd = np.sum((pulp.vertices - cp_pd) * dentin_fn[tri_pd], axis=1)
+        assert int(np.sum(sd_pd > 1e-5)) == 0
+
+
 def test_detect_ios_occlusal_axis_thin_gum():
     """Verify detect_ios_occlusal_axis never flips on tall palatal/thin gingival meshes."""
     import trimesh

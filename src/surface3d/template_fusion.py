@@ -65,6 +65,26 @@ def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
     check = float(np.mean(np.sum((mesh.triangles_center - mesh.centroid) * fn, axis=1)))
     if check < 0.0:
         fn = -fn
+
+    # Repair tiny locally inverted sliver triangles caused by vertex clamping pinches
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    pos = areas > 1e-12
+    if np.any(pos) and len(fn) > 4:
+        med_area = float(np.median(areas[pos]))
+        adj = mesh.face_adjacency
+        if len(adj) > 0:
+            nbr_sum = np.zeros_like(fn)
+            w0 = areas[adj[:, 1]]
+            w1 = areas[adj[:, 0]]
+            np.add.at(nbr_sum, adj[:, 0], fn[adj[:, 1]] * w0[:, None])
+            np.add.at(nbr_sum, adj[:, 1], fn[adj[:, 0]] * w1[:, None])
+            nbr_norm = np.linalg.norm(nbr_sum, axis=1)
+            has_nbr = nbr_norm > 1e-12
+            dots = np.sum(fn * nbr_sum, axis=1) / np.where(has_nbr, nbr_norm, 1.0)
+            inverted = (areas < (0.25 * med_area)) & has_nbr & (dots < -0.25)
+            if np.any(inverted):
+                fn[inverted] = -fn[inverted]
+
     return fn
 
 
@@ -72,18 +92,114 @@ def _nearest_surface_points(
     mesh: trimesh.Trimesh,
     pts: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Find closest surface points & triangle IDs via rtree, with cKDTree fallback."""
-    try:
-        closest_pts, dists, tri_ids = mesh.nearest.on_surface(pts)
-        return np.asarray(closest_pts, dtype=np.float64), np.asarray(dists, dtype=np.float64), np.asarray(tri_ids, dtype=np.int64)
-    except Exception:
-        from scipy.spatial import cKDTree
+    """Find exact closest 3D surface points & triangle IDs via Open3D/rtree, with exact NumPy triangle fallback."""
+    pts_arr = np.asarray(pts, dtype=np.float64)
+    if len(pts_arr) == 0 or len(mesh.faces) == 0:
+        return (
+            np.zeros((0, 3), dtype=np.float64),
+            np.zeros(0, dtype=np.float64),
+            np.zeros(0, dtype=np.int64),
+        )
 
-        centers = np.asarray(mesh.triangles_center, dtype=np.float64)
-        tree = cKDTree(centers)
-        dists, tri_ids = tree.query(pts)
-        closest_pts = centers[tri_ids]
-        return closest_pts, np.asarray(dists, dtype=np.float64), np.asarray(tri_ids, dtype=np.int64)
+    valid_tris = np.nonzero(np.asarray(mesh.area_faces, dtype=np.float64) > 1e-11)[0]
+    if len(valid_tris) == 0:
+        valid_tris = np.arange(len(mesh.faces), dtype=np.int64)
+    all_faces = np.asarray(mesh.faces, dtype=np.int64)[valid_tris]
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+
+    try:
+        import open3d as o3d
+
+        scene = o3d.t.geometry.RaycastingScene()
+        t_mesh = o3d.t.geometry.TriangleMesh(
+            o3d.core.Tensor(verts.astype(np.float32)),
+            o3d.core.Tensor(all_faces.astype(np.int32)),
+        )
+        scene.add_triangles(t_mesh)
+        ans = scene.compute_closest_points(o3d.core.Tensor(pts_arr.astype(np.float32)))
+        cp = ans["points"].numpy().astype(np.float64)
+        tri_ids = valid_tris[ans["primitive_ids"].numpy().astype(np.int64)]
+        dists = np.linalg.norm(pts_arr - cp, axis=1)
+        return cp, dists, tri_ids
+    except Exception:
+        pass
+
+    if len(valid_tris) == len(mesh.faces):
+        try:
+            closest_pts, dists, tri_ids = mesh.nearest.on_surface(pts_arr)
+            return (
+                np.asarray(closest_pts, dtype=np.float64),
+                np.asarray(dists, dtype=np.float64),
+                np.asarray(tri_ids, dtype=np.int64),
+            )
+        except Exception:
+            pass
+
+    from scipy.spatial import cKDTree
+
+    centers = np.asarray(mesh.triangles_center, dtype=np.float64)[valid_tris]
+    k = min(8, len(all_faces))
+    _, cand = cKDTree(centers).query(pts_arr, k=k)
+    if k == 1:
+        cand = cand[:, None]
+
+    tris = verts[all_faces[cand]]  # (N, k, 3, 3)
+    A = tris[:, :, 0, :]
+    B = tris[:, :, 1, :]
+    C = tris[:, :, 2, :]
+    P = pts_arr[:, None, :]
+
+    ab = B - A
+    ac = C - A
+    ap = P - A
+    d1 = np.sum(ab * ap, axis=-1)
+    d2 = np.sum(ac * ap, axis=-1)
+
+    bp = P - B
+    d3 = np.sum(ab * bp, axis=-1)
+    d4 = np.sum(ac * bp, axis=-1)
+
+    cp_v = P - C
+    d5 = np.sum(ab * cp_v, axis=-1)
+    d6 = np.sum(ac * cp_v, axis=-1)
+
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+
+    denom_f = va + vb + vc
+    safe_df = np.where(np.abs(denom_f) > 1e-18, denom_f, 1.0)
+    proj = A + ab * (vb / safe_df)[..., None] + ac * (vc / safe_df)[..., None]
+
+    # Boundary Voronoi regions overwrite inside projection cleanly
+    e_bc = (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    w_bc = (d4 - d3) / np.where(np.abs((d4 - d3) + (d5 - d6)) > 1e-18, (d4 - d3) + (d5 - d6), 1.0)
+    proj = np.where(e_bc[..., None], B + w_bc[..., None] * (C - B), proj)
+
+    e_ac = (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    w_ac = d2 / np.where(np.abs(d2 - d6) > 1e-18, d2 - d6, 1.0)
+    proj = np.where(e_ac[..., None], A + w_ac[..., None] * ac, proj)
+
+    e_ab = (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    w_ab = d1 / np.where(np.abs(d1 - d3) > 1e-18, d1 - d3, 1.0)
+    proj = np.where(e_ab[..., None], A + w_ab[..., None] * ab, proj)
+
+    v_c = (d6 >= 0.0) & (d5 <= d6)
+    proj = np.where(v_c[..., None], C, proj)
+
+    v_b = (d3 >= 0.0) & (d4 <= d3)
+    proj = np.where(v_b[..., None], B, proj)
+
+    v_a = (d1 <= 0.0) & (d2 <= 0.0)
+    proj = np.where(v_a[..., None], A, proj)
+
+    sq_d = np.sum((proj - P) ** 2, axis=-1)
+    best_j = np.argmin(sq_d, axis=1)
+    row_i = np.arange(len(pts_arr))
+    closest_pts = proj[row_i, best_j]
+    best_tri_ids = valid_tris[cand[row_i, best_j]]
+    dists = np.sqrt(sq_d[row_i, best_j])
+    return closest_pts, dists, best_tri_ids.astype(np.int64)
 
 
 def detect_ios_occlusal_axis(scan_meshes: dict[str, trimesh.Trimesh]) -> np.ndarray:
@@ -368,6 +484,13 @@ def _build_crown_envelope(
     r_rim = _interp_circular(r_rim, float(np.median(r)))
     r_max = _interp_circular(r_max, float(np.max(r)))
 
+    h_rim_smooth = h_rim.copy()
+    r_rim_smooth = r_rim.copy()
+    for _ in range(2):
+        h_rim_smooth = 0.25 * np.roll(h_rim_smooth, -1) + 0.50 * h_rim_smooth + 0.25 * np.roll(h_rim_smooth, 1)
+        r_rim_smooth = 0.25 * np.roll(r_rim_smooth, -1) + 0.50 * r_rim_smooth + 0.25 * np.roll(r_rim_smooth, 1)
+    h_rim_cut = np.minimum(h_rim_smooth, float(np.percentile(z, 35)))
+
     upper_mask = z >= h_rim[bins]
     if not np.any(upper_mask):
         upper_mask = np.ones(len(z), dtype=bool)
@@ -447,7 +570,9 @@ def _build_crown_envelope(
         "r": r,
         "bins": bins,
         "h_rim": h_rim,
+        "h_rim_cut": h_rim_cut,
         "r_rim": r_rim,
+        "r_rim_smooth": r_rim_smooth,
         "r_max": r_max,
         "xy_tree": xy_tree,
         "z_upper": z_upper,
@@ -607,20 +732,28 @@ def _enforce_below_ios_surface(
 
         out_idx = above_out[~is_interior_hole]
         if len(out_idx) > 0:
-            still = out_idx.copy()
-            r_mult = max(1.0 - margin_r / 0.010, 0.92)
-            for s in (0.92 * r_mult / 0.92, 0.84, 0.74, 0.62, 0.45):
-                if len(still) == 0:
-                    break
-                px = vx[still] * s
-                py = vy[still] * s
-                zt_s, in_s = _query_exact_ios_ceiling(env, px, py)
-                if np.any(in_s):
-                    hit = still[in_s]
-                    vx[hit] = px[in_s]
-                    vy[hit] = py[in_s]
-                    vz[hit] = np.minimum(vz[hit], zt_s[in_s] - margin_z)
-                still = still[~in_s]
+            r_mult = max(1.0 - margin_r / 0.012, 0.88)
+            lo_s = np.full(len(out_idx), 0.25, dtype=np.float64)
+            hi_s = np.full(len(out_idx), 1.00, dtype=np.float64)
+            found = np.zeros(len(out_idx), dtype=bool)
+            best_s = np.full(len(out_idx), 0.25, dtype=np.float64)
+            best_zt = np.full(len(out_idx), env["cervical_z"], dtype=np.float64)
+            for _ in range(7):
+                mid_s = 0.5 * (lo_s + hi_s)
+                zt_m, in_m = _query_exact_ios_ceiling(env, vx[out_idx] * mid_s, vy[out_idx] * mid_s)
+                found |= in_m
+                best_s = np.where(in_m, mid_s, best_s)
+                best_zt = np.where(in_m, zt_m, best_zt)
+                lo_s = np.where(in_m, mid_s, lo_s)
+                hi_s = np.where(in_m, hi_s, mid_s)
+
+            if np.any(found):
+                s_use = best_s[found] * r_mult
+                hit = out_idx[found]
+                vx[hit] *= s_use
+                vy[hit] *= s_use
+                vz[hit] = np.minimum(vz[hit], best_zt[found] - margin_z)
+            still = out_idx[~found]
             if len(still) > 0:
                 vz[still] = np.minimum(vz[still], np.minimum(rim_z[still], env["cervical_z"]) - margin_z)
 
@@ -666,32 +799,30 @@ def build_lower_root_fast(
     ios_crown: trimesh.Trimesh,
     ios_up: np.ndarray,
     style: str = "root_only",
-    inset: float = 0.0002,
+    inset: float = 0.00035,
     env: dict[str, Any] | None = None,
 ) -> trimesh.Trimesh | None:
-    """Extract aligned template roots strictly below the patient's local cervical rim."""
+    """Extract aligned template roots cleanly below the patient's cervical rim via face pruning."""
     if env is None:
         env = _build_crown_envelope(ios_crown, ios_up)
     m = tpl_outer_aligned.copy()
 
     if style == "root_only":
-        face_centers = m.vertices[m.faces].mean(axis=1)
-        _, _, fc_z, _, fc_bins = _to_cylindrical(env, face_centers)
-        keep_faces = fc_z <= env["h_rim"][fc_bins]
+        vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
+        rim_cut_all = env.get("h_rim_cut", env["h_rim"])
+        v_ok = vz <= (rim_cut_all[vbins] + 0.0003)
+        keep_faces = np.all(v_ok[m.faces], axis=1)
         sub = fast_submesh(m, keep_faces)
         if sub is None or len(sub.faces) < 20:
             return None
         m = sub
 
+        # Smooth collar tuck into the gingival sulcus without crushing vertices onto a flat plane
         vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
-        rim_z = env["h_rim"][vbins]
-        rim_r = env["r_rim"][vbins]
+        rim_z = env.get("h_rim_cut", env["h_rim"])[vbins]
+        rim_r = env.get("r_rim_smooth", env["r_rim"])[vbins]
 
-        # Cap any top root-rim vertex strictly at h_rim (never poke above cervical gumline)
-        vz = np.minimum(vz, rim_z)
-
-        # Tuck root collar inward inside the real IOS cervical rim
-        w = np.clip((vz - (rim_z - 0.0020)) / 0.0020, 0.0, 1.0)
+        w = np.clip((vz - (rim_z - 0.0025)) / 0.0025, 0.0, 1.0)
         target_r = np.maximum(rim_r - inset, 0.0003)
         tuck = (w > 0.0) & (vr > target_r) & (vr > 1e-8)
         if np.any(tuck):
@@ -706,15 +837,34 @@ def build_lower_root_fast(
             + vy[:, None] * env["e2"][None, :]
             + vz[:, None] * env["u"][None, :]
         )
+
+        # Prune any face touching a vertex that protrudes above/through the IOS crown
+        z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+        bad_v = (vz > (env["z_max"] - 0.0005)) | (inside & (vz > (z_top - 0.0002)))
+        near_crown = np.nonzero(vz > (env["z_min"] - 0.0002))[0]
+        if len(near_crown) > 0:
+            closest, _, tri_ids = _nearest_surface_points(ios_crown, m.vertices[near_crown])
+            fn_ios = _outward_face_normals(ios_crown)
+            sd = np.sum((m.vertices[near_crown] - closest) * fn_ios[tri_ids], axis=1)
+            prot = (vz[near_crown] > (env["z_min"] + 0.0004)) & (sd > -0.0001)
+            if np.any(prot):
+                bad_v[near_crown[prot]] = True
+
+        if np.any(bad_v):
+            keep = ~np.any(bad_v[m.faces], axis=1)
+            sub2 = fast_submesh(m, keep)
+            if sub2 is None or len(sub2.faces) < 20:
+                return None
+            m = sub2
+
+        parts = m.split(only_watertight=False)
+        if len(parts) > 1:
+            kept_parts = [p for p in parts if len(p.faces) >= 25]
+            if not kept_parts:
+                return None
+            m = kept_parts[0] if len(kept_parts) == 1 else trimesh.util.concatenate(kept_parts)
+
         m.fix_normals()
-        m = _enforce_below_ios_surface(
-            m,
-            env,
-            margin_z=0.0002,
-            margin_r=inset,
-            max_z_cap=float(np.percentile(env["z"], 85)),
-            root_mode=True,
-        )
         return m
 
     ios_h = ios_crown.vertices @ ios_up
@@ -737,6 +887,87 @@ def build_lower_root_fast(
             m.vertices[above_mask] = pts
 
     return m
+
+
+def _enforce_inside_3d_shell(
+    mesh: trimesh.Trimesh,
+    shell: trimesh.Trimesh,
+    shell_fn: np.ndarray,
+    env: dict[str, Any],
+    crown_margin: float,
+    root_margin: float,
+    enforce_ios_cap: bool = True,
+) -> trimesh.Trimesh:
+    """Push any vertex protruding outside `shell` (IOS crown + root, or dentin) strictly inward in 3D."""
+    if len(mesh.vertices) == 0 or len(shell.faces) == 0:
+        return mesh
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    rim_cut_arr = env.get("h_rim_cut", env["h_rim"])
+
+    def _blended_margins(vz_arr: np.ndarray, bins_arr: np.ndarray) -> np.ndarray:
+        t = np.clip((vz_arr - (rim_cut_arr[bins_arr] - 0.0020)) / 0.0020, 0.0, 1.0)
+        return float(root_margin) * (1.0 - t) + float(crown_margin) * t
+
+    for _ in range(2):
+        _, _, vz, _, vbins = _to_cylindrical(env, verts)
+        margins = _blended_margins(vz, vbins)
+        closest, _, tri_ids = _nearest_surface_points(shell, verts)
+        normals = shell_fn[tri_ids]
+        sd = np.sum((verts - closest) * normals, axis=1)
+        viol = sd > -margins
+        if not np.any(viol):
+            break
+        verts[viol] = closest[viol] - normals[viol] * (margins[viol] + 0.00008)[:, None]
+
+    out = mesh.copy()
+    out.vertices = verts
+    if enforce_ios_cap:
+        out = _enforce_below_ios_surface(
+            out,
+            env,
+            margin_z=crown_margin,
+            margin_r=crown_margin,
+            root_mode=False,
+        )
+
+    verts_f = np.asarray(out.vertices, dtype=np.float64).copy()
+    for _ in range(2):
+        _, _, vz_f, _, vbins_f = _to_cylindrical(env, verts_f)
+        margins_f = _blended_margins(vz_f, vbins_f)
+        closest_f, _, tri_ids_f = _nearest_surface_points(shell, verts_f)
+        normals_f = shell_fn[tri_ids_f]
+        sd_f = np.sum((verts_f - closest_f) * normals_f, axis=1)
+        viol_f = sd_f > -(margins_f * 0.85)
+        if not np.any(viol_f):
+            break
+        verts_f[viol_f] = closest_f[viol_f] - normals_f[viol_f] * margins_f[viol_f][:, None]
+
+    # Local core-pullback safety loop for any remaining vertices inside a thin fold
+    shell_vx, shell_vy, shell_vz, _, _ = _to_cylindrical(env, shell.vertices)
+    for _ in range(6):
+        _, _, vz_c, _, vbins_c = _to_cylindrical(env, verts_f)
+        closest_c, _, tri_ids_c = _nearest_surface_points(shell, verts_f)
+        normals_c = shell_fn[tri_ids_c]
+        sd_c = np.sum((verts_f - closest_c) * normals_c, axis=1)
+        bad_c = np.nonzero(sd_c > -0.00002)[0]
+        if len(bad_c) == 0:
+            break
+        for i in bad_c:
+            z_i = vz_c[i]
+            slice_mask = np.abs(shell_vz - z_i) <= 0.0015
+            if np.any(slice_mask):
+                cx = float(np.mean(shell_vx[slice_mask]))
+                cy = float(np.mean(shell_vy[slice_mask]))
+            else:
+                cx, cy = 0.0, 0.0
+            dz_pull = 0.00015 if z_i > rim_cut_arr[vbins_c[i]] else 0.0
+            core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + (z_i - dz_pull) * env["u"]
+            verts_f[i] = verts_f[i] * 0.70 + core_3d * 0.30
+
+    out.vertices = verts_f
+    out.fix_normals()
+    return out
 
 
 def clamp_dentin_inside_crown(
@@ -1205,29 +1436,18 @@ class ToothTemplateFuser:
                 tpl_outer.vertices = tpl_outer.vertices - v_shift[None, :]
 
             env = _build_crown_envelope(ios_mesh, ios_up)
-            if tpl_dentin is not None:
-                tpl_dentin.apply_transform(T_total)
-                tpl_dentin = clamp_dentin_inside_crown(
-                    tpl_dentin, ios_mesh, ios_up, enamel_margin=self.enamel_margin_m, env=env
-                )
-
-            tpl_pulp.apply_transform(T_total)
-            tpl_pulp, min_d = enforce_pulp_clearance_gpu(
-                tpl_pulp,
-                ios_mesh,
-                tgt_fine[idx],
-                ios_up,
-                min_margin=self.min_wall_margin_m,
-                device=self.device,
-                dentin=tpl_dentin,
-                env=env,
-            )
 
             if self.root_style == "replace_crown":
                 fused_outer = tpl_outer
+                shell_fn = _outward_face_normals(fused_outer)
             elif self.root_style == "root_only":
                 ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, style="root_only", env=env)
-                fused_outer = trimesh.util.concatenate([ios_mesh, ext_root]) if ext_root is not None else ios_mesh.copy()
+                if ext_root is not None:
+                    fused_outer = trimesh.util.concatenate([ios_mesh, ext_root])
+                    shell_fn = np.vstack([_outward_face_normals(ios_mesh), _outward_face_normals(ext_root)])
+                else:
+                    fused_outer = ios_mesh.copy()
+                    shell_fn = _outward_face_normals(fused_outer)
             else:
                 ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, self.root_style, env=env)
                 fc = ext_root.vertices[ext_root.faces].mean(axis=1)
@@ -1243,6 +1463,54 @@ class ToothTemplateFuser:
                 keep = below_gum | inside_core
                 ext_only = fast_submesh(ext_root, keep) or ext_root
                 fused_outer = trimesh.util.concatenate([ios_mesh, ext_only])
+                shell_fn = np.vstack([fn, _outward_face_normals(ext_only)])
+
+            if tpl_dentin is not None:
+                tpl_dentin.apply_transform(T_total)
+                tpl_dentin = clamp_dentin_inside_crown(
+                    tpl_dentin, ios_mesh, ios_up, enamel_margin=self.enamel_margin_m, env=env
+                )
+                tpl_dentin = _enforce_inside_3d_shell(
+                    tpl_dentin,
+                    fused_outer,
+                    shell_fn,
+                    env,
+                    crown_margin=self.enamel_margin_m,
+                    root_margin=0.00035,
+                    enforce_ios_cap=True,
+                )
+
+            tpl_pulp.apply_transform(T_total)
+            tpl_pulp, min_d = enforce_pulp_clearance_gpu(
+                tpl_pulp,
+                ios_mesh,
+                tgt_fine[idx],
+                ios_up,
+                min_margin=self.min_wall_margin_m,
+                device=self.device,
+                dentin=tpl_dentin,
+                env=env,
+            )
+            tpl_pulp = _enforce_inside_3d_shell(
+                tpl_pulp,
+                fused_outer,
+                shell_fn,
+                env,
+                crown_margin=max(self.min_wall_margin_m + 0.0004, 0.0010),
+                root_margin=0.00050,
+                enforce_ios_cap=True,
+            )
+            if tpl_dentin is not None and len(tpl_dentin.faces) > 0:
+                dentin_fn = _outward_face_normals(tpl_dentin)
+                tpl_pulp = _enforce_inside_3d_shell(
+                    tpl_pulp,
+                    tpl_dentin,
+                    dentin_fn,
+                    env,
+                    crown_margin=0.00020,
+                    root_margin=0.00020,
+                    enforce_ios_cap=False,
+                )
 
             output_meshes[name] = fused_outer
             if tpl_dentin is not None:
