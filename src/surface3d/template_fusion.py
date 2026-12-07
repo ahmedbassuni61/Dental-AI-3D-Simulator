@@ -949,7 +949,9 @@ def _enforce_inside_3d_shell(
 
     # Local core-pullback safety loop for any remaining vertices inside a thin fold
     shell_vx, shell_vy, shell_vz, _, _ = _to_cylindrical(env, shell.vertices)
-    for _ in range(6):
+    shell_z_min = float(shell_vz.min())
+    shell_center = np.asarray(shell.centroid, dtype=np.float64)
+    for it in range(14):
         _, _, vz_c, _, vbins_c = _to_cylindrical(env, verts_f)
         closest_c, _, tri_ids_c = _nearest_surface_points(shell, verts_f)
         normals_c = shell_fn[tri_ids_c]
@@ -958,6 +960,9 @@ def _enforce_inside_3d_shell(
         if len(bad_c) == 0:
             break
         for i in bad_c:
+            if it >= 8:
+                verts_f[i] = verts_f[i] * 0.65 + shell_center * 0.35
+                continue
             z_i = vz_c[i]
             slice_mask = np.abs(shell_vz - z_i) <= 0.0015
             if np.any(slice_mask):
@@ -965,7 +970,12 @@ def _enforce_inside_3d_shell(
                 cy = float(np.mean(shell_vy[slice_mask]))
             else:
                 cx, cy = 0.0, 0.0
-            dz_pull = 0.00015 if z_i > rim_cut_arr[vbins_c[i]] else 0.0
+            if z_i > rim_cut_arr[vbins_c[i]]:
+                dz_pull = 0.00020
+            elif z_i < (shell_z_min + 0.0004):
+                dz_pull = -0.00020
+            else:
+                dz_pull = 0.0
             core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + (z_i - dz_pull) * env["u"]
             verts_f[i] = verts_f[i] * 0.70 + core_3d * 0.30
 
