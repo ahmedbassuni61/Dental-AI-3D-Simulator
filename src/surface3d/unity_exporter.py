@@ -363,6 +363,7 @@ def export_unity_grouped_obj(
     export_fbx: bool = True,
     fuse_templates: bool = True,
     template_dir: str | Path | None = None,
+    template_decimation_ratio: float = 1.0,
     arch_type: str = "upper",
     fusion_device: str = "cpu",
     caries_teeth: set[int] | list[int] | None = None,
@@ -427,7 +428,11 @@ def export_unity_grouped_obj(
         "per_tooth": {},
     }
     if fuse_templates and seg_meshes:
-        fuser = ToothTemplateFuser(template_dir=template_dir, device=fusion_device)
+        fuser = ToothTemplateFuser(
+            template_dir=template_dir,
+            device=fusion_device,
+            decimation_ratio=template_decimation_ratio,
+        )
         seg_meshes, fusion_summary = fuser.fuse_arch(
             seg_meshes,
             arch_type=arch_type,

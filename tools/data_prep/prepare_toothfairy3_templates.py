@@ -36,9 +36,9 @@ REPLACE_WITH: dict[str, str] = {
     "tooth_28": "tooth_26",
 }
 DECIMATE_TARGETS: dict[str, int] = {
-    "outer": 6000,
-    "dentin": 4000,
-    "pulp": 2000,
+    "outer": 18000,
+    "dentin": 12000,
+    "pulp": 6000,
 }
 
 

@@ -396,6 +396,14 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     label="🦷 Fuse ToothFairy3 Anatomy (Roots + Dentin + Pulp Cavity)",
                     info="Fuses 3DTeethSAM crowns with aligned ToothFairy3 roots, inner dentin, and pulp cavity/canals.",
                 )
+                in_template_detail = gr.Slider(
+                    minimum=10,
+                    maximum=100,
+                    value=100,
+                    step=5,
+                    label="Template Mesh Detail (% Retained — Higher = Less Decimation)",
+                    info="Controls decimation of added CBCT roots, dentin & pulp. 100% = full high-res templates; lower values simplify templates for smaller Unity exports.",
+                )
 
         # Action Buttons
         with gr.Row():
@@ -450,7 +458,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         # ------------------------------------------------------------------
         # Unified Pipeline Execution Handler
         # ------------------------------------------------------------------
-        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode):
+        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode):
             if mode == "2d_only" and img is None:
                 raise gr.Error("⚠️ Please upload a 2D intraoral photograph or radiograph.")
             if mode == "3d_only" and mesh_file is None:
@@ -502,6 +510,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     target_faces=target_faces,
                     caries_teeth=caries_to_pass,
                     fuse_templates=bool(fuse_templates),
+                    template_decimation_ratio=float(template_detail_pct or 100) / 100.0,
                     export_fbx=True,
                 )
 
@@ -536,7 +545,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     sec.append(
                         f"- **ToothFairy3 3-Layer Fusion:** ✅ Applied to `{len(fusion_info.get('matched_teeth', []))}` teeth "
                         f"in `{fusion_info.get('elapsed_seconds', 0):.2f}s` on `{fusion_info.get('device', 'cpu')}` "
-                        f"(Outer+Roots, Dentin, Pulp Cavity)"
+                        f"(Outer+Roots, Dentin, Pulp Cavity | Template Detail: `{fusion_info.get('template_detail_pct', 100)}%`)"
                     )
                 elif fuse_templates:
                     sec.append(
@@ -614,6 +623,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             in_target_points,
             in_scale_unity,
             in_fuse_templates,
+            in_template_detail,
         ]
         all_outputs = [
             out_sam,
@@ -630,14 +640,14 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_json,
         ]
 
-        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="unified")
+        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="unified")
 
-        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="2d_only")
+        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="2d_only")
 
-        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, mode="3d_only")
+        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="3d_only")
 
         btn_unified.click(
             fn=_run_unified,

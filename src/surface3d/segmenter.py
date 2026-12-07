@@ -55,6 +55,7 @@ class MeshSegmenter3D:
         caries_teeth: set[int] | list[int] | None = None,
         fuse_templates: bool = True,
         template_dir: str | Path | None = None,
+        template_decimation_ratio: float = 1.0,
         export_fbx: bool = True,
     ) -> dict[str, Any]:
         """Process 3D dental mesh and export Unity-grouped OBJ and GLB assets.
@@ -133,6 +134,7 @@ class MeshSegmenter3D:
             export_fbx=export_fbx,
             fuse_templates=fuse_templates,
             template_dir=template_dir,
+            template_decimation_ratio=template_decimation_ratio,
             arch_type=arch_type,
             fusion_device=self.device,
             caries_teeth=caries_teeth,

@@ -269,6 +269,181 @@ def test_fuser_direct_unit(tmp_path):
         assert len(fused[k].faces) > 0
 
 
+def test_template_decimation_ratio_parameter(tmp_path):
+    """Verify template_decimation_ratio propagates through export and reduces template faces."""
+    import json
+    import trimesh
+
+    tpl_dir = tmp_path / "templates_hires"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    for fdi in (11, 12, 21):
+        outer = trimesh.creation.icosphere(subdivisions=3, radius=0.0045)
+        outer.apply_scale([1.0, 1.0, 2.2])
+        dentin = trimesh.creation.icosphere(subdivisions=3, radius=0.0033)
+        dentin.apply_scale([1.0, 1.0, 2.0])
+        pulp = trimesh.creation.icosphere(subdivisions=3, radius=0.0012)
+        pulp.apply_scale([1.0, 1.0, 1.6])
+        outer.export(str(tpl_dir / f"tooth_{fdi}_outer.stl"))
+        dentin.export(str(tpl_dir / f"tooth_{fdi}_dentin.stl"))
+        pulp.export(str(tpl_dir / f"tooth_{fdi}_pulp.stl"))
+
+    meta = {"upper_crown_axis": [0.0, 0.0, 1.0], "lower_crown_axis": [0.0, 0.0, 1.0]}
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    mesh, labels, fdis = _create_synthetic_arch_scan("upper")
+
+    sum_full = export_unity_grouped_obj(
+        mesh=mesh,
+        labels=labels,
+        output_obj_path=tmp_path / "full.obj",
+        scale_to_meters=True,
+        fuse_templates=True,
+        template_dir=tpl_dir,
+        template_decimation_ratio=1.0,
+        arch_type="upper",
+        fusion_device="cpu",
+    )
+    sum_dec = export_unity_grouped_obj(
+        mesh=mesh,
+        labels=labels,
+        output_obj_path=tmp_path / "dec.obj",
+        scale_to_meters=True,
+        fuse_templates=True,
+        template_dir=tpl_dir,
+        template_decimation_ratio=0.4,
+        arch_type="upper",
+        fusion_device="cpu",
+    )
+
+    assert sum_full["fusion_summary"]["template_detail_pct"] == 100
+    assert sum_dec["fusion_summary"]["template_detail_pct"] == 40
+
+    for fdi in fdis:
+        for suffix in ("", "_dentin", "_pulp"):
+            assert f"tooth_{fdi}{suffix}" in sum_full["parts_summary"]
+            assert f"tooth_{fdi}{suffix}" in sum_dec["parts_summary"]
+
+    has_decimator = False
+    for pkg in ("pyfqmr", "open3d"):
+        try:
+            __import__(pkg)
+            has_decimator = True
+            break
+        except ImportError:
+            pass
+
+    if has_decimator:
+        full_dp_faces = sum(
+            sum_full["parts_summary"][f"tooth_{fdi}{s}"]["faces"]
+            for fdi in fdis
+            for s in ("_dentin", "_pulp")
+        )
+        dec_dp_faces = sum(
+            sum_dec["parts_summary"][f"tooth_{fdi}{s}"]["faces"]
+            for fdi in fdis
+            for s in ("_dentin", "_pulp")
+        )
+        assert dec_dp_faces < full_dp_faces
+
+
+def test_templates_never_protrude_above_sloped_open_crown(tmp_path):
+    """Verify no root/dentin/pulp vertex ever pokes above a tapered open-bottom IOS crown."""
+    import json
+    import trimesh
+    from dinodental.surface3d.template_fusion import (
+        _build_crown_envelope,
+        _query_exact_ios_ceiling,
+        _to_cylindrical,
+        fast_submesh,
+    )
+
+    tpl_dir = tmp_path / "oversized_templates"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    fdis = (11, 12, 21)
+    for fdi in fdis:
+        outer = trimesh.creation.icosphere(subdivisions=3, radius=0.0060)
+        outer.apply_scale([1.0, 1.0, 2.5])
+        dentin = trimesh.creation.icosphere(subdivisions=3, radius=0.0052)
+        dentin.apply_scale([1.0, 1.0, 2.3])
+        pulp = trimesh.creation.icosphere(subdivisions=2, radius=0.0038)
+        pulp.apply_scale([1.0, 1.0, 2.0])
+        outer.export(str(tpl_dir / f"tooth_{fdi}_outer.stl"))
+        dentin.export(str(tpl_dir / f"tooth_{fdi}_dentin.stl"))
+        pulp.export(str(tpl_dir / f"tooth_{fdi}_pulp.stl"))
+
+    meta = {"upper_crown_axis": [0.0, 0.0, 1.0], "lower_crown_axis": [0.0, 0.0, 1.0]}
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    # Build open-bottom sloped dome crowns (z in [0.0, 0.007]) resting on gum below
+    gum = trimesh.creation.box(extents=[0.045, 0.025, 0.004])
+    gum.apply_translation([0.0, 0.0, -0.002])
+
+    scan_meshes: dict[str, trimesh.Trimesh] = {"gum_00": gum}
+    orig_crowns: dict[str, trimesh.Trimesh] = {}
+    xs_ys = [(-0.012, 0.0), (0.0, 0.008), (0.012, 0.0)]
+    for fdi, (x, y) in zip(fdis, xs_ys):
+        sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.0045)
+        fc = sphere.vertices[sphere.faces].mean(axis=1)
+        dome = fast_submesh(sphere, fc[:, 2] >= 0.0)
+        assert dome is not None
+        dome.apply_scale([1.0, 1.0, 0.007 / max(float(dome.vertices[:, 2].max()), 1e-6)])
+        dome.vertices[:, 2] -= float(dome.vertices[:, 2].min())
+        dome.apply_translation([x, y, 0.0])
+        name = f"tooth_{fdi}"
+        scan_meshes[name] = dome
+        orig_crowns[name] = dome.copy()
+
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
+    fused, summary = fuser.fuse_arch(scan_meshes, arch_type="upper", input_in_meters=True)
+    assert summary["applied"] is True
+
+    ios_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    for fdi in fdis:
+        name = f"tooth_{fdi}"
+        orig = orig_crowns[name]
+        orig_max_z = float(orig.vertices[:, 2].max())
+        env = _build_crown_envelope(orig, ios_up)
+
+        assert float(fused[name].vertices[:, 2].max()) <= orig_max_z + 1e-5
+        assert float(fused[f"{name}_dentin"].vertices[:, 2].max()) <= orig_max_z - 0.0005
+        assert float(fused[f"{name}_pulp"].vertices[:, 2].max()) <= orig_max_z - 0.0008
+
+        for layer, tol_inside in (
+            (fused[name], -1e-5),
+            (fused[f"{name}_dentin"], 0.0005),
+            (fused[f"{name}_pulp"], 0.0008),
+        ):
+            vx, vy, vz, _, vbins = _to_cylindrical(env, layer.vertices)
+            z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+            if np.any(inside):
+                assert np.all(vz[inside] <= z_top[inside] - tol_inside + 1e-6)
+            if layer is not fused[name] and np.any(~inside):
+                assert np.all(vz[~inside] <= env["h_rim"][vbins[~inside]] + 1e-5)
+
+
+def test_detect_ios_occlusal_axis_thin_gum():
+    """Verify detect_ios_occlusal_axis never flips on tall palatal/thin gingival meshes."""
+    import trimesh
+    from dinodental.surface3d.template_fusion import detect_ios_occlusal_axis
+
+    # Gum sits under tooth bases (Z=0) with a posterior palatal flange rising above teeth_mid.z,
+    # so naive (teeth_mid - gum.centroid) would flip, while tip-vs-cervical distance to gum stays +Z.
+    gum_base = trimesh.creation.box(extents=[0.045, 0.025, 0.002]).subdivide()
+    gum_base.apply_translation([0.0, 0.004, -0.001])
+    palate = trimesh.creation.box(extents=[0.030, 0.010, 0.014]).subdivide()
+    palate.apply_translation([0.0, -0.010, 0.008])
+    gum = trimesh.util.concatenate([gum_base, palate])
+
+    scan: dict[str, trimesh.Trimesh] = {"gum_00": gum}
+    for fdi, (x, y) in zip((11, 12, 21), ((-0.012, 0.002), (0.0, 0.012), (0.012, 0.002))):
+        crown = trimesh.creation.cylinder(radius=0.0038, height=0.009, sections=16)
+        crown.apply_translation([x, y, 0.0045])
+        scan[f"tooth_{fdi}"] = crown
+
+    up = detect_ios_occlusal_axis(scan)
+    assert up[2] > 0.9
+
+
 if __name__ == "__main__":
     import tempfile
     print("Testing fdi_constants...")

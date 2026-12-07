@@ -102,7 +102,32 @@ def detect_ios_occlusal_axis(scan_meshes: dict[str, trimesh.Trimesh]) -> np.ndar
 
         gum = scan_meshes.get("gum_00")
         if gum is not None and len(gum.vertices) > 0:
-            if float(np.dot(up, teeth_mid - gum.centroid)) < 0.0:
+            from scipy.spatial import cKDTree
+
+            gum_verts = np.asarray(gum.vertices, dtype=np.float64)
+            if len(gum_verts) > 8000:
+                step = max(1, len(gum_verts) // 8000)
+                gum_verts = gum_verts[::step][:8000]
+            gum_tree = cKDTree(gum_verts)
+            pos_pts, neg_pts = [], []
+            for m in tooth_meshes:
+                verts = np.asarray(m.vertices, dtype=np.float64)
+                proj = verts @ up
+                hi = proj >= float(np.percentile(proj, 85))
+                lo = proj <= float(np.percentile(proj, 15))
+                if np.any(hi):
+                    pos_pts.append(verts[hi])
+                if np.any(lo):
+                    neg_pts.append(verts[lo])
+            if pos_pts and neg_pts:
+                d_pos = float(gum_tree.query(np.vstack(pos_pts))[0].mean())
+                d_neg = float(gum_tree.query(np.vstack(neg_pts))[0].mean())
+                if abs(d_pos - d_neg) > 1e-5:
+                    if d_pos < d_neg:
+                        up = -up
+                elif float(np.dot(up, teeth_mid - gum.centroid)) < 0.0:
+                    up = -up
+            elif float(np.dot(up, teeth_mid - gum.centroid)) < 0.0:
                 up = -up
         else:
             mean_norm = np.mean([_outward_face_normals(m).mean(axis=0) for m in tooth_meshes if len(m.faces) > 0], axis=0)
@@ -291,8 +316,9 @@ def _build_crown_envelope(
     ios_crown: trimesh.Trimesh,
     ios_up: np.ndarray,
     n_bins: int = 36,
+    grid_res: int = 16,
 ) -> dict[str, Any]:
-    """Build a tooth-local cylindrical envelope & 2D occlusal ceiling tree for `ios_crown`."""
+    """Build a tooth-local cylindrical envelope, 2D triangle ceiling grid, & occlusal tree for `ios_crown`."""
     from scipy.spatial import cKDTree
 
     u = np.asarray(ios_up, dtype=np.float64)
@@ -349,6 +375,66 @@ def _build_crown_envelope(
     z_upper = z[upper_mask]
     xy_tree = cKDTree(xy_upper)
 
+    z_min = float(z.min())
+    z_max = float(z.max())
+    cervical_z = float(np.percentile(z, 15))
+
+    faces = np.asarray(ios_crown.faces, dtype=np.int64)
+    if len(faces) > 0:
+        tri_x_all = x[faces]
+        tri_y_all = y[faces]
+        tri_z_all = z[faces]
+        denom_all = (
+            (tri_y_all[:, 1] - tri_y_all[:, 2]) * (tri_x_all[:, 0] - tri_x_all[:, 2])
+            + (tri_x_all[:, 2] - tri_x_all[:, 1]) * (tri_y_all[:, 0] - tri_y_all[:, 2])
+        )
+        valid_tri = np.abs(denom_all) > 1e-14
+        tri_x = tri_x_all[valid_tri]
+        tri_y = tri_y_all[valid_tri]
+        tri_z = tri_z_all[valid_tri]
+        tri_denom = denom_all[valid_tri]
+    else:
+        tri_x = np.zeros((0, 3), dtype=np.float64)
+        tri_y = np.zeros((0, 3), dtype=np.float64)
+        tri_z = np.zeros((0, 3), dtype=np.float64)
+        tri_denom = np.zeros(0, dtype=np.float64)
+
+    G = int(grid_res)
+    gx_min = float(x.min()) - 1e-5
+    gx_max = float(x.max()) + 1e-5
+    gy_min = float(y.min()) - 1e-5
+    gy_max = float(y.max()) + 1e-5
+    gx_step = max((gx_max - gx_min) / G, 1e-8)
+    gy_step = max((gy_max - gy_min) / G, 1e-8)
+
+    grid_cells: list[list[int]] = [[] for _ in range(G * G)]
+    if len(tri_denom) > 0:
+        tx_min = tri_x.min(axis=1)
+        tx_max = tri_x.max(axis=1)
+        ty_min = tri_y.min(axis=1)
+        ty_max = tri_y.max(axis=1)
+        cx0 = np.clip(np.floor((tx_min - gx_min) / gx_step).astype(np.int64), 0, G - 1)
+        cx1 = np.clip(np.floor((tx_max - gx_min) / gx_step).astype(np.int64), 0, G - 1)
+        cy0 = np.clip(np.floor((ty_min - gy_min) / gy_step).astype(np.int64), 0, G - 1)
+        cy1 = np.clip(np.floor((ty_max - gy_min) / gy_step).astype(np.int64), 0, G - 1)
+        for ti in range(len(tri_denom)):
+            for cy_i in range(int(cy0[ti]), int(cy1[ti]) + 1):
+                row_off = cy_i * G
+                for cx_i in range(int(cx0[ti]), int(cx1[ti]) + 1):
+                    grid_cells[row_off + cx_i].append(ti)
+    grid_tris = [np.asarray(cell, dtype=np.int64) for cell in grid_cells]
+
+    fn = _outward_face_normals(ios_crown)
+    top_tris = (fn @ u) > 0.05 if len(fn) > 0 else np.zeros(0, dtype=bool)
+    if np.any(top_tris) and len(faces) == len(top_tris):
+        top_v_idx = np.unique(faces[top_tris])
+    else:
+        top_v_idx = np.nonzero(z >= h_rim[bins])[0]
+    if len(top_v_idx) == 0:
+        top_v_idx = np.arange(len(z), dtype=np.int64)
+    top_xy_tree = cKDTree(np.column_stack([x[top_v_idx], y[top_v_idx]]))
+    top_z = z[top_v_idx]
+
     return {
         "origin": origin,
         "e1": e1,
@@ -365,6 +451,23 @@ def _build_crown_envelope(
         "r_max": r_max,
         "xy_tree": xy_tree,
         "z_upper": z_upper,
+        "z_min": z_min,
+        "z_max": z_max,
+        "cervical_z": cervical_z,
+        "tri_x": tri_x,
+        "tri_y": tri_y,
+        "tri_z": tri_z,
+        "tri_denom": tri_denom,
+        "grid_res": G,
+        "gx_min": gx_min,
+        "gx_max": gx_max,
+        "gy_min": gy_min,
+        "gy_max": gy_max,
+        "gx_step": gx_step,
+        "gy_step": gy_step,
+        "grid_tris": grid_tris,
+        "top_xy_tree": top_xy_tree,
+        "top_z": top_z,
     }
 
 
@@ -379,30 +482,164 @@ def _to_cylindrical(env: dict[str, Any], pts: np.ndarray) -> tuple[np.ndarray, n
     return x, y, z, r, bins
 
 
-def _query_occlusal_ceiling(env: dict[str, Any], pts_xy: np.ndarray) -> np.ndarray:
-    k = min(8, len(env["z_upper"]))
-    _, idxs = env["xy_tree"].query(pts_xy, k=k)
-    if k == 1:
-        return env["z_upper"][idxs]
-    return np.percentile(env["z_upper"][idxs], 25, axis=1)
+def _query_exact_ios_ceiling(env: dict[str, Any], qx: np.ndarray, qy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Query exact maximum IOS surface height at each `(qx, qy)` via 2D triangle barycentric projection."""
+    qx = np.asarray(qx, dtype=np.float64)
+    qy = np.asarray(qy, dtype=np.float64)
+    n_q = len(qx)
+    z_top = np.full(n_q, -np.inf, dtype=np.float64)
+    inside = np.zeros(n_q, dtype=bool)
+    if n_q == 0 or len(env["tri_denom"]) == 0:
+        return z_top, inside
+
+    G = int(env["grid_res"])
+    cx = np.floor((qx - env["gx_min"]) / env["gx_step"]).astype(np.int64)
+    cy = np.floor((qy - env["gy_min"]) / env["gy_step"]).astype(np.int64)
+    in_bounds = (cx >= 0) & (cx < G) & (cy >= 0) & (cy < G)
+    valid_q = np.nonzero(in_bounds)[0]
+    if len(valid_q) == 0:
+        return z_top, inside
+
+    cids = cy[valid_q] * G + cx[valid_q]
+    order = np.argsort(cids)
+    sorted_q = valid_q[order]
+    sorted_cids = cids[order]
+    uniq_cids, start_idx = np.unique(sorted_cids, return_index=True)
+    end_idx = np.concatenate([start_idx[1:], [len(sorted_cids)]])
+
+    tri_x = env["tri_x"]
+    tri_y = env["tri_y"]
+    tri_z = env["tri_z"]
+    tri_denom = env["tri_denom"]
+    grid_tris = env["grid_tris"]
+
+    for u_i in range(len(uniq_cids)):
+        cid = int(uniq_cids[u_i])
+        t_idx = grid_tris[cid]
+        if len(t_idx) == 0:
+            continue
+        q_idx = sorted_q[start_idx[u_i]:end_idx[u_i]]
+        px = qx[q_idx][:, None]
+        py = qy[q_idx][:, None]
+
+        tx = tri_x[t_idx]
+        ty = tri_y[t_idx]
+        tz = tri_z[t_idx]
+        den = tri_denom[t_idx][None, :]
+
+        x0, x1, x2 = tx[:, 0][None, :], tx[:, 1][None, :], tx[:, 2][None, :]
+        y0, y1, y2 = ty[:, 0][None, :], ty[:, 1][None, :], ty[:, 2][None, :]
+        w0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / den
+        w1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / den
+        w2 = 1.0 - w0 - w1
+
+        hit = (w0 >= -1e-5) & (w1 >= -1e-5) & (w2 >= -1e-5)
+        zh = np.where(hit, w0 * tz[:, 0][None, :] + w1 * tz[:, 1][None, :] + w2 * tz[:, 2][None, :], -np.inf)
+        best_z = zh.max(axis=1)
+        is_hit = np.isfinite(best_z)
+        if np.any(is_hit):
+            hit_q = q_idx[is_hit]
+            z_top[hit_q] = best_z[is_hit]
+            inside[hit_q] = True
+
+    return z_top, inside
 
 
 def _query_local_crown_radius(env: dict[str, Any], q_bins: np.ndarray, q_z: np.ndarray) -> np.ndarray:
-    out = env["r_rim"][q_bins].copy()
+    out = np.empty(len(q_bins), dtype=np.float64)
     n_bins = env["n_bins"]
     for idx in range(len(q_bins)):
         b = int(q_bins[idx])
-        zv = float(q_z[idx]) - 0.0015
+        zv = float(q_z[idx]) - 0.0002
         in_bin = (env["bins"] == b) & (env["z"] >= zv)
         if np.any(in_bin):
-            out[idx] = float(np.max(env["r"][in_bin]))
+            out[idx] = float(np.percentile(env["r"][in_bin], 90))
         else:
             adj = (
                 ((env["bins"] == b) | (env["bins"] == (b - 1) % n_bins) | (env["bins"] == (b + 1) % n_bins))
                 & (env["z"] >= zv)
             )
             if np.any(adj):
-                out[idx] = float(np.max(env["r"][adj]))
+                out[idx] = float(np.percentile(env["r"][adj], 90))
+            else:
+                out[idx] = 0.0002
+    return out
+
+
+def _enforce_below_ios_surface(
+    mesh: trimesh.Trimesh,
+    env: dict[str, Any],
+    margin_z: float,
+    margin_r: float,
+    max_z_cap: float | None = None,
+    root_mode: bool = False,
+) -> trimesh.Trimesh:
+    """Strictly clamp every vertex of `mesh` under the real IOS crown surface & within its silhouette."""
+    if len(mesh.vertices) == 0:
+        return mesh
+
+    vx, vy, vz, vr, vbins = _to_cylindrical(env, mesh.vertices)
+    rim_z = env["h_rim"][vbins]
+
+    abs_cap = env["z_max"] - margin_z
+    if max_z_cap is not None:
+        abs_cap = min(abs_cap, float(max_z_cap))
+    vz = np.minimum(vz, abs_cap)
+    if root_mode:
+        vz = np.minimum(vz, rim_z)
+
+    z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+    if np.any(inside):
+        vz[inside] = np.minimum(vz[inside], z_top[inside] - margin_z)
+
+    above_out = np.nonzero((~inside) & (vz > (rim_z - 0.0005)))[0]
+    if len(above_out) > 0:
+        is_interior_hole = vr[above_out] < (env["r_max"][vbins[above_out]] * 0.85)
+        hole_idx = above_out[is_interior_hole]
+        if len(hole_idx) > 0:
+            k = min(6, len(env["top_z"]))
+            _, knn = env["top_xy_tree"].query(np.column_stack([vx[hole_idx], vy[hole_idx]]), k=k)
+            if k == 1:
+                hole_ceil = env["top_z"][knn] - margin_z
+            else:
+                hole_ceil = np.min(env["top_z"][knn], axis=1) - margin_z
+            vz[hole_idx] = np.minimum(vz[hole_idx], hole_ceil)
+
+        out_idx = above_out[~is_interior_hole]
+        if len(out_idx) > 0:
+            still = out_idx.copy()
+            r_mult = max(1.0 - margin_r / 0.010, 0.92)
+            for s in (0.92 * r_mult / 0.92, 0.84, 0.74, 0.62, 0.45):
+                if len(still) == 0:
+                    break
+                px = vx[still] * s
+                py = vy[still] * s
+                zt_s, in_s = _query_exact_ios_ceiling(env, px, py)
+                if np.any(in_s):
+                    hit = still[in_s]
+                    vx[hit] = px[in_s]
+                    vy[hit] = py[in_s]
+                    vz[hit] = np.minimum(vz[hit], zt_s[in_s] - margin_z)
+                still = still[~in_s]
+            if len(still) > 0:
+                vz[still] = np.minimum(vz[still], np.minimum(rim_z[still], env["cervical_z"]) - margin_z)
+
+    # Final verification pass after radial inward pulls
+    z_top_f, inside_f = _query_exact_ios_ceiling(env, vx, vy)
+    if np.any(inside_f):
+        vz[inside_f] = np.minimum(vz[inside_f], z_top_f[inside_f] - margin_z)
+    vz = np.minimum(vz, abs_cap)
+    if root_mode:
+        vz = np.minimum(vz, rim_z)
+
+    out = mesh.copy()
+    out.vertices = (
+        env["origin"][None, :]
+        + vx[:, None] * env["e1"][None, :]
+        + vy[:, None] * env["e2"][None, :]
+        + vz[:, None] * env["u"][None, :]
+    )
+    out.fix_normals()
     return out
 
 
@@ -430,15 +667,17 @@ def build_lower_root_fast(
     ios_up: np.ndarray,
     style: str = "root_only",
     inset: float = 0.0002,
+    env: dict[str, Any] | None = None,
 ) -> trimesh.Trimesh | None:
     """Extract aligned template roots strictly below the patient's local cervical rim."""
-    env = _build_crown_envelope(ios_crown, ios_up)
+    if env is None:
+        env = _build_crown_envelope(ios_crown, ios_up)
     m = tpl_outer_aligned.copy()
 
     if style == "root_only":
         face_centers = m.vertices[m.faces].mean(axis=1)
         _, _, fc_z, _, fc_bins = _to_cylindrical(env, face_centers)
-        keep_faces = fc_z <= (env["h_rim"][fc_bins] + 0.0004)
+        keep_faces = fc_z <= env["h_rim"][fc_bins]
         sub = fast_submesh(m, keep_faces)
         if sub is None or len(sub.faces) < 20:
             return None
@@ -448,8 +687,8 @@ def build_lower_root_fast(
         rim_z = env["h_rim"][vbins]
         rim_r = env["r_rim"][vbins]
 
-        # Cap any top root-rim vertex strictly at h_rim + 0.4 mm (never poke above gumline)
-        vz = np.minimum(vz, rim_z + 0.0004)
+        # Cap any top root-rim vertex strictly at h_rim (never poke above cervical gumline)
+        vz = np.minimum(vz, rim_z)
 
         # Tuck root collar inward inside the real IOS cervical rim
         w = np.clip((vz - (rim_z - 0.0020)) / 0.0020, 0.0, 1.0)
@@ -468,6 +707,14 @@ def build_lower_root_fast(
             + vz[:, None] * env["u"][None, :]
         )
         m.fix_normals()
+        m = _enforce_below_ios_surface(
+            m,
+            env,
+            margin_z=0.0002,
+            margin_r=inset,
+            max_z_cap=float(np.percentile(env["z"], 85)),
+            root_mode=True,
+        )
         return m
 
     ios_h = ios_crown.vertices @ ios_up
@@ -497,13 +744,15 @@ def clamp_dentin_inside_crown(
     ios_crown: trimesh.Trimesh,
     ios_up: np.ndarray,
     enamel_margin: float = 0.0007,
+    env: dict[str, Any] | None = None,
 ) -> trimesh.Trimesh:
     """Clamp aligned dentin strictly inside the real IOS crown radially and below the occlusal ceiling."""
     m = dentin.copy()
     if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
         return m
 
-    env = _build_crown_envelope(ios_crown, ios_up)
+    if env is None:
+        env = _build_crown_envelope(ios_crown, ios_up)
     vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
     rim_z = env["h_rim"][vbins]
 
@@ -524,18 +773,19 @@ def clamp_dentin_inside_crown(
             vx[above] = vx_a
             vy[above] = vy_a
 
-        z_ceil = _query_occlusal_ceiling(env, np.column_stack([vx[above], vy[above]]))
-        global_ceil = float(np.percentile(env["z"], 98)) - enamel_margin
-        z_lim = np.minimum(z_ceil - enamel_margin, global_ceil)
-        vz[above] = np.minimum(vz[above], z_lim)
-
     m.vertices = (
         env["origin"][None, :]
         + vx[:, None] * env["e1"][None, :]
         + vy[:, None] * env["e2"][None, :]
         + vz[:, None] * env["u"][None, :]
     )
-    m.fix_normals()
+    m = _enforce_below_ios_surface(
+        m,
+        env,
+        margin_z=enamel_margin,
+        margin_r=enamel_margin,
+        root_mode=False,
+    )
     return m
 
 
@@ -548,19 +798,22 @@ def enforce_pulp_clearance_gpu(
     min_margin: float,
     device: torch.device,
     dentin: trimesh.Trimesh | None = None,
+    env: dict[str, Any] | None = None,
 ) -> tuple[trimesh.Trimesh, float]:
     """Keep pulp chamber & canals safely inside both the IOS crown and dentin."""
     m = pulp.copy()
     if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
         return m, float("nan")
 
-    env = _build_crown_envelope(ios_crown, ios_up)
+    if env is None:
+        env = _build_crown_envelope(ios_crown, ios_up)
+    pulp_margin_r = max(min_margin + 0.0004, 0.0010)
+    pulp_margin_z = max(min_margin + 0.0005, 0.0011)
+
     vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
     rim_z = env["h_rim"][vbins]
     above = vz > (rim_z - 0.0010)
     if np.any(above):
-        pulp_margin_r = max(min_margin + 0.0004, 0.0010)
-        pulp_margin_z = max(min_margin + 0.0005, 0.0011)
         r_local = _query_local_crown_radius(env, vbins[above], vz[above])
         r_lim = np.maximum(r_local - pulp_margin_r, 0.0002)
         vr_a = vr[above]
@@ -574,17 +827,20 @@ def enforce_pulp_clearance_gpu(
             vx[above] = vx_a
             vy[above] = vy_a
 
-        z_ceil = _query_occlusal_ceiling(env, np.column_stack([vx[above], vy[above]]))
-        global_ceil = float(np.percentile(env["z"], 98)) - pulp_margin_z
-        z_lim = np.minimum(z_ceil - pulp_margin_z, global_ceil)
-        vz[above] = np.minimum(vz[above], z_lim)
-
         m.vertices = (
             env["origin"][None, :]
             + vx[:, None] * env["e1"][None, :]
             + vy[:, None] * env["e2"][None, :]
             + vz[:, None] * env["u"][None, :]
         )
+
+    m = _enforce_below_ios_surface(
+        m,
+        env,
+        margin_z=pulp_margin_z,
+        margin_r=pulp_margin_r,
+        root_mode=False,
+    )
 
     ios_h = ios_crown.vertices @ ios_up
     cervical_h = float(np.percentile(ios_h, 10))
@@ -617,7 +873,77 @@ def enforce_pulp_clearance_gpu(
             c = m.centroid.copy()
             m.vertices = (m.vertices - c) * 0.94 + c
 
+    m = _enforce_below_ios_surface(
+        m,
+        env,
+        margin_z=pulp_margin_z,
+        margin_r=pulp_margin_r,
+        root_mode=False,
+    )
+    if dentin is not None and len(dentin.vertices) > 0:
+        d_top_final = float((dentin.vertices @ env["u"]).max()) - 0.0002
+        m_proj_final = m.vertices @ env["u"]
+        if float(m_proj_final.max()) > d_top_final:
+            m.vertices = m.vertices - np.maximum(m_proj_final - d_top_final, 0.0)[:, None] * env["u"][None, :]
+
     return m, min_d
+
+
+def _decimate_template_mesh(
+    mesh: trimesh.Trimesh,
+    ratio: float,
+    min_faces: int,
+) -> trimesh.Trimesh:
+    """Quadric-decimate a template layer mesh to `ratio` of its faces (down to `min_faces`)."""
+    if ratio >= 0.999 or len(mesh.faces) <= min_faces:
+        return mesh
+    target = max(min_faces, int(round(len(mesh.faces) * ratio)))
+    if target >= len(mesh.faces):
+        return mesh
+
+    work = mesh.copy()
+    work.merge_vertices()
+
+    try:
+        import pyfqmr
+
+        simplifier = pyfqmr.Simplify()
+        simplifier.setMesh(np.asarray(work.vertices, dtype=np.float64), np.asarray(work.faces, dtype=np.int64))
+        simplifier.simplify_mesh(target_count=target, aggressiveness=7, preserve_border=True)
+        v_dec, f_dec, _ = simplifier.getMesh()
+        if len(f_dec) > 0:
+            out = trimesh.Trimesh(
+                vertices=np.asarray(v_dec, dtype=np.float64),
+                faces=np.asarray(f_dec, dtype=np.int64),
+                process=True,
+            )
+            out.fix_normals()
+            return out
+    except Exception:
+        pass
+
+    try:
+        import open3d as o3d
+
+        o3d_m = o3d.geometry.TriangleMesh(
+            o3d.utility.Vector3dVector(np.asarray(work.vertices, dtype=np.float64)),
+            o3d.utility.Vector3iVector(np.asarray(work.faces, dtype=np.int32)),
+        )
+        o3d_m.remove_duplicated_vertices()
+        o3d_m.remove_duplicated_triangles()
+        o3d_m = o3d_m.simplify_quadric_decimation(target_number_of_triangles=target)
+        if len(o3d_m.triangles) > 0:
+            out = trimesh.Trimesh(
+                vertices=np.asarray(o3d_m.vertices, dtype=np.float64),
+                faces=np.asarray(o3d_m.triangles, dtype=np.int64),
+                process=True,
+            )
+            out.fix_normals()
+            return out
+    except Exception:
+        pass
+
+    return mesh
 
 
 class ToothTemplateFuser:
@@ -631,6 +957,7 @@ class ToothTemplateFuser:
         min_wall_margin_m: float = 0.0006,
         enamel_margin_m: float = 0.0007,
         root_style: str = "root_only",
+        decimation_ratio: float = 1.0,
         n_coarse: int = 512,
         n_fine: int = 1024,
         yaw_angles: int = 12,
@@ -643,6 +970,7 @@ class ToothTemplateFuser:
         self.min_wall_margin_m = min_wall_margin_m
         self.enamel_margin_m = enamel_margin_m
         self.root_style = root_style
+        self.decimation_ratio = float(np.clip(decimation_ratio, 0.10, 1.0))
         self.n_coarse = n_coarse
         self.n_fine = n_fine
         self.yaw_angles = yaw_angles
@@ -717,6 +1045,12 @@ class ToothTemplateFuser:
             tpl_outer = trimesh.load(str(op), force="mesh", process=False)
             tpl_dentin = trimesh.load(str(dp), force="mesh", process=False) if dp.exists() else None
             tpl_pulp = trimesh.load(str(pp), force="mesh", process=False)
+
+            if self.decimation_ratio < 0.999:
+                tpl_outer = _decimate_template_mesh(tpl_outer, self.decimation_ratio, min_faces=600)
+                if tpl_dentin is not None:
+                    tpl_dentin = _decimate_template_mesh(tpl_dentin, self.decimation_ratio, min_faces=600)
+                tpl_pulp = _decimate_template_mesh(tpl_pulp, self.decimation_ratio, min_faces=300)
 
             proj = tpl_outer.vertices @ tpl_up
             cutoff = float(proj.max() - self.crown_slice_ratio * (proj.max() - proj.min()))
@@ -863,10 +1197,18 @@ class ToothTemplateFuser:
             tpl_pulp = tpl_pulp_list[idx].copy()
 
             tpl_outer.apply_transform(T_total)
+            ios_top = float(np.percentile(ios_mesh.vertices @ ios_up, 99))
+            tpl_top = float(np.percentile(tpl_outer.vertices @ ios_up, 99))
+            if tpl_top > ios_top:
+                v_shift = (tpl_top - ios_top) * ios_up
+                T_total[:3, 3] = T_total[:3, 3] - v_shift
+                tpl_outer.vertices = tpl_outer.vertices - v_shift[None, :]
+
+            env = _build_crown_envelope(ios_mesh, ios_up)
             if tpl_dentin is not None:
                 tpl_dentin.apply_transform(T_total)
                 tpl_dentin = clamp_dentin_inside_crown(
-                    tpl_dentin, ios_mesh, ios_up, enamel_margin=self.enamel_margin_m
+                    tpl_dentin, ios_mesh, ios_up, enamel_margin=self.enamel_margin_m, env=env
                 )
 
             tpl_pulp.apply_transform(T_total)
@@ -878,15 +1220,16 @@ class ToothTemplateFuser:
                 min_margin=self.min_wall_margin_m,
                 device=self.device,
                 dentin=tpl_dentin,
+                env=env,
             )
 
             if self.root_style == "replace_crown":
                 fused_outer = tpl_outer
             elif self.root_style == "root_only":
-                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, style="root_only")
+                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, style="root_only", env=env)
                 fused_outer = trimesh.util.concatenate([ios_mesh, ext_root]) if ext_root is not None else ios_mesh.copy()
             else:
-                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, self.root_style)
+                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, self.root_style, env=env)
                 fc = ext_root.vertices[ext_root.faces].mean(axis=1)
                 closest, d_to_ios, tri_ids = _nearest_surface_points(ios_mesh, fc)
                 fn = _outward_face_normals(ios_mesh)
@@ -928,6 +1271,7 @@ class ToothTemplateFuser:
             "device": str(self.device),
             "template_dir": str(self.template_dir),
             "arch_type": arch_type,
+            "template_detail_pct": int(round(self.decimation_ratio * 100)),
             "matched_teeth": matched,
             "elapsed_seconds": round(elapsed_s, 3),
             "per_tooth": per_tooth,
