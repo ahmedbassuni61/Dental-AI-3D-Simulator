@@ -334,12 +334,12 @@ def test_template_decimation_ratio_parameter(tmp_path):
 
     if has_decimator:
         full_dp_faces = sum(
-            sum_full["parts_summary"][f"tooth_{fdi}{s}"]["faces"]
+            sum_full["parts_summary"][f"tooth_{fdi}{s}"]
             for fdi in fdis
             for s in ("_dentin", "_pulp")
         )
         dec_dp_faces = sum(
-            sum_dec["parts_summary"][f"tooth_{fdi}{s}"]["faces"]
+            sum_dec["parts_summary"][f"tooth_{fdi}{s}"]
             for fdi in fdis
             for s in ("_dentin", "_pulp")
         )
