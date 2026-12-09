@@ -401,6 +401,9 @@ def compute_landmark_kabsch_transform(
     pat_lm: dict[str, Any],
     tpl_up: np.ndarray | None = None,
     ios_up: np.ndarray | None = None,
+    R_arch: np.ndarray | None = None,
+    max_tilt_deg: float = 30.0,
+    max_arch_dev_deg: float = 55.0,
 ) -> tuple[np.ndarray, np.ndarray, float, int] | None:
     """Compute 6-DoF similarity transform `(R, t, s, n_pairs)` aligning template landmarks to patient landmarks."""
     src_list: list[np.ndarray] = []
@@ -437,7 +440,12 @@ def compute_landmark_kabsch_transform(
         u_ios = np.asarray(ios_up, dtype=np.float64)
         u_tpl = u_tpl / max(float(np.linalg.norm(u_tpl)), 1e-12)
         u_ios = u_ios / max(float(np.linalg.norm(u_ios)), 1e-12)
-        if float(np.dot(R @ u_tpl, u_ios)) < 0.35:
+        min_cos = float(np.cos(np.deg2rad(max_tilt_deg)))
+        if float(np.dot(R @ u_tpl, u_ios)) < min_cos:
+            return None
+    if R_arch is not None:
+        arch_dev_deg = float(np.degrees(np.arccos(np.clip((np.trace(R @ R_arch.T) - 1.0) / 2.0, -1.0, 1.0))))
+        if arch_dev_deg > float(max_arch_dev_deg):
             return None
 
     return R, t, s, len(src_list)
@@ -1655,6 +1663,7 @@ class ToothTemplateFuser:
                     pat_lm_per_tooth_m[name],
                     tpl_up=tpl_up,
                     ios_up=ios_up,
+                    R_arch=R_arch,
                 )
 
             if lm_res is not None:
@@ -1907,6 +1916,7 @@ class ToothTemplateFuser:
             tu_norm = float(np.linalg.norm(tooth_up))
             if tu_norm > 1e-12:
                 tooth_up = tooth_up / tu_norm
+            tilt_deg = round(float(np.degrees(np.arccos(np.clip(float(np.dot(tooth_up, ios_up)), -1.0, 1.0)))), 1)
             if float(np.dot(tooth_up, ios_up)) < 0.70:
                 tooth_up = ios_up
 
@@ -2055,6 +2065,7 @@ class ToothTemplateFuser:
                 "mode": mode_tag,
                 "align_method": align_methods[idx],
                 "matched_landmarks": int(matched_lm_counts[idx]),
+                "tilt_deg": tilt_deg,
                 "scale": round(total_scale, 3),
                 "fitness": round(fit, 4),
                 "rmse_mm": round(rmse * 1000.0, 3),
