@@ -1968,6 +1968,48 @@ class ToothTemplateFuser:
                     root_margin=0.00020,
                     enforce_ios_cap=False,
                 )
+                # Dual-shell guard: guarantee pulp remains strictly inside BOTH fused_outer and dentin
+                for _ in range(3):
+                    pv = np.asarray(tpl_pulp.vertices, dtype=np.float64).copy()
+                    cp_o, _, tri_o = _nearest_surface_points(fused_outer, pv)
+                    sd_o = np.sum((pv - cp_o) * shell_fn[tri_o], axis=1)
+                    cp_d2, _, tri_d2 = _nearest_surface_points(tpl_dentin, pv)
+                    sd_d2 = np.sum((pv - cp_d2) * dentin_fn[tri_d2], axis=1)
+                    viol_o = sd_o > -0.00005
+                    viol_d2 = sd_d2 > -0.00005
+                    if not (np.any(viol_o) or np.any(viol_d2)):
+                        break
+                    dent_center = np.asarray(tpl_dentin.centroid, dtype=np.float64)
+                    if np.any(viol_o):
+                        pv[viol_o] = cp_o[viol_o] - shell_fn[tri_o[viol_o]] * 0.00030
+                    if np.any(viol_d2 & ~viol_o):
+                        m2 = viol_d2 & ~viol_o
+                        pv[m2] = pv[m2] * 0.70 + dent_center * 0.30
+                    tpl_pulp.vertices = pv
+                tpl_pulp = _enforce_inside_3d_shell(
+                    tpl_pulp,
+                    fused_outer,
+                    shell_fn,
+                    env,
+                    crown_margin=max(self.min_wall_margin_m + 0.0003, 0.0008),
+                    root_margin=0.00025,
+                    enforce_ios_cap=True,
+                )
+                # Final inward squeeze only on any remaining dentin violators without violating outer
+                pv_f = np.asarray(tpl_pulp.vertices, dtype=np.float64).copy()
+                cp_d3, _, tri_d3 = _nearest_surface_points(tpl_dentin, pv_f)
+                sd_d3 = np.sum((pv_f - cp_d3) * dentin_fn[tri_d3], axis=1)
+                if np.any(sd_d3 > -0.00001):
+                    dent_center = np.asarray(tpl_dentin.centroid, dtype=np.float64)
+                    bad = sd_d3 > -0.00001
+                    for _ in range(8):
+                        if not np.any(bad):
+                            break
+                        pv_f[bad] = pv_f[bad] * 0.75 + dent_center * 0.25
+                        cp_d3, _, tri_d3 = _nearest_surface_points(tpl_dentin, pv_f)
+                        bad = np.sum((pv_f - cp_d3) * dentin_fn[tri_d3], axis=1) > -0.00001
+                    tpl_pulp.vertices = pv_f
+                    tpl_pulp.fix_normals()
 
             output_meshes[name] = fused_outer
             if tpl_dentin is not None:
