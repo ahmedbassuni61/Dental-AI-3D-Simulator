@@ -2004,13 +2004,14 @@ class ToothTemplateFuser:
                                 dxy = np.hypot(dvx[in_z] - pvx[k_i], dvy[in_z] - pvy[k_i])
                                 local_ring = dxy <= 0.0040
                                 if np.sum(local_ring) >= 6:
-                                    cx = float(np.mean(dvx[in_z][local_ring]))
-                                    cy = float(np.mean(dvy[in_z][local_ring]))
+                                    sub_idx = np.nonzero(in_z)[0][local_ring]
                                 else:
-                                    nearest_k = np.argsort(dxy)[:min(16, len(dxy))]
-                                    cx = float(np.mean(dvx[in_z][nearest_k]))
-                                    cy = float(np.mean(dvy[in_z][nearest_k]))
-                                core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_i * env["u"]
+                                    sub_idx = np.nonzero(in_z)[0][np.argsort(dxy)[:min(16, len(dxy))]]
+                                cx = float(np.mean(dvx[sub_idx]))
+                                cy = float(np.mean(dvy[sub_idx]))
+                                cz = float(np.mean(dvz[sub_idx]))
+                                z_t = 0.45 * z_i + 0.55 * cz
+                                core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_t * env["u"]
                                 alpha = 0.35 if it_j < 10 else 0.55
                                 pv_f[v_idx] = (1.0 - alpha) * pv_f[v_idx] + alpha * core_3d
                             else:
