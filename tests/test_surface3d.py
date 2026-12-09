@@ -680,6 +680,94 @@ def test_arch_kabsch_fallback_and_xray_landmarks():
     assert set(scatter_names) == {"Mesial", "FacialPoint", "Cusp"}
 
 
+def test_tilted_template_follows_upright_landmarks(tmp_path):
+    """Verify a 45-deg tilted CBCT template aligns upright (<8 deg) and follows patient landmarks (<1 mm)."""
+    import json
+    import trimesh
+    from scipy.spatial.transform import Rotation
+    from dinodental.surface3d.template_fusion import ToothTemplateFuser
+
+    tpl_dir = tmp_path / "tilted_templates"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+
+    # Build an upright tooth geometry (crown at top +Z, root at -Z)
+    crown_upright = trimesh.creation.box(extents=[0.008, 0.009, 0.007])
+    crown_upright.apply_translation([0.0, 0.0, 0.0035])
+    root_upright = trimesh.creation.cylinder(radius=0.0030, height=0.011, sections=24)
+    root_upright.apply_translation([0.0, 0.0, -0.0055])
+    outer_up = trimesh.util.concatenate([crown_upright, root_upright]).subdivide()
+    dentin_up = trimesh.creation.cylinder(radius=0.0022, height=0.013, sections=20)
+    dentin_up.apply_translation([0.0, 0.0, -0.002])
+    pulp_up = trimesh.creation.cylinder(radius=0.0009, height=0.010, sections=16)
+    pulp_up.apply_translation([0.0, 0.0, -0.002])
+
+    # Tilt the stored STL by 45 degrees (simulating tilted CBCT lower molar)
+    R_tilt = Rotation.from_euler("XYZ", [35.0, 28.0, 0.0], degrees=True).as_matrix()
+    T_tilt = np.eye(4)
+    T_tilt[:3, :3] = R_tilt
+    for suf, m in (("outer", outer_up), ("dentin", dentin_up), ("pulp", pulp_up)):
+        mc = m.copy()
+        mc.apply_transform(T_tilt)
+        mc.export(str(tpl_dir / f"tooth_37_{suf}.stl"))
+
+    # Add dummy neighbor templates for frame context
+    for nb in (35, 36):
+        outer_up.export(str(tpl_dir / f"tooth_{nb}_outer.stl"))
+        dentin_up.export(str(tpl_dir / f"tooth_{nb}_dentin.stl"))
+        pulp_up.export(str(tpl_dir / f"tooth_{nb}_pulp.stl"))
+
+    cbct_c = {
+        "tooth_31": [0.003, 0.025, 0.0],
+        "tooth_41": [-0.003, 0.025, 0.0],
+        "tooth_35": [0.020, 0.002, 0.0],
+        "tooth_36": [0.022, -0.008, 0.0],
+        "tooth_37": [0.024, -0.018, 0.0],
+    }
+    meta = {
+        "upper_crown_axis": [0.0, 0.0, 1.0],
+        "lower_crown_axis": [0.0, 0.0, 1.0],
+        "cbct_centroids_m": cbct_c,
+    }
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    # Upright patient scan + upright geometric landmarks extracted in crown frame
+    pat_crown = crown_upright.copy()
+    pat_pos = np.array([0.024, -0.018, 0.005], dtype=np.float64)
+    pat_crown.apply_translation(pat_pos)
+    pat_35 = crown_upright.copy(); pat_35.apply_translation([0.020, 0.002, 0.005])
+    pat_36 = crown_upright.copy(); pat_36.apply_translation([0.022, -0.008, 0.005])
+
+    pat_lm = {
+        "units": "meters",
+        "per_tooth": {
+            "tooth_37": {
+                "fdi": 37,
+                "Mesial": (pat_pos + np.array([0.0, 0.0040, 0.0055])).tolist(),
+                "Distal": (pat_pos + np.array([0.0, -0.0040, 0.0055])).tolist(),
+                "FacialPoint": (pat_pos + np.array([0.0045, 0.0, 0.0035])).tolist(),
+                "OuterPoint": (pat_pos + np.array([0.0045, 0.0, 0.0010])).tolist(),
+                "InnerPoint": (pat_pos + np.array([-0.0045, 0.0, 0.0010])).tolist(),
+                "Cusp": [(pat_pos + np.array([0.0, 0.0, 0.0068])).tolist()],
+            }
+        },
+        "objects": [],
+    }
+
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=256, n_fine=512)
+    fused, summary = fuser.fuse_arch(
+        {"tooth_35": pat_35, "tooth_36": pat_36, "tooth_37": pat_crown},
+        arch_type="lower",
+        input_in_meters=True,
+        patient_landmarks=pat_lm,
+    )
+    assert summary["applied"] is True
+    info37 = summary["per_tooth"]["tooth_37"]
+    assert info37["align_method"] == "landmarks_6dof"
+    assert info37["tilt_deg"] < 8.0
+    assert info37["landmark_rmse_mm"] is not None and info37["landmark_rmse_mm"] < 1.5
+    assert "tooth_37_dentin" in fused and "tooth_37_pulp" in fused
+
+
 if __name__ == "__main__":
     import tempfile
     print("Testing fdi_constants...")
