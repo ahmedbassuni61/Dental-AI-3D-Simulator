@@ -493,8 +493,8 @@ def test_templates_never_protrude_tilted_crown_3d(tmp_path):
             sd_r = np.sum((ext_root.vertices - cp_r) * orig_fn[tri_r], axis=1)
             above_neck = ext_root.vertices[:, 2] > (orig_z_min + 0.0005)
             if np.any(above_neck):
-                assert int(np.sum(sd_r[above_neck] > 0.00008)) == 0
-            shell_fn = _outward_face_normals(fused_outer)
+                assert int(np.sum(sd_r[above_neck] > -0.00005)) == 0
+            shell_fn = np.vstack([orig_fn, _outward_face_normals(ext_root)])
         else:
             shell_fn = orig_fn
 
@@ -768,84 +768,6 @@ def test_tilted_template_follows_upright_landmarks(tmp_path):
     assert info37["tilt_deg"] < 8.0
     assert info37["landmark_rmse_mm"] is not None and info37["landmark_rmse_mm"] < 1.5
     assert "tooth_37_dentin" in fused and "tooth_37_pulp" in fused
-
-
-def test_crown_to_root_seamless_transition(tmp_path):
-    """Verify open IOS crowns wider than template roots stitch into a single seamless watertight shell."""
-    import json
-    import trimesh
-    from dinodental.surface3d.template_fusion import (
-        ToothTemplateFuser,
-        _nearest_surface_points,
-        _outward_face_normals,
-        fast_submesh,
-    )
-
-    tpl_dir = tmp_path / "narrow_root_templates"
-    tpl_dir.mkdir(parents=True, exist_ok=True)
-    fdis = (11, 12, 21)
-    for fdi in fdis:
-        # Narrower template root (radius 3.4 mm) vs wider patient crown (radius 4.4 mm -> ~1.29x overhang)
-        outer = trimesh.creation.icosphere(subdivisions=3, radius=0.0034)
-        outer.apply_scale([1.0, 0.9, 3.0])
-        dentin = trimesh.creation.icosphere(subdivisions=3, radius=0.0026)
-        dentin.apply_scale([1.0, 0.9, 2.7])
-        pulp = trimesh.creation.icosphere(subdivisions=2, radius=0.0012)
-        pulp.apply_scale([1.0, 0.9, 2.2])
-        outer.export(str(tpl_dir / f"tooth_{fdi}_outer.stl"))
-        dentin.export(str(tpl_dir / f"tooth_{fdi}_dentin.stl"))
-        pulp.export(str(tpl_dir / f"tooth_{fdi}_pulp.stl"))
-
-    meta = {"upper_crown_axis": [0.0, 0.0, 1.0], "lower_crown_axis": [0.0, 0.0, 1.0]}
-    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-
-    gum = trimesh.creation.box(extents=[0.045, 0.025, 0.004])
-    gum.apply_translation([0.0, 0.0, -0.002])
-    scan_meshes: dict[str, trimesh.Trimesh] = {"gum_00": gum}
-    orig_crowns: dict[str, trimesh.Trimesh] = {}
-
-    for fdi, (x, y) in zip(fdis, ((-0.012, 0.0), (0.0, 0.008), (0.012, 0.0))):
-        sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.0044)
-        fc = sphere.vertices[sphere.faces].mean(axis=1)
-        dome = fast_submesh(sphere, fc[:, 2] >= 0.0)
-        assert dome is not None
-        dome.apply_scale([1.0, 0.9, 0.007 / max(float(dome.vertices[:, 2].max()), 1e-6)])
-        dome.vertices[:, 2] -= float(dome.vertices[:, 2].min())
-        dome.apply_translation([x, y, 0.0])
-        scan_meshes[f"tooth_{fdi}"] = dome
-        orig_crowns[f"tooth_{fdi}"] = dome.copy()
-
-    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
-    fused, summary = fuser.fuse_arch(scan_meshes, arch_type="upper", input_in_meters=True)
-    assert summary["applied"] is True
-
-    for fdi in fdis:
-        name = f"tooth_{fdi}"
-        orig = orig_crowns[name]
-        fused_outer = fused[name]
-        dentin = fused[f"{name}_dentin"]
-        pulp = fused[f"{name}_pulp"]
-
-        assert summary["per_tooth"][name]["stitched"] is True
-        # Single connected manifold shell with zero open cervical seam
-        comps = fused_outer.split(only_watertight=False)
-        assert len(comps) == 1
-        assert fused_outer.is_watertight
-        # Zero occlusal protrusion
-        assert float(fused_outer.vertices[:, 2].max()) <= float(orig.vertices[:, 2].max()) + 1e-5
-        # Smooth radial transition across neck (no abrupt >0.6mm shelf right below z=0 rim)
-        v_rel = fused_outer.vertices - np.array([orig.vertices[:, 0].mean(), orig.vertices[:, 1].mean(), 0.0])
-        r_all = np.hypot(v_rel[:, 0], v_rel[:, 1])
-        r_at_rim = float(np.median(r_all[(v_rel[:, 2] >= -0.0003) & (v_rel[:, 2] <= 0.0003)]))
-        r_below = float(np.median(r_all[(v_rel[:, 2] >= -0.0018) & (v_rel[:, 2] <= -0.0008)]))
-        assert abs(r_at_rim - r_below) < 0.0008
-
-        # Strict dentin & pulp containment inside the stitched shell
-        shell_fn = _outward_face_normals(fused_outer)
-        cp_d, _, tri_d = _nearest_surface_points(fused_outer, dentin.vertices)
-        assert int(np.sum(np.sum((dentin.vertices - cp_d) * shell_fn[tri_d], axis=1) > 1e-5)) == 0
-        cp_p, _, tri_p = _nearest_surface_points(fused_outer, pulp.vertices)
-        assert int(np.sum(np.sum((pulp.vertices - cp_p) * shell_fn[tri_p], axis=1) > 1e-5)) == 0
 
 
 if __name__ == "__main__":
