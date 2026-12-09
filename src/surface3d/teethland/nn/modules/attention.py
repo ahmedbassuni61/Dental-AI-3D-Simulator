@@ -16,10 +16,7 @@ from dinodental.surface3d.teethland import PointTensor
 from dinodental.surface3d.teethland.nn.modules.linear import Linear
 import dinodental.surface3d.teethland.nn.functional as F
 
-try:
-    from pointops import stratifiedQueryKeyPairs
-except ImportError:
-    stratifiedQueryKeyPairs = None
+from dinodental.surface3d.teethland._pointops_loader import stratifiedQueryKeyPairs
 
 
 class CRPEAttention(nn.Module):

@@ -406,8 +406,11 @@ class ToothLandmarkDetector:
             return False
 
         try:
-            import pointops  # noqa: F401
             import torch_scatter  # noqa: F401
+            from dinodental.surface3d.teethland._pointops_loader import has_teethland_pointops
+
+            if not has_teethland_pointops():
+                raise ImportError("3DTeethLand CUDA pointops extension (ballQuery) not found")
         except ImportError as exc:
             self._unavailable_reason = f"missing CUDA extension dependency ({exc})"
             logger.warning(f"[Landmarks] {self._unavailable_reason}; skipping landmark prediction.")

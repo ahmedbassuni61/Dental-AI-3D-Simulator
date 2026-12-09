@@ -11,16 +11,11 @@ class _TensorTypeStub:
         return object
 TensorType = _TensorTypeStub
 
-try:
-    from pointops import (
-        ballQuery,
-        farthestPointSampling,
-        kNNQuery,
+from dinodental.surface3d.teethland._pointops_loader import (
+    ballQuery,
+    farthestPointSampling,
+    kNNQuery,
 )
-except ImportError:
-    ballQuery = farthestPointSampling = kNNQuery = None
-    attentionLogitsCRPE_forward = attentionLogitsCRPE_backward = None
-    aggregateValuesCRPE_forward = aggregateValuesCRPE_backward = None
 
 
 import dinodental.surface3d.teethland.cluster

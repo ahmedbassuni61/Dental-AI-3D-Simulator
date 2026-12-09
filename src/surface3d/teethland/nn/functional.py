@@ -7,17 +7,12 @@ class _TensorTypeStub:
         return object
 TensorType = _TensorTypeStub
 
-try:
-    from pointops import (
-        attentionLogitsCRPE_forward,
-        attentionLogitsCRPE_backward,
-        aggregateValuesCRPE_forward,
-        aggregateValuesCRPE_backward,
+from dinodental.surface3d.teethland._pointops_loader import (
+    attentionLogitsCRPE_forward,
+    attentionLogitsCRPE_backward,
+    aggregateValuesCRPE_forward,
+    aggregateValuesCRPE_backward,
 )
-except ImportError:
-    ballQuery = farthestPointSampling = kNNQuery = None
-    attentionLogitsCRPE_forward = attentionLogitsCRPE_backward = None
-    aggregateValuesCRPE_forward = aggregateValuesCRPE_backward = None
 
 
 
