@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import pickle
+import types
 from pathlib import Path
 from typing import Any
 
@@ -341,6 +343,38 @@ def save_landmarks_json(landmarks_data: dict[str, Any], output_path: str | Path)
     return out_path
 
 
+def _make_safe_pickle_module() -> types.ModuleType:
+    """Create a pickle-compatible module remapping legacy `teethland.*` metadata in checkpoints."""
+    class _RemappingUnpickler(pickle.Unpickler):
+        def find_class(self, module: str, name: str) -> Any:
+            if module == "teethland" or module.startswith("teethland."):
+                remapped = f"dinodental.surface3d.{module}"
+                try:
+                    return super().find_class(remapped, name)
+                except Exception:
+                    # Metadata / hyperparameter helper classes only; state_dict tensors still load verbatim.
+                    class _LegacyTeethlandStub:
+                        def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+                            return super().__new__(cls)
+
+                        def __init__(self, *args: Any, **kwargs: Any) -> None:
+                            pass
+
+                        def __setstate__(self, state: Any) -> None:
+                            pass
+
+                    _LegacyTeethlandStub.__name__ = name
+                    return _LegacyTeethlandStub
+            return super().find_class(module, name)
+
+    mod = types.ModuleType("_dinodental_safe_pickle")
+    mod.Unpickler = _RemappingUnpickler
+    mod.load = pickle.load
+    mod.loads = pickle.loads
+    mod.UnpicklingError = pickle.UnpicklingError
+    return mod
+
+
 class ToothLandmarkDetector:
     """Standalone 3DTeethLand `landmarks.ckpt` predictor for segmented intraoral scans."""
 
@@ -384,10 +418,20 @@ class ToothLandmarkDetector:
         )
 
         model = StratifiedTransformer(**_LANDMARKS_MODEL_CFG)
+        safe_pickle = _make_safe_pickle_module()
         try:
-            raw_ckpt = torch.load(str(self.ckpt_path), map_location="cpu", weights_only=False)
+            raw_ckpt = torch.load(
+                str(self.ckpt_path),
+                map_location="cpu",
+                weights_only=False,
+                pickle_module=safe_pickle,
+            )
         except TypeError:
-            raw_ckpt = torch.load(str(self.ckpt_path), map_location="cpu")
+            raw_ckpt = torch.load(
+                str(self.ckpt_path),
+                map_location="cpu",
+                pickle_module=safe_pickle,
+            )
         raw_sd = raw_ckpt["state_dict"] if isinstance(raw_ckpt, dict) and "state_dict" in raw_ckpt else raw_ckpt
         target_keys = set(model.state_dict().keys())
 
