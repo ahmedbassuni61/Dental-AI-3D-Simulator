@@ -1251,8 +1251,8 @@ def _enforce_inside_3d_shell(
     shell_vx, shell_vy, shell_vz, _, _ = _to_cylindrical(env, shell.vertices)
     shell_z_min = float(shell_vz.min())
     shell_center = _safe_centroid(shell)
-    for it in range(14):
-        _, _, vz_c, _, vbins_c = _to_cylindrical(env, verts_f)
+    for it in range(18):
+        vx_c, vy_c, vz_c, _, vbins_c = _to_cylindrical(env, verts_f)
         closest_c, _, tri_ids_c = _nearest_surface_points(shell, verts_f)
         normals_c = shell_fn[tri_ids_c]
         sd_c = np.sum((verts_f - closest_c) * normals_c, axis=1)
@@ -1260,24 +1260,33 @@ def _enforce_inside_3d_shell(
         if len(bad_c) == 0:
             break
         for i in bad_c:
-            if it >= 8:
-                verts_f[i] = verts_f[i] * 0.65 + shell_center * 0.35
-                continue
             z_i = vz_c[i]
-            slice_mask = np.abs(shell_vz - z_i) <= 0.0015
+            slice_mask = np.abs(shell_vz - z_i) <= 0.0018
             if np.any(slice_mask):
-                cx = float(np.mean(shell_vx[slice_mask]))
-                cy = float(np.mean(shell_vy[slice_mask]))
+                s_idx = np.nonzero(slice_mask)[0]
+                dxy = np.hypot(shell_vx[s_idx] - vx_c[i], shell_vy[s_idx] - vy_c[i])
+                local_ring = dxy <= 0.0045
+                if np.sum(local_ring) >= 6:
+                    sub_i = s_idx[local_ring]
+                else:
+                    sub_i = s_idx[np.argsort(dxy)[:min(16, len(s_idx))]]
+                cx = float(np.mean(shell_vx[sub_i]))
+                cy = float(np.mean(shell_vy[sub_i]))
+                cz = float(np.mean(shell_vz[sub_i]))
             else:
-                cx, cy = 0.0, 0.0
+                cx, cy, cz = 0.0, 0.0, z_i
             if z_i > rim_cut_arr[vbins_c[i]]:
-                dz_pull = 0.00020
+                z_tgt = min(z_i, cz) - 0.00018
             elif z_i < (shell_z_min + 0.0004):
-                dz_pull = -0.00020
+                z_tgt = max(z_i, cz) + 0.00018
             else:
-                dz_pull = 0.0
-            core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + (z_i - dz_pull) * env["u"]
-            verts_f[i] = verts_f[i] * 0.70 + core_3d * 0.30
+                z_tgt = 0.50 * z_i + 0.50 * cz
+            core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_tgt * env["u"]
+            if it >= 12:
+                # Fallback to strongest local branch core pull if still pinned on a thin pinch
+                verts_f[i] = verts_f[i] * 0.45 + core_3d * 0.55
+            else:
+                verts_f[i] = verts_f[i] * 0.65 + core_3d * 0.35
 
     out.vertices = verts_f
     out.fix_normals()
@@ -1983,7 +1992,7 @@ class ToothTemplateFuser:
                 # Dual-shell guard: keep pulp inside BOTH fused_outer and dentin using per-branch slice centers
                 dvx, dvy, dvz, _, _ = _to_cylindrical(env, tpl_dentin.vertices)
                 pv_f = np.asarray(tpl_pulp.vertices, dtype=np.float64).copy()
-                for it_j in range(16):
+                for it_j in range(24):
                     cp_o, _, tri_o = _nearest_surface_points(fused_outer, pv_f)
                     sd_o = np.sum((pv_f - cp_o) * shell_fn[tri_o], axis=1)
                     cp_d2, _, tri_d2 = _nearest_surface_points(tpl_dentin, pv_f)
