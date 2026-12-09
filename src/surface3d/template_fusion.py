@@ -212,11 +212,23 @@ def detect_ios_occlusal_axis(scan_meshes: dict[str, trimesh.Trimesh]) -> np.ndar
         centroids = np.array([m.centroid for m in tooth_meshes], dtype=np.float64)
         teeth_mid = centroids.mean(axis=0)
         centered = centroids - teeth_mid
-        _, _, vh = np.linalg.svd(centered, full_matrices=False)
-        up = vh[-1]
-        up = up / max(float(np.linalg.norm(up)), 1e-12)
+        _, sv, vh = np.linalg.svd(centered, full_matrices=False)
+        line_axis = vh[0] / max(float(np.linalg.norm(vh[0])), 1e-12)
 
         gum = scan_meshes.get("gum_00")
+        # Guard degenerate rank-1 (nearly collinear) tooth arrangements (e.g. anterior-only segments)
+        if len(sv) >= 2 and float(sv[1]) >= 0.08 * max(float(sv[0]), 1e-12):
+            up = vh[-1]
+        elif gum is not None and len(gum.vertices) > 0:
+            raw_dir = teeth_mid - np.asarray(gum.centroid, dtype=np.float64)
+            raw_dir = raw_dir - np.dot(raw_dir, line_axis) * line_axis
+            up = raw_dir if float(np.linalg.norm(raw_dir)) > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            raw_dir = np.mean([_outward_face_normals(m).mean(axis=0) for m in tooth_meshes if len(m.faces) > 0], axis=0)
+            raw_dir = raw_dir - np.dot(raw_dir, line_axis) * line_axis
+            up = raw_dir if float(np.linalg.norm(raw_dir)) > 1e-6 else vh[-1]
+        up = up / max(float(np.linalg.norm(up)), 1e-12)
+
         if gum is not None and len(gum.vertices) > 0:
             from scipy.spatial import cKDTree
 
