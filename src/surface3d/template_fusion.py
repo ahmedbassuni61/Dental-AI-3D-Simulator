@@ -58,12 +58,6 @@ def fast_submesh(mesh: trimesh.Trimesh, face_mask: np.ndarray) -> trimesh.Trimes
     return trimesh.Trimesh(vertices=mesh.vertices[uniq], faces=inv.reshape(-1, 3), process=False)
 
 
-def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
-    fn = np.asarray(mesh.face_normals, dtype=np.float64).copy()
-    if len(fn) == 0:
-        return fn
-
-
 def _safe_centroid(mesh: trimesh.Trimesh) -> np.ndarray:
     """Return finite geometric centroid even for open/zero-volume meshes where `mesh.centroid` can NaN."""
     verts = np.asarray(mesh.vertices, dtype=np.float64)
@@ -74,7 +68,13 @@ def _safe_centroid(mesh: trimesh.Trimesh) -> np.ndarray:
         if np.all(np.isfinite(c)):
             return c
     return verts.mean(axis=0)
-    check = float(np.mean(np.sum((mesh.triangles_center - mesh.centroid) * fn, axis=1)))
+
+
+def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
+    fn = np.asarray(mesh.face_normals, dtype=np.float64).copy()
+    if len(fn) == 0:
+        return fn
+    check = float(np.mean(np.sum((mesh.triangles_center - _safe_centroid(mesh)) * fn, axis=1)))
     if check < 0.0:
         fn = -fn
 
@@ -98,18 +98,6 @@ def _safe_centroid(mesh: trimesh.Trimesh) -> np.ndarray:
                 fn[inverted] = -fn[inverted]
 
     return fn
-
-
-def _safe_centroid(mesh: trimesh.Trimesh) -> np.ndarray:
-    """Return finite geometric centroid even for open/zero-volume meshes where `mesh.centroid` can NaN."""
-    verts = np.asarray(mesh.vertices, dtype=np.float64)
-    if len(verts) == 0:
-        return np.zeros(3, dtype=np.float64)
-    if mesh.is_watertight and abs(float(mesh.volume)) > 1e-12:
-        c = np.asarray(mesh.centroid, dtype=np.float64)
-        if np.all(np.isfinite(c)):
-            return c
-    return verts.mean(axis=0)
 
 
 def _nearest_surface_points(
