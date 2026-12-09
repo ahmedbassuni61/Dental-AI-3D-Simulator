@@ -1455,6 +1455,614 @@ def build_lower_root_fast(
         m.fix_normals()
         return m
 
+
+def _weld_vertices_preserve_faces(mesh: trimesh.Trimesh, decimals: int = 6) -> trimesh.Trimesh:
+    """Weld coincident vertex positions without dropping or reordering any triangle faces."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(verts) == 0 or len(faces) == 0:
+        return mesh.copy()
+    scale = float(10 ** decimals)
+    quant = np.round(verts * scale).astype(np.int64)
+    _, first_idx, inv = np.unique(quant, axis=0, return_index=True, return_inverse=True)
+    # Keep deterministic original ordering of unique vertices
+    order = np.argsort(first_idx)
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order), dtype=np.int64)
+    new_verts = verts[first_idx[order]]
+    new_faces = rank[inv[faces]]
+    return trimesh.Trimesh(vertices=new_verts, faces=new_faces, process=False)
+
+
+def _extract_boundary_loops(
+    mesh: trimesh.Trimesh,
+    env: dict[str, Any],
+) -> list[np.ndarray]:
+    """Extract ordered CCW closed boundary vertex-index loops sorted by 3D perimeter descending."""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(faces) == 0 or len(verts) == 0:
+        return []
+
+    he = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    # Skip degenerate zero-length edges
+    he = he[he[:, 0] != he[:, 1]]
+    if len(he) == 0:
+        return []
+
+    undir = np.sort(he, axis=1)
+    _, inv, counts = np.unique(undir, axis=0, return_inverse=True, return_counts=True)
+    b_edges = he[counts[inv] == 1]
+    if len(b_edges) < 3:
+        return []
+
+    out_adj: dict[int, list[int]] = {}
+    for a, b in b_edges.tolist():
+        out_adj.setdefault(a, []).append(b)
+
+    # Precompute 2D projections for resolving rare bowtie degree-2+ vertices
+    rel = verts - env["origin"]
+    px = rel @ env["e1"]
+    py = rel @ env["e2"]
+
+    used: set[tuple[int, int]] = set()
+    loops: list[tuple[float, np.ndarray]] = []
+
+    for start_a, start_b in b_edges.tolist():
+        if (start_a, start_b) in used:
+            continue
+        used.add((start_a, start_b))
+        cycle = [start_a, start_b]
+        prev_v = start_a
+        curr_v = start_b
+        max_steps = len(b_edges) + 2
+        closed = False
+        for _ in range(max_steps):
+            cands = [nxt for nxt in out_adj.get(curr_v, ()) if (curr_v, nxt) not in used]
+            if not cands:
+                break
+            if len(cands) == 1:
+                nxt_v = cands[0]
+            else:
+                # Pick outgoing edge with most consistent forward direction in 2D
+                in_dx = px[curr_v] - px[prev_v]
+                in_dy = py[curr_v] - py[prev_v]
+                in_n = max(float(np.hypot(in_dx, in_dy)), 1e-12)
+                best_dot = -2.0
+                nxt_v = cands[0]
+                for c in cands:
+                    odx = px[c] - px[curr_v]
+                    ody = py[c] - py[curr_v]
+                    on = max(float(np.hypot(odx, ody)), 1e-12)
+                    dot = (in_dx * odx + in_dy * ody) / (in_n * on)
+                    if dot > best_dot:
+                        best_dot = dot
+                        nxt_v = c
+            used.add((curr_v, nxt_v))
+            if nxt_v == start_a:
+                closed = True
+                break
+            if nxt_v in cycle:
+                # Pinch sub-loop: close from first occurrence
+                cut_i = cycle.index(nxt_v)
+                cycle = cycle[cut_i:]
+                closed = True
+                break
+            cycle.append(nxt_v)
+            prev_v, curr_v = curr_v, nxt_v
+
+        if closed and len(cycle) >= 6:
+            arr = np.asarray(cycle, dtype=np.int64)
+            # Ensure CCW orientation around env["u"] via 2D signed shoelace area
+            lx = px[arr]
+            ly = py[arr]
+            area2 = float(np.sum(lx * np.roll(ly, -1) - np.roll(lx, -1) * ly))
+            if area2 < 0.0:
+                arr = arr[::-1].copy()
+            pts = verts[arr]
+            perim = float(np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1).sum())
+            loops.append((perim, arr))
+
+    loops.sort(key=lambda item: item[0], reverse=True)
+    return [arr for _, arr in loops]
+
+
+def _build_periodic_contour_lut(
+    pts: np.ndarray,
+    env: dict[str, Any],
+    n_lut: int = 128,
+    smooth_passes: int = 3,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build smooth periodic `(x_lut, y_lut, z_lut)` functions of azimuth `theta in [-pi, pi)`."""
+    rel = np.asarray(pts, dtype=np.float64) - env["origin"]
+    x = rel @ env["e1"]
+    y = rel @ env["e2"]
+    z = rel @ env["u"]
+    theta = np.arctan2(y, x)
+    bins = np.floor(((theta + np.pi) / (2.0 * np.pi)) * n_lut).astype(np.int64) % n_lut
+
+    xl = np.full(n_lut, np.nan, dtype=np.float64)
+    yl = np.full(n_lut, np.nan, dtype=np.float64)
+    zl = np.full(n_lut, np.nan, dtype=np.float64)
+    for b in range(n_lut):
+        m = bins == b
+        if np.any(m):
+            xl[b] = float(np.median(x[m]))
+            yl[b] = float(np.median(y[m]))
+            zl[b] = float(np.median(z[m]))
+
+    def _fill_and_smooth(arr: np.ndarray, fallback: float) -> np.ndarray:
+        valid = np.nonzero(~np.isnan(arr))[0]
+        if len(valid) == 0:
+            out = np.full(n_lut, fallback, dtype=np.float64)
+        elif len(valid) == n_lut:
+            out = arr.copy()
+        else:
+            xp = np.concatenate([valid - n_lut, valid, valid + n_lut]).astype(np.float64)
+            fp = np.concatenate([arr[valid], arr[valid], arr[valid]])
+            out = np.interp(np.arange(n_lut, dtype=np.float64), xp, fp)
+        for _ in range(smooth_passes):
+            out = 0.25 * np.roll(out, -1) + 0.50 * out + 0.25 * np.roll(out, 1)
+        return out
+
+    return (
+        _fill_and_smooth(xl, float(np.mean(x))),
+        _fill_and_smooth(yl, float(np.mean(y))),
+        _fill_and_smooth(zl, float(np.mean(z))),
+    )
+
+
+def _eval_periodic_lut(lut: np.ndarray, theta: np.ndarray) -> np.ndarray:
+    """Linearly interpolate a periodic 1D LUT at angles `theta` (radians)."""
+    n = len(lut)
+    pos = (((np.asarray(theta, dtype=np.float64) + np.pi) / (2.0 * np.pi)) * n) % n
+    i0 = np.floor(pos).astype(np.int64) % n
+    i1 = (i0 + 1) % n
+    frac = pos - np.floor(pos)
+    return lut[i0] * (1.0 - frac) + lut[i1] * frac
+
+
+def _slice_mesh_below_contour(
+    mesh: trimesh.Trimesh,
+    env: dict[str, Any],
+    z_crown_lut: np.ndarray,
+    d_gap: float,
+) -> trimesh.Trimesh | None:
+    """Slice `mesh` exactly along `vz - (z_crown_lut(theta) - d_gap) == 0` with edge splitting."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(verts) == 0 or len(faces) == 0:
+        return None
+
+    vx, vy, vz, _, _ = _to_cylindrical(env, verts)
+    theta = np.arctan2(vy, vx)
+    h_cut = np.minimum(_eval_periodic_lut(z_crown_lut, theta), env["z_max"] - 0.0015) - float(d_gap)
+    s = vz - h_cut
+    s = np.where(np.abs(s) < 1e-9, -1e-9, s)
+    below = s <= 0.0
+
+    b_tri = below[faces]
+    n_below = b_tri.sum(axis=1)
+    keep_all = faces[n_below == 3]
+    straddle_idx = np.nonzero((n_below == 1) | (n_below == 2))[0]
+
+    new_verts_list: list[np.ndarray] = [verts]
+    extra_verts: list[np.ndarray] = []
+    edge_cache: dict[tuple[int, int], int] = {}
+    next_vid = len(verts)
+
+    def _edge_vertex(u: int, v: int) -> int:
+        nonlocal next_vid
+        key = (u, v) if u < v else (v, u)
+        cached = edge_cache.get(key)
+        if cached is not None:
+            return cached
+        su, sv = float(s[u]), float(s[v])
+        denom = sv - su
+        t = 0.5 if abs(denom) < 1e-12 else float(np.clip(-su / denom, 1e-4, 1.0 - 1e-4))
+        pt = verts[u] + t * (verts[v] - verts[u])
+        vid = next_vid
+        next_vid += 1
+        extra_verts.append(pt)
+        edge_cache[key] = vid
+        return vid
+
+    split_faces: list[tuple[int, int, int]] = []
+    for fi in straddle_idx:
+        tri = faces[fi]
+        bt = b_tri[fi]
+        if int(bt.sum()) == 1:
+            # Rotate so index 0 is the single kept vertex (preserves triangle winding)
+            k0 = int(np.nonzero(bt)[0][0])
+            a, b, c = int(tri[k0]), int(tri[(k0 + 1) % 3]), int(tri[(k0 + 2) % 3])
+            p_ab = _edge_vertex(a, b)
+            p_ac = _edge_vertex(a, c)
+            split_faces.append((a, p_ab, p_ac))
+        else:
+            # Rotate so index 2 is the single dropped vertex (preserves triangle winding)
+            k2 = int(np.nonzero(~bt)[0][0])
+            a, b, c = int(tri[(k2 + 1) % 3]), int(tri[(k2 + 2) % 3]), int(tri[k2])
+            p_ac = _edge_vertex(a, c)
+            p_bc = _edge_vertex(b, c)
+            split_faces.append((a, b, p_bc))
+            split_faces.append((a, p_bc, p_ac))
+
+    if extra_verts:
+        all_verts = np.vstack([verts, np.asarray(extra_verts, dtype=np.float64)])
+    else:
+        all_verts = verts
+
+    if split_faces:
+        all_faces = (
+            np.vstack([keep_all, np.asarray(split_faces, dtype=np.int64)])
+            if len(keep_all) > 0
+            else np.asarray(split_faces, dtype=np.int64)
+        )
+    else:
+        all_faces = keep_all
+
+    if len(all_faces) < 20:
+        return None
+
+    uniq, inv = np.unique(all_faces, return_inverse=True)
+    out = trimesh.Trimesh(vertices=all_verts[uniq], faces=inv.reshape(-1, 3), process=False)
+    out = _weld_vertices_preserve_faces(out, decimals=6)
+
+    parts = out.split(only_watertight=False)
+    if len(parts) > 1:
+        kept = [p for p in parts if len(p.faces) >= 25]
+        if not kept:
+            return None
+        kept.sort(key=lambda p: len(p.faces), reverse=True)
+        out = kept[0] if len(kept) == 1 else trimesh.util.concatenate(kept)
+        out = _weld_vertices_preserve_faces(out, decimals=6)
+    return out
+
+
+def _morph_root_neck_to_crown_rim(
+    ext_root: trimesh.Trimesh,
+    r_loop_idx: np.ndarray,
+    env: dict[str, Any],
+    x_crown_lut: np.ndarray,
+    y_crown_lut: np.ndarray,
+    z_crown_lut: np.ndarray,
+    d_gap: float,
+    alpha_neck: float = 0.92,
+) -> trimesh.Trimesh:
+    """Smoothly C1-morph the upper 4.5 mm root trunk in XY to match the patient crown rim contour."""
+    out = ext_root.copy()
+    verts = np.asarray(out.vertices, dtype=np.float64)
+    vx, vy, vz, _, _ = _to_cylindrical(env, verts)
+    theta = np.arctan2(vy, vx)
+
+    xr_lut, yr_lut, _ = _build_periodic_contour_lut(verts[r_loop_idx], env, n_lut=len(x_crown_lut), smooth_passes=2)
+    dx_lut = x_crown_lut - xr_lut
+    dy_lut = y_crown_lut - yr_lut
+    for _ in range(3):
+        dx_lut = 0.25 * np.roll(dx_lut, -1) + 0.50 * dx_lut + 0.25 * np.roll(dx_lut, 1)
+        dy_lut = 0.25 * np.roll(dy_lut, -1) + 0.50 * dy_lut + 0.25 * np.roll(dy_lut, 1)
+
+    # Clamp displacement magnitude and radial expansion ratio to avoid self-intersection
+    r_old = np.maximum(np.hypot(xr_lut, yr_lut), 1e-4)
+    r_new = np.hypot(xr_lut + dx_lut, yr_lut + dy_lut)
+    ratio = np.clip(r_new / r_old, 0.65, 1.45)
+    scale_corr = np.where(r_new > 1e-6, (ratio * r_old) / r_new, 1.0)
+    tx_lut = (xr_lut + dx_lut) * scale_corr - xr_lut
+    ty_lut = (yr_lut + dy_lut) * scale_corr - yr_lut
+    mag = np.hypot(tx_lut, ty_lut)
+    cap = np.minimum(1.0, 0.0028 / np.maximum(mag, 1e-12))
+    tx_lut *= cap
+    ty_lut *= cap
+
+    z_r_min = float(vz.min())
+    z_r_top = float(vz[r_loop_idx].mean())
+    L_blend = min(0.0045, max(0.0018, 0.45 * max(z_r_top - z_r_min, 0.001)))
+
+    h_cut_v = np.minimum(_eval_periodic_lut(z_crown_lut, theta), env["z_max"] - 0.0015) - float(d_gap)
+    depth = h_cut_v - vz
+    t = np.clip(1.0 - depth / L_blend, 0.0, 1.0)
+    w = t * t * (3.0 - 2.0 * t)  # C1 cubic Hermite falloff
+
+    dx_v = _eval_periodic_lut(tx_lut, theta)
+    dy_v = _eval_periodic_lut(ty_lut, theta)
+    vx_new = vx + (w * float(alpha_neck)) * dx_v
+    vy_new = vy + (w * float(alpha_neck)) * dy_v
+
+    out.vertices = (
+        env["origin"][None, :]
+        + vx_new[:, None] * env["e1"][None, :]
+        + vy_new[:, None] * env["e2"][None, :]
+        + vz[:, None] * env["u"][None, :]
+    )
+    return out
+
+
+def _zip_two_loops(
+    top_ids: np.ndarray,
+    bot_ids: np.ndarray,
+    all_verts: np.ndarray,
+    env: dict[str, Any],
+) -> np.ndarray:
+    """Stitch two aligned CCW vertex loops into a closed outward-wound triangle strip."""
+    n_t = len(top_ids)
+    n_b = len(bot_ids)
+    # Cyclically shift bot_ids so bot_ids[0] is closest to top_ids[0]
+    d0 = np.linalg.norm(all_verts[bot_ids] - all_verts[top_ids[0]][None, :], axis=1)
+    shift = int(np.argmin(d0))
+    b_ids = np.roll(bot_ids, -shift)
+
+    tris: list[tuple[int, int, int]] = []
+    i = 0
+    j = 0
+    while i < n_t or j < n_b:
+        ti = int(top_ids[i % n_t])
+        ti1 = int(top_ids[(i + 1) % n_t])
+        bj = int(b_ids[j % n_b])
+        bj1 = int(b_ids[(j + 1) % n_b])
+        if i == n_t:
+            tris.append((ti, bj, bj1))
+            j += 1
+        elif j == n_b:
+            tris.append((ti, bj, ti1))
+            i += 1
+        else:
+            d_top = float(np.linalg.norm(all_verts[ti1] - all_verts[bj])) + 0.0025 * abs((i + 1) / n_t - j / n_b)
+            d_bot = float(np.linalg.norm(all_verts[ti] - all_verts[bj1])) + 0.0025 * abs(i / n_t - (j + 1) / n_b)
+            if d_top <= d_bot:
+                tris.append((ti, bj, ti1))
+                i += 1
+            else:
+                tris.append((ti, bj, bj1))
+                j += 1
+
+    f_arr = np.asarray(tris, dtype=np.int64)
+    # Verify outward radial winding against env["origin"]
+    v0 = all_verts[f_arr[:, 0]]
+    v1 = all_verts[f_arr[:, 1]]
+    v2 = all_verts[f_arr[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fc = (v0 + v1 + v2) / 3.0 - env["origin"]
+    rad = fc - (fc @ env["u"])[:, None] * env["u"][None, :]
+    if float(np.sum(np.sum(fn * rad, axis=1))) < 0.0:
+        f_arr = f_arr[:, [0, 2, 1]]
+    return f_arr
+
+
+def _taubin_fair_collar(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    move_weights: np.ndarray,
+    iters: int = 8,
+    lam: float = 0.36,
+    mu: float = -0.38,
+) -> np.ndarray:
+    """Zero-drift degree-normalized Taubin smoothing restricted to `move_weights > 0` vertices."""
+    from scipy import sparse
+
+    n_v = len(verts)
+    if n_v == 0 or len(faces) == 0 or not np.any(move_weights > 0.0):
+        return verts
+
+    e01 = faces[:, [0, 1]]
+    e12 = faces[:, [1, 2]]
+    e20 = faces[:, [2, 0]]
+    edges = np.vstack([e01, e12, e20, e01[:, ::-1], e12[:, ::-1], e20[:, ::-1]])
+    adj = sparse.coo_matrix(
+        (np.ones(len(edges), dtype=np.float64), (edges[:, 0], edges[:, 1])),
+        shape=(n_v, n_v),
+    ).tocsr()
+    adj.data[:] = 1.0
+    deg = np.asarray(adj.sum(axis=1)).ravel()
+    inv_deg = np.where(deg > 0, 1.0 / deg, 0.0)
+    W = sparse.diags(inv_deg) @ adj
+
+    v = verts.copy()
+    mw = move_weights[:, None]
+    for _ in range(iters):
+        avg1 = W @ v
+        v = v + (lam * mw) * (avg1 - v)
+        avg2 = W @ v
+        v = v + (mu * mw) * (avg2 - v)
+    return v
+
+
+def stitch_crown_and_root(
+    ios_crown: trimesh.Trimesh,
+    tpl_outer_aligned: trimesh.Trimesh,
+    tooth_up: np.ndarray,
+    env: dict[str, Any] | None = None,
+    n_mid_rings: int = 2,
+) -> tuple[trimesh.Trimesh, np.ndarray, bool]:
+    """Seamlessly slice, morph, and stitch `tpl_outer_aligned` onto `ios_crown` as one manifold shell.
+
+    Preserves 100% of `ios_crown`'s original faces (`[:len(ios_crown.faces)]`) and pinned rim
+    vertices so mating with `gum_00` remains exact while eliminating internal overlap and steps.
+    """
+    if env is None:
+        env = _build_crown_envelope(ios_crown, tooth_up)
+
+    crown_work = _weld_vertices_preserve_faces(ios_crown, decimals=6)
+    # Verify crown outward winding
+    c_fn = _outward_face_normals(crown_work)
+    c_raw_fn = np.cross(
+        crown_work.vertices[crown_work.faces[:, 1]] - crown_work.vertices[crown_work.faces[:, 0]],
+        crown_work.vertices[crown_work.faces[:, 2]] - crown_work.vertices[crown_work.faces[:, 0]],
+    )
+    if float(np.sum(np.sum(c_raw_fn * c_fn, axis=1))) < 0.0:
+        crown_work.faces = crown_work.faces[:, [0, 2, 1]]
+
+    c_loops = _extract_boundary_loops(crown_work, env)
+    if not c_loops:
+        # Closed synthetic mesh (e.g. box/sphere in unit tests): fallback to root_only
+        ext_fb = build_lower_root_fast(tpl_outer_aligned, ios_crown, tooth_up, style="root_only", env=env)
+        if ext_fb is None:
+            return crown_work, _outward_face_normals(crown_work), False
+        fused_fb = trimesh.util.concatenate([crown_work, ext_fb])
+        fn_fb = np.vstack([_outward_face_normals(crown_work), _outward_face_normals(ext_fb)])
+        return fused_fb, fn_fb, False
+
+    c_loop_idx = c_loops[0]
+    c_pts = np.asarray(crown_work.vertices[c_loop_idx], dtype=np.float64)
+    xc_lut, yc_lut, zc_lut = _build_periodic_contour_lut(c_pts, env, n_lut=128, smooth_passes=3)
+
+    # Auto-furcation guard: slice cleanly apical to C_loop with a single unified root trunk loop
+    ext_root: trimesh.Trimesh | None = None
+    r_loop_idx: np.ndarray | None = None
+    chosen_gap = 0.0012
+    for cand_gap in (0.0013, 0.0009, 0.0005, 0.0002, 0.0):
+        sliced = _slice_mesh_below_contour(tpl_outer_aligned, env, zc_lut, d_gap=cand_gap)
+        if sliced is None or len(sliced.faces) < 40:
+            continue
+        r_loops = _extract_boundary_loops(sliced, env)
+        if not r_loops:
+            continue
+        # Count upper cervical trunk loops (ignoring any tiny apical pinhole)
+        vz_s = (np.asarray(sliced.vertices, dtype=np.float64) - env["origin"]) @ env["u"]
+        h_cut_min = float(np.min(zc_lut)) - cand_gap
+        upper_loops = []
+        for lp in r_loops:
+            lp_pts = sliced.vertices[lp]
+            lp_perim = float(np.linalg.norm(np.roll(lp_pts, -1, axis=0) - lp_pts, axis=1).sum())
+            if float(vz_s[lp].mean()) >= (h_cut_min - 0.0025) and lp_perim >= 0.005:
+                upper_loops.append(lp)
+        if len(upper_loops) == 1:
+            ext_root = sliced
+            r_loop_idx = upper_loops[0]
+            chosen_gap = cand_gap
+            break
+        if ext_root is None and upper_loops:
+            ext_root = sliced
+            r_loop_idx = upper_loops[0]
+            chosen_gap = cand_gap
+
+    if ext_root is None or r_loop_idx is None:
+        ext_fb = build_lower_root_fast(tpl_outer_aligned, ios_crown, tooth_up, style="root_only", env=env)
+        if ext_fb is None:
+            return crown_work, _outward_face_normals(crown_work), False
+        fused_fb = trimesh.util.concatenate([crown_work, ext_fb])
+        fn_fb = np.vstack([_outward_face_normals(crown_work), _outward_face_normals(ext_fb)])
+        return fused_fb, fn_fb, False
+
+    # Verify root outward winding
+    r_fn = _outward_face_normals(ext_root)
+    r_raw_fn = np.cross(
+        ext_root.vertices[ext_root.faces[:, 1]] - ext_root.vertices[ext_root.faces[:, 0]],
+        ext_root.vertices[ext_root.faces[:, 2]] - ext_root.vertices[ext_root.faces[:, 0]],
+    )
+    if float(np.sum(np.sum(r_raw_fn * r_fn, axis=1))) < 0.0:
+        ext_root.faces = ext_root.faces[:, [0, 2, 1]]
+
+    # Smooth C1 radial/XY morphing of upper root trunk to match exact patient crown rim
+    ext_root = _morph_root_neck_to_crown_rim(
+        ext_root,
+        r_loop_idx=r_loop_idx,
+        env=env,
+        x_crown_lut=xc_lut,
+        y_crown_lut=yc_lut,
+        z_crown_lut=zc_lut,
+        d_gap=chosen_gap,
+        alpha_neck=0.92,
+    )
+
+    # Build intermediate Hermite bridge rings between C_loop and morphed R_loop
+    xr_m_lut, yr_m_lut, zr_m_lut = _build_periodic_contour_lut(
+        ext_root.vertices[r_loop_idx], env, n_lut=128, smooth_passes=2
+    )
+    m_mid = int(np.clip(max(len(c_loop_idx), len(r_loop_idx)), 64, 128))
+    rel0 = crown_work.vertices[c_loop_idx[0]] - env["origin"]
+    th0 = float(np.arctan2(float(rel0 @ env["e2"]), float(rel0 @ env["e1"])))
+    thetas_mid = th0 + np.linspace(0.0, 2.0 * np.pi, m_mid, endpoint=False)
+    thetas_mid = ((thetas_mid + np.pi) % (2.0 * np.pi)) - np.pi
+
+    p0_x = _eval_periodic_lut(xc_lut, thetas_mid)
+    p0_y = _eval_periodic_lut(yc_lut, thetas_mid)
+    p0_z = _eval_periodic_lut(zc_lut, thetas_mid)
+    p1_x = _eval_periodic_lut(xr_m_lut, thetas_mid)
+    p1_y = _eval_periodic_lut(yr_m_lut, thetas_mid)
+    p1_z = _eval_periodic_lut(zr_m_lut, thetas_mid)
+
+    dx_h = p1_x - p0_x
+    dy_h = p1_y - p0_y
+    dz_h = np.minimum(p1_z - p0_z, -0.0001)
+
+    t0_x, t0_y, t0_z = 0.40 * dx_h, 0.40 * dy_h, dz_h
+    t1_x, t1_y, t1_z = 0.90 * dx_h, 0.90 * dy_h, dz_h
+
+    s_vals = np.linspace(0.0, 1.0, n_mid_rings + 2)[1:-1]
+    mid_ring_verts: list[np.ndarray] = []
+    for sv in s_vals:
+        h00 = 2.0 * sv**3 - 3.0 * sv**2 + 1.0
+        h10 = sv**3 - 2.0 * sv**2 + sv
+        h01 = -2.0 * sv**3 + 3.0 * sv**2
+        h11 = sv**3 - sv**2
+        rx = h00 * p0_x + h10 * t0_x + h01 * p1_x + h11 * t1_x
+        ry = h00 * p0_y + h10 * t0_y + h01 * p1_y + h11 * t1_y
+        rz = h00 * p0_z + h10 * t0_z + h01 * p1_z + h11 * t1_z
+        rz = np.minimum(rz, p0_z - 0.15 * sv * max(chosen_gap, 0.0002))
+        ring_3d = (
+            env["origin"][None, :]
+            + rx[:, None] * env["e1"][None, :]
+            + ry[:, None] * env["e2"][None, :]
+            + rz[:, None] * env["u"][None, :]
+        )
+        mid_ring_verts.append(ring_3d)
+
+    vc = len(crown_work.vertices)
+    all_verts_parts = [np.asarray(crown_work.vertices, dtype=np.float64)] + mid_ring_verts + [
+        np.asarray(ext_root.vertices, dtype=np.float64)
+    ]
+    all_verts = np.vstack(all_verts_parts)
+
+    ring_id_lists: list[np.ndarray] = [c_loop_idx]
+    off = vc
+    for r_arr in mid_ring_verts:
+        ring_id_lists.append(np.arange(off, off + len(r_arr), dtype=np.int64))
+        off += len(r_arr)
+    root_off = off
+    ring_id_lists.append(r_loop_idx + root_off)
+
+    bridge_strips: list[np.ndarray] = []
+    for k in range(len(ring_id_lists) - 1):
+        bridge_strips.append(_zip_two_loops(ring_id_lists[k], ring_id_lists[k + 1], all_verts, env))
+    bridge_faces = np.vstack(bridge_strips)
+
+    all_faces = np.vstack([
+        np.asarray(crown_work.faces, dtype=np.int64),
+        bridge_faces,
+        np.asarray(ext_root.faces, dtype=np.int64) + root_off,
+    ])
+
+    # Local zero-drift Taubin fairing ONLY on bridge rings + top 2.5 mm of root (crown 100% frozen!)
+    move_w = np.zeros(len(all_verts), dtype=np.float64)
+    move_w[vc:root_off] = 1.0  # Intermediate bridge rings
+    rvx, rvy, rvz, _, _ = _to_cylindrical(env, all_verts[root_off:])
+    r_th = np.arctan2(rvy, rvx)
+    r_hcut = np.minimum(_eval_periodic_lut(zc_lut, r_th), env["z_max"] - 0.0015) - float(chosen_gap)
+    r_depth = np.maximum(r_hcut - rvz, 0.0)
+    move_w[root_off:] = np.clip(1.0 - r_depth / 0.0025, 0.0, 1.0)
+    move_w[r_loop_idx + root_off] = 1.0
+
+    faired_verts = _taubin_fair_collar(all_verts, all_faces, move_w, iters=8, lam=0.36, mu=-0.38)
+
+    # Guarantee zero upward protrusion above the IOS occlusal ceiling on movable bridge/root vertices
+    mov_idx = np.nonzero(move_w > 0.0)[0]
+    if len(mov_idx) > 0:
+        mvx, mvy, mvz, _, _ = _to_cylindrical(env, faired_verts[mov_idx])
+        z_top_m, in_m = _query_exact_ios_ceiling(env, mvx, mvy)
+        over = in_m & (mvz > (z_top_m - 0.00015))
+        if np.any(over):
+            mvz[over] = z_top_m[over] - 0.00015
+            faired_verts[mov_idx[over]] = (
+                env["origin"][None, :]
+                + mvx[over, None] * env["e1"][None, :]
+                + mvy[over, None] * env["e2"][None, :]
+                + mvz[over, None] * env["u"][None, :]
+            )
+
+    fused_outer = trimesh.Trimesh(vertices=faired_verts, faces=all_faces, process=False)
+    shell_fn = _outward_face_normals(fused_outer)
+    return fused_outer, shell_fn, True
+
     ios_h = ios_crown.vertices @ ios_up
     gumline_h = float(np.percentile(ios_h, 5))
     face_normals = _outward_face_normals(ios_crown)
@@ -2303,17 +2911,14 @@ class ToothTemplateFuser:
 
             env = _build_crown_envelope(ios_mesh, tooth_up)
 
+            stitched = False
             if self.root_style == "replace_crown":
                 fused_outer = tpl_outer
                 shell_fn = _outward_face_normals(fused_outer)
             elif self.root_style == "root_only":
-                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, tooth_up, style="root_only", env=env)
-                if ext_root is not None:
-                    fused_outer = trimesh.util.concatenate([ios_mesh, ext_root])
-                    shell_fn = np.vstack([_outward_face_normals(ios_mesh), _outward_face_normals(ext_root)])
-                else:
-                    fused_outer = ios_mesh.copy()
-                    shell_fn = _outward_face_normals(fused_outer)
+                fused_outer, shell_fn, stitched = stitch_crown_and_root(
+                    ios_mesh, tpl_outer, tooth_up, env=env
+                )
             else:
                 ext_root = build_lower_root_fast(tpl_outer, ios_mesh, tooth_up, self.root_style, env=env)
                 fc = ext_root.vertices[ext_root.faces].mean(axis=1)
@@ -2437,6 +3042,7 @@ class ToothTemplateFuser:
             per_tooth[name] = {
                 "mode": mode_tag,
                 "align_method": align_methods[idx],
+                "stitched": bool(stitched),
                 "matched_landmarks": int(matched_lm_counts[idx]),
                 "landmark_rmse_mm": lm_rmse_mm,
                 "tilt_deg": tilt_deg,
