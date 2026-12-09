@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Tuple
 
-import dinodental.surface3d.teethland as teethland
+import dinodental.surface3d.teethland as _tl
 import torch
 import torch.nn as nn
 try:
@@ -81,7 +81,7 @@ class MaskedAveragePooling(nn.Module):
             embeddings.append(prototype.F.mean(0))
 
         # get prototypes into single PointTensor
-        prototypes = teethland.stack(prototypes)
+        prototypes = _tl.stack(prototypes)
         embeddings = torch.stack(embeddings)
 
         # process prototypes for prediction

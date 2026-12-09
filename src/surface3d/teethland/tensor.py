@@ -18,7 +18,7 @@ from dinodental.surface3d.teethland._pointops_loader import (
 )
 
 
-import dinodental.surface3d.teethland.cluster
+import dinodental.surface3d.teethland.cluster as _tl_cluster
 
 
 class TensorCache(dict):
@@ -481,7 +481,7 @@ class PointTensor:
                 (self._coordinates, 2 * max_range * self._batch_indices)
             )
             dists = torch.linalg.norm(coordinates[None] - coordinates[:, None], axis=-1)
-            cluster_idxs = teethland.cluster.wdbscan(
+            cluster_idxs = _tl_cluster.wdbscan(
                 dmatrix=dists,
                 epsilon=max_neighbor_dist,
                 mu=min_points,
