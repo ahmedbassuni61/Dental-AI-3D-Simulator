@@ -446,6 +446,7 @@ def export_unity_grouped_obj(
         try:
             t_lm_load0 = time.perf_counter()
             detector = get_cached_landmark_detector(ckpt_path=landmarks_ckpt, device=fusion_device)
+            detector._ensure_model_loaded()
             _sync_cuda()
             timing_s["landmark_load_s"] = round(time.perf_counter() - t_lm_load0, 4)
 

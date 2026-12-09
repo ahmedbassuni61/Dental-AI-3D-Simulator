@@ -1260,6 +1260,13 @@ def _enforce_inside_3d_shell(
         bad_c = np.nonzero(sd_c > -0.00002)[0]
         if len(bad_c) == 0:
             break
+        if it >= 12:
+            valid_c = sd_c < -0.00005
+            if np.any(valid_c):
+                _, nn_idx = cKDTree(verts_f[valid_c]).query(verts_f[bad_c])
+                blend = 1.0 if it == 17 else 0.60
+                verts_f[bad_c] = (1.0 - blend) * verts_f[bad_c] + blend * verts_f[valid_c][nn_idx]
+                continue
         for i in bad_c:
             z_i = vz_c[i]
             slice_mask = np.abs(shell_vz - z_i) <= 0.0018
@@ -1283,11 +1290,8 @@ def _enforce_inside_3d_shell(
             else:
                 z_tgt = 0.50 * z_i + 0.50 * cz
             core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_tgt * env["u"]
-            if it >= 12:
-                # Fallback to strongest local branch core pull if still pinned on a thin pinch
-                verts_f[i] = verts_f[i] * 0.45 + core_3d * 0.55
-            else:
-                verts_f[i] = verts_f[i] * 0.65 + core_3d * 0.35
+            alpha = 0.55 if it >= 12 else 0.35
+            verts_f[i] = verts_f[i] * (1.0 - alpha) + core_3d * alpha
 
     out.vertices = verts_f
     out.fix_normals()
