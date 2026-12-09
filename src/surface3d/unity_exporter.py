@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Any
 
 import numpy as np
+import torch
 import trimesh
 
 from dinodental.surface3d.fdi_constants import (
@@ -428,19 +430,37 @@ def export_unity_grouped_obj(
         _export_parts_to_glb(surface_parts, surface_glb_path, mesh)
 
     # 2b. Predict 3DTeethLand landmarks directly on the new patient surface scan
+    timing_s: dict[str, float] = {
+        "landmark_load_s": 0.0,
+        "landmark_predict_s": 0.0,
+        "template_fusion_s": 0.0,
+        "export_s": 0.0,
+    }
+    def _sync_cuda() -> None:
+        if "cuda" in str(fusion_device).lower() and torch.cuda.is_available():
+            torch.cuda.synchronize()
+
     patient_landmarks: dict[str, Any] | None = None
     saved_landmarks_path: Path | None = None
     if predict_landmarks and len(vertices) > 0 and np.any(cleaned_labels > 0):
         try:
+            t_lm_load0 = time.perf_counter()
             detector = get_cached_landmark_detector(ckpt_path=landmarks_ckpt, device=fusion_device)
+            _sync_cuda()
+            timing_s["landmark_load_s"] = round(time.perf_counter() - t_lm_load0, 4)
+
             scan_tm = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
             in_meters_scaled = bool(scale_to_meters or extents_max <= 1.0)
+            _sync_cuda()
+            t_lm_pred0 = time.perf_counter()
             patient_landmarks = detector.predict(
                 scan_tm,
                 cleaned_labels,
                 arch_type=arch_type,
                 input_in_meters=in_meters_scaled,
             )
+            _sync_cuda()
+            timing_s["landmark_predict_s"] = round(time.perf_counter() - t_lm_pred0, 4)
             if patient_landmarks is not None:
                 saved_landmarks_path = save_landmarks_json(patient_landmarks, landmarks_json_path)
         except Exception as exc:
@@ -458,6 +478,8 @@ def export_unity_grouped_obj(
         "per_tooth": {},
     }
     if fuse_templates and seg_meshes:
+        _sync_cuda()
+        t_fuse0 = time.perf_counter()
         fuser = ToothTemplateFuser(
             template_dir=template_dir,
             device=fusion_device,
@@ -469,6 +491,10 @@ def export_unity_grouped_obj(
             input_in_meters=None,
             patient_landmarks=patient_landmarks,
         )
+        _sync_cuda()
+        timing_s["template_fusion_s"] = round(time.perf_counter() - t_fuse0, 4)
+
+    t_exp0 = time.perf_counter()
 
     # 4. Assemble ordered exported parts with anatomical/diagnostic colors
     exported_parts: list[dict[str, Any]] = []
@@ -555,6 +581,7 @@ def export_unity_grouped_obj(
     # 8. Export multi-node colorized GLB scene for Gradio / Web viewers
     if export_glb:
         _export_parts_to_glb(exported_parts, glb_path, mesh)
+    timing_s["export_s"] = round(time.perf_counter() - t_exp0, 4)
 
     return {
         "output_obj": output_obj_path,
@@ -570,4 +597,5 @@ def export_unity_grouped_obj(
         "parts_summary": parts_summary,
         "exported_parts": exported_parts,
         "fusion_summary": fusion_summary,
+        "timing_s": timing_s,
     }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+import time
 from typing import Any
 
 import numpy as np
@@ -69,6 +70,7 @@ class MeshSegmenter3D:
             arch_type: 'upper' or 'lower' arch
             scale_to_meters: Whether to scale coordinates to Unity meters (0.001x)
         """
+        t_total0 = time.perf_counter()
         mesh_path = Path(mesh_path)
         if not mesh_path.exists():
             raise FileNotFoundError(f"Input mesh not found: {mesh_path}")
@@ -111,8 +113,10 @@ class MeshSegmenter3D:
             labels = self._extract_labels_from_grouped_obj(mesh_path, len(raw_mesh.vertices))
 
         # Case C: Automated 3DTeethSAM deep learning segmentation (No geometric fallback)
+        segmentation_s = 0.0
         if labels is None:
             logger.info("[MeshSegmenter3D] Running automated 3DTeethSAM deep learning segmentation...")
+            t_seg0 = time.perf_counter()
             from .teethsam_engine import TeethSAMInferenceEngine
             engine = TeethSAMInferenceEngine(device=self.device)
             labels, raw_mesh = engine.segment_mesh(
@@ -122,6 +126,7 @@ class MeshSegmenter3D:
                 auto_decimate=auto_decimate,
                 target_faces=target_faces,
             )
+            segmentation_s = round(time.perf_counter() - t_seg0, 4)
             logger.info("[MeshSegmenter3D] 3DTeethSAM deep learning segmentation completed successfully!")
 
         # 3. Export Unity-ready multi-object OBJ, FBX, and GLB
@@ -173,6 +178,10 @@ class MeshSegmenter3D:
         export_summary["gum_faces"] = export_summary["parts_summary"].get("gum_00", 0)
         export_summary["caries_teeth_found"] = [t["fdi"] for t in detected_teeth if t["is_caries"]]
         export_summary["healthy_teeth_found"] = [t["fdi"] for t in detected_teeth if not t["is_caries"]]
+        timing_s = dict(export_summary.get("timing_s") or {})
+        timing_s["segmentation_s"] = segmentation_s
+        timing_s["total_s"] = round(time.perf_counter() - t_total0, 4)
+        export_summary["timing_s"] = timing_s
 
         return export_summary
 

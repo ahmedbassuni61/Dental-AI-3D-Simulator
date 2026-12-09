@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 import torch
 import trimesh
 
@@ -1989,10 +1990,10 @@ class ToothTemplateFuser:
                     root_margin=0.00020,
                     enforce_ios_cap=False,
                 )
-                # Dual-shell guard: keep pulp inside BOTH fused_outer and dentin using per-branch slice centers
+                # Dual-shell guard: keep pulp inside BOTH fused_outer and dentin
                 dvx, dvy, dvz, _, _ = _to_cylindrical(env, tpl_dentin.vertices)
                 pv_f = np.asarray(tpl_pulp.vertices, dtype=np.float64).copy()
-                for it_j in range(24):
+                for it_j in range(28):
                     cp_o, _, tri_o = _nearest_surface_points(fused_outer, pv_f)
                     sd_o = np.sum((pv_f - cp_o) * shell_fn[tri_o], axis=1)
                     cp_d2, _, tri_d2 = _nearest_surface_points(tpl_dentin, pv_f)
@@ -2001,30 +2002,43 @@ class ToothTemplateFuser:
                     viol_d2 = sd_d2 > -0.00002
                     if not (np.any(viol_o) or np.any(viol_d2)):
                         break
+                    if it_j >= 16:
+                        bad = viol_o | viol_d2
+                        valid = (sd_o < -0.00005) & (sd_d2 < -0.00005)
+                        if np.any(valid):
+                            _, nn_idx = cKDTree(pv_f[valid]).query(pv_f[bad])
+                            blend = 1.0 if it_j == 27 else 0.60
+                            pv_f[bad] = (1.0 - blend) * pv_f[bad] + blend * pv_f[valid][nn_idx]
+                        else:
+                            pv_f[bad] = cp_d2[bad] - dentin_fn[tri_d2[bad]] * 0.00020
+                        continue
+
                     if np.any(viol_o):
                         pv_f[viol_o] = cp_o[viol_o] - shell_fn[tri_o[viol_o]] * 0.00025
                     only_d = viol_d2 & ~viol_o
                     if np.any(only_d):
-                        pvx, pvy, pvz, _, _ = _to_cylindrical(env, pv_f[only_d])
-                        for k_i, v_idx in enumerate(np.nonzero(only_d)[0]):
-                            z_i = pvz[k_i]
-                            in_z = np.abs(dvz - z_i) <= 0.0018
-                            if np.any(in_z):
-                                dxy = np.hypot(dvx[in_z] - pvx[k_i], dvy[in_z] - pvy[k_i])
-                                local_ring = dxy <= 0.0040
-                                if np.sum(local_ring) >= 6:
-                                    sub_idx = np.nonzero(in_z)[0][local_ring]
+                        if it_j < 6:
+                            pv_f[only_d] = cp_d2[only_d] - dentin_fn[tri_d2[only_d]] * 0.00025
+                        else:
+                            pvx, pvy, pvz, _, _ = _to_cylindrical(env, pv_f[only_d])
+                            for k_i, v_idx in enumerate(np.nonzero(only_d)[0]):
+                                z_i = pvz[k_i]
+                                in_z = np.abs(dvz - z_i) <= 0.0018
+                                if np.any(in_z):
+                                    dxy = np.hypot(dvx[in_z] - pvx[k_i], dvy[in_z] - pvy[k_i])
+                                    local_ring = dxy <= 0.0040
+                                    if np.sum(local_ring) >= 6:
+                                        sub_idx = np.nonzero(in_z)[0][local_ring]
+                                    else:
+                                        sub_idx = np.nonzero(in_z)[0][np.argsort(dxy)[:min(16, len(dxy))]]
+                                    cx = float(np.mean(dvx[sub_idx]))
+                                    cy = float(np.mean(dvy[sub_idx]))
+                                    cz = float(np.mean(dvz[sub_idx]))
+                                    z_t = 0.45 * z_i + 0.55 * cz
+                                    core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_t * env["u"]
+                                    pv_f[v_idx] = (1.0 - 0.45) * pv_f[v_idx] + 0.45 * core_3d
                                 else:
-                                    sub_idx = np.nonzero(in_z)[0][np.argsort(dxy)[:min(16, len(dxy))]]
-                                cx = float(np.mean(dvx[sub_idx]))
-                                cy = float(np.mean(dvy[sub_idx]))
-                                cz = float(np.mean(dvz[sub_idx]))
-                                z_t = 0.45 * z_i + 0.55 * cz
-                                core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + z_t * env["u"]
-                                alpha = 0.35 if it_j < 10 else 0.55
-                                pv_f[v_idx] = (1.0 - alpha) * pv_f[v_idx] + alpha * core_3d
-                            else:
-                                pv_f[v_idx] = cp_d2[v_idx] - dentin_fn[tri_d2[v_idx]] * 0.00020
+                                    pv_f[v_idx] = cp_d2[v_idx] - dentin_fn[tri_d2[v_idx]] * 0.00020
                 tpl_pulp.vertices = pv_f
                 tpl_pulp.fix_normals()
 
