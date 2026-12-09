@@ -35,6 +35,7 @@ export HF_TOKEN="${HF_TOKEN:-${Hugging_face:-}}"
 
 export DINOV3_PATH="${DINOV3_PATH:-$HOME/dinov3}"
 export DINODENTAL_TEMPLATE_DIR="${DINODENTAL_TEMPLATE_DIR:-/scratch/alexgp008/toothfairy3_templates}"
+export DINODENTAL_LANDMARKS_CKPT="${DINODENTAL_LANDMARKS_CKPT:-/nfs/slurm/alexgp008/bitemark/models/final2/w/landmarks.ckpt}"
 export PYTHONPATH="$HOME/DinoDental/src:$HOME/DinoDental/src/detection:$HOME/DinoDental:${PYTHONPATH:-}"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 

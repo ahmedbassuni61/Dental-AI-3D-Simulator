@@ -396,6 +396,11 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     label="🦷 Fuse ToothFairy3 Anatomy (Roots + Dentin + Pulp Cavity)",
                     info="Fuses 3DTeethSAM crowns with aligned ToothFairy3 roots, inner dentin, and pulp cavity/canals.",
                 )
+                in_predict_landmarks = gr.Checkbox(
+                    value=True,
+                    label="📍 Predict 3D Landmarks (3DTeethLand)",
+                    info="Detects 6-class anatomical landmarks on every new patient scan & guides 6-DoF alignment.",
+                )
                 in_template_detail = gr.Slider(
                     minimum=10,
                     maximum=100,
@@ -449,6 +454,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_fbx_download = gr.File(label="Download Unity Multi-Object FBX (.fbx)")
             out_obj_download = gr.File(label="Download Unity Grouped OBJ (.obj)")
             out_glb_download = gr.File(label="Download Colorized Model (.glb)")
+            out_landmarks_download = gr.File(label="Download 3D Landmarks (.json)")
 
         gr.Markdown("---")
         out_report = gr.Markdown(label="Clinical Odontogram & Pathology Mapping Report")
@@ -458,7 +464,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
         # ------------------------------------------------------------------
         # Unified Pipeline Execution Handler
         # ------------------------------------------------------------------
-        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode):
+        def _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct, mode):
             if mode == "2d_only" and img is None:
                 raise gr.Error("⚠️ Please upload a 2D intraoral photograph or radiograph.")
             if mode == "3d_only" and mesh_file is None:
@@ -487,6 +493,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_glb_path = None
             out_obj_path = None
             out_fbx_path = None
+            out_landmarks_path = None
             xray_fig = None
             res_3d = None
             caries_to_pass = None
@@ -512,16 +519,19 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     fuse_templates=bool(fuse_templates),
                     template_decimation_ratio=float(template_detail_pct or 100) / 100.0,
                     export_fbx=True,
+                    predict_landmarks=bool(predict_landmarks),
                 )
 
                 out_surface_glb_path = str(res_3d["output_surface_glb"]) if res_3d.get("output_surface_glb") else None
                 out_glb_path = str(res_3d["output_glb"])
                 out_obj_path = str(res_3d["output_obj"])
                 out_fbx_path = str(res_3d["output_fbx"]) if res_3d.get("output_fbx") else None
+                out_landmarks_path = str(res_3d["output_landmarks_json"]) if res_3d.get("output_landmarks_json") else None
                 if res_3d.get("exported_parts"):
                     xray_fig = build_xray_plotly_figure(
                         res_3d["exported_parts"],
                         caries_teeth=caries_to_pass,
+                        patient_landmarks=res_3d.get("landmarks"),
                     )
 
             # 3. Assemble Clinical Report
@@ -541,11 +551,23 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     f"- **Mesh Resolution:** `{res_3d['total_vertices']:,}` vertices | `{res_3d['total_faces']:,}` faces (Decimated: `{auto_decimate}`)",
                     f"- **Gingival Palate (`gum_00`):** `{res_3d.get('gum_faces', 0):,}` faces (🌸 Natural Pink)",
                 ]
+                lm_info = res_3d.get("landmarks")
+                if lm_info:
+                    sec.append(
+                        f"- **3DTeethLand Scan Landmarks:** ✅ Detected `{lm_info.get('total_landmarks', 0)}` landmarks "
+                        f"across `{len(lm_info.get('per_tooth', {}))}` teeth (exported as `{Path(out_landmarks_path).name}`)"
+                        if out_landmarks_path
+                        else f"- **3DTeethLand Scan Landmarks:** ✅ Detected `{lm_info.get('total_landmarks', 0)}` landmarks across `{len(lm_info.get('per_tooth', {}))}` teeth"
+                    )
+                elif predict_landmarks:
+                    sec.append("- **3DTeethLand Scan Landmarks:** ⚠️ Unavailable (using anatomical arch-frame alignment fallback)")
                 if fusion_info.get("applied"):
+                    align_counts = fusion_info.get("align_method_counts", {})
+                    align_str = ", ".join(f"{k}:{v}" for k, v in align_counts.items()) if align_counts else "6dof"
                     sec.append(
                         f"- **ToothFairy3 3-Layer Fusion:** ✅ Applied to `{len(fusion_info.get('matched_teeth', []))}` teeth "
                         f"in `{fusion_info.get('elapsed_seconds', 0):.2f}s` on `{fusion_info.get('device', 'cpu')}` "
-                        f"(Outer+Roots, Dentin, Pulp Cavity | Template Detail: `{fusion_info.get('template_detail_pct', 100)}%`)"
+                        f"(Outer+Roots, Dentin, Pulp Cavity | Alignment: `{align_str}` | Template Detail: `{fusion_info.get('template_detail_pct', 100)}%`)"
                     )
                 elif fuse_templates:
                     sec.append(
@@ -558,8 +580,8 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 sec.extend([
                     f"- **Total Segmented Teeth:** `{len(teeth_list)}` individual teeth",
                     "",
-                    "| FDI Code | Anatomical Tooth Name | 3D Clinical Status | Outer/Root Faces | Dentin Faces | Pulp Faces | ICP RMSE | Unity Object Tag |",
-                    "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |",
+                    "| FDI Code | Anatomical Tooth Name | 3D Clinical Status | Outer/Root Faces | Dentin Faces | Pulp Faces | Align / LM | ICP RMSE | Unity Object Tag |",
+                    "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
                 ])
                 for t in teeth_list:
                     if caries_to_pass is None:
@@ -571,10 +593,13 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                         )
                     d_faces = t.get("dentin_faces", 0)
                     p_faces = t.get("pulp_faces", 0)
+                    am = t.get("align_method") or "—"
+                    n_lm = t.get("matched_landmarks", 0)
+                    align_badge = f"`{am}` ({n_lm})" if am != "—" else "—"
                     rmse_val = t.get("fusion_rmse_mm")
                     rmse_str = f"`{rmse_val:.2f} mm`" if rmse_val is not None else "—"
                     sec.append(
-                        f"| **#{t['fdi']}** | {t['name']} | {status_badge} | `{t['faces']:,}` | `{d_faces:,}` | `{p_faces:,}` | {rmse_str} | `o tooth_{t['fdi']}` |"
+                        f"| **#{t['fdi']}** | {t['name']} | {status_badge} | `{t['faces']:,}` | `{d_faces:,}` | `{p_faces:,}` | {align_badge} | {rmse_str} | `o tooth_{t['fdi']}` |"
                     )
 
                 report_sections.append("\n".join(sec))
@@ -593,6 +618,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     "caries_teeth_mapped": res_3d.get("caries_teeth_found", []) if res_3d else [],
                     "healthy_teeth_mapped": res_3d.get("healthy_teeth_found", []) if res_3d else [],
                     "detected_teeth": res_3d.get("detected_teeth", []) if res_3d else [],
+                    "landmarks": res_3d.get("landmarks") if res_3d else None,
                     "fusion_summary": res_3d.get("fusion_summary") if res_3d else None,
                 } if res_3d else None,
             }
@@ -608,6 +634,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 out_fbx_path,
                 out_obj_path,
                 out_glb_path,
+                out_landmarks_path,
                 combined_report,
                 _to_json_safe(combined_json),
             )
@@ -623,6 +650,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             in_target_points,
             in_scale_unity,
             in_fuse_templates,
+            in_predict_landmarks,
             in_template_detail,
         ]
         all_outputs = [
@@ -636,18 +664,19 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             out_fbx_download,
             out_obj_download,
             out_glb_download,
+            out_landmarks_download,
             out_report,
             out_json,
         ]
 
-        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="unified")
+        def _run_unified(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct, mode="unified")
 
-        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="2d_only")
+        def _run_2d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct, mode="2d_only")
 
-        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct):
-            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, template_detail_pct, mode="3d_only")
+        def _run_3d_only(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct):
+            return _execute(img, c_thr, y_conf, cid, mesh_file, arch, auto_decimate, target_points, scale_meters, fuse_templates, predict_landmarks, template_detail_pct, mode="3d_only")
 
         btn_unified.click(
             fn=_run_unified,

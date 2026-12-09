@@ -24,6 +24,11 @@ from dinodental.surface3d.fdi_constants import (
 )
 from dinodental.surface3d.fault_lifter import FaultLifter, SurfaceDefectResult
 from dinodental.surface3d.graph_cuts import DentalGraphCutSmoother
+from dinodental.surface3d.landmarks import (
+    LANDMARK_CLASSES,
+    ToothLandmarkDetector,
+    resolve_landmarks_checkpoint,
+)
 from dinodental.surface3d.projector import ToothProjector
 from dinodental.surface3d.segmenter import MeshSegmenter3D
 from dinodental.surface3d.teethsam_engine import TeethSAMInferenceEngine
@@ -41,6 +46,9 @@ __all__ = [
     "FaultLifter",
     "SurfaceDefectResult",
     "DentalGraphCutSmoother",
+    "LANDMARK_CLASSES",
+    "ToothLandmarkDetector",
+    "resolve_landmarks_checkpoint",
     "MeshSegmenter3D",
     "TeethSAMInferenceEngine",
     "ToothTemplateFuser",

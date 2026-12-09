@@ -57,6 +57,8 @@ class MeshSegmenter3D:
         template_dir: str | Path | None = None,
         template_decimation_ratio: float = 1.0,
         export_fbx: bool = True,
+        predict_landmarks: bool = True,
+        landmarks_ckpt: str | Path | None = None,
     ) -> dict[str, Any]:
         """Process 3D dental mesh and export Unity-grouped OBJ and GLB assets.
 
@@ -138,6 +140,8 @@ class MeshSegmenter3D:
             arch_type=arch_type,
             fusion_device=self.device,
             caries_teeth=caries_teeth,
+            predict_landmarks=predict_landmarks,
+            landmarks_ckpt=landmarks_ckpt,
         )
 
         # Detailed anatomical breakdown
@@ -158,6 +162,8 @@ class MeshSegmenter3D:
                 "faces": export_summary["parts_summary"].get(t_key, 0),
                 "dentin_faces": export_summary["parts_summary"].get(f"{t_key}_dentin", 0),
                 "pulp_faces": export_summary["parts_summary"].get(f"{t_key}_pulp", 0),
+                "align_method": t_fuse.get("align_method"),
+                "matched_landmarks": t_fuse.get("matched_landmarks", 0),
                 "fusion_rmse_mm": t_fuse.get("rmse_mm"),
                 "fusion_fitness": t_fuse.get("fitness"),
                 "is_caries": is_caries,

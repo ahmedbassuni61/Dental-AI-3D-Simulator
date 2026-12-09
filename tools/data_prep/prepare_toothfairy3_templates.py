@@ -533,6 +533,8 @@ def build_templates(
     best_found: dict[int, tuple[int, int, str]] = {}
     upper_votes: list[np.ndarray] = []
     lower_votes: list[np.ndarray] = []
+    # Arch-centered CBCT centroids in meters collected per case for arch layout & fallback alignment
+    arch_centroid_samples: dict[int, list[np.ndarray]] = {fdi: [] for fdi in TARGET_FDI}
 
     for idx in range(1, max_cases + 1):
         if all(
@@ -578,6 +580,24 @@ def build_templates(
             if lower_votes
             else np.array([0.0, 0.0, -1.0], dtype=np.float64)
         )
+
+        # Record arch-centered CBCT centroids (in meters) for present upper/lower teeth
+        for arch_lo, arch_hi in ((11, 28), (31, 48)):
+            case_c: dict[int, np.ndarray] = {}
+            for fdi in range(arch_lo, arch_hi + 1):
+                if (fdi % 10) == 0 or (fdi % 10) > 8:
+                    continue
+                t_vox = np.argwhere((vol == fdi) | (vol == (100 + fdi)))
+                if len(t_vox) < 200:
+                    continue
+                vox_h = np.hstack([t_vox, np.ones((len(t_vox), 1), dtype=np.float64)])
+                pts_m = (vox_h @ affine.T)[:, :3] * 0.001
+                case_c[fdi] = pts_m.mean(axis=0)
+            if len(case_c) >= 4:
+                arch_center = np.mean(np.stack(list(case_c.values()), axis=0), axis=0)
+                for fdi, c_val in case_c.items():
+                    if fdi in arch_centroid_samples:
+                        arch_centroid_samples[fdi].append(c_val - arch_center)
 
         updated: list[str] = []
         for fdi in TARGET_FDI:
@@ -681,12 +701,34 @@ def build_templates(
     if float(np.dot(upper_axis, lower_axis)) > -0.9:
         lower_axis = -upper_axis
 
+    cbct_centroids_m: dict[str, list[float]] = {}
+    for fdi in TARGET_FDI:
+        samples = arch_centroid_samples.get(fdi, [])
+        if samples:
+            med_c = np.median(np.stack(samples, axis=0), axis=0)
+            cbct_centroids_m[f"tooth_{fdi}"] = [round(float(v), 6) for v in med_c]
+    # Fill missing centroids by mirroring contralateral quadrant in X or shifting 3rd molar
+    for fdi in TARGET_FDI:
+        key = f"tooth_{fdi}"
+        if key in cbct_centroids_m:
+            continue
+        twin = MIRROR_QUAD[fdi // 10] * 10 + (fdi % 10)
+        twin_key = f"tooth_{twin}"
+        if twin_key in cbct_centroids_m:
+            c = cbct_centroids_m[twin_key]
+            cbct_centroids_m[key] = [round(-c[0], 6), round(c[1], 6), round(c[2], 6)]
+        elif (fdi % 10) == 8 and f"tooth_{fdi - 1}" in cbct_centroids_m:
+            prev_c = np.asarray(cbct_centroids_m[f"tooth_{fdi - 1}"], dtype=np.float64)
+            shift_y = -0.009 if prev_c[1] < 0 else 0.009
+            cbct_centroids_m[key] = [round(float(prev_c[0]), 6), round(float(prev_c[1] + shift_y), 6), round(float(prev_c[2]), 6)]
+
     out_meta = {
         "dataset": dataset,
         "layers": ["outer", "dentin", "pulp"],
         "units": "meters",
         "upper_crown_axis": [float(x) for x in upper_axis],
         "lower_crown_axis": [float(x) for x in lower_axis],
+        "cbct_centroids_m": cbct_centroids_m,
         "tooth_sources": tooth_sources,
         "face_counts": face_counts,
     }
@@ -711,6 +753,132 @@ def build_templates(
 
     print(f"[TF3 Prep] Successfully generated 96 3-layer STLs + templates_meta.json in {output_dir}")
     return out_meta
+
+
+def _synthetic_arch_centroids_m(arch_type: str) -> dict[str, list[float]]:
+    """Fallback horseshoe arch layout in meters if CBCT centroids were not recorded."""
+    quads = (1, 2) if arch_type == "upper" else (4, 3)
+    out: dict[str, list[float]] = {}
+    for q_idx, q in enumerate(quads):
+        side = -1.0 if q_idx == 0 else 1.0
+        for t in range(1, 9):
+            angle = (t - 0.5) / 8.0 * (np.pi * 0.52)
+            x = side * 0.026 * np.sin(angle)
+            y = -0.032 * np.cos(angle)
+            out[f"tooth_{q}{t}"] = [float(x), float(y), 0.0]
+    return out
+
+
+def annotate_template_landmarks(
+    output_dir: Path,
+    landmarks_ckpt: str | Path | None = None,
+    device: str = "cuda:0",
+    crown_slice_ratio: float = 0.48,
+) -> dict[str, Any]:
+    """Assemble crown-only upper/lower ToothFairy3 arches and predict 3DTeethLand template landmarks."""
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    src_dir = repo_root / "src"
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    if str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+
+    from dinodental.surface3d.landmarks import ToothLandmarkDetector
+
+    meta_path = output_dir / "templates_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    cbct_centroids = meta.get("cbct_centroids_m", {})
+
+    detector = ToothLandmarkDetector(ckpt_path=landmarks_ckpt, device=device)
+    template_landmarks: dict[str, dict[str, Any]] = {}
+
+    for arch_type, quads, axis_key, default_axis in (
+        ("upper", (1, 2), "upper_crown_axis", [0.0, 0.0, 1.0]),
+        ("lower", (3, 4), "lower_crown_axis", [0.0, 0.0, -1.0]),
+    ):
+        crown_axis = np.asarray(meta.get(axis_key, default_axis), dtype=np.float64)
+        crown_axis = crown_axis / max(float(np.linalg.norm(crown_axis)), 1e-12)
+        arch_centroids = dict(cbct_centroids)
+        if not any(f"tooth_{q}1" in arch_centroids for q in quads):
+            arch_centroids.update(_synthetic_arch_centroids_m(arch_type))
+
+        crown_meshes: list[trimesh.Trimesh] = []
+        vertex_labels: list[np.ndarray] = []
+        used_offsets: dict[str, np.ndarray] = {}
+
+        for q in quads:
+            for t in range(1, 9):
+                fdi = q * 10 + t
+                key = f"tooth_{fdi}"
+                stl_path = output_dir / f"{key}_outer.stl"
+                if not stl_path.exists():
+                    continue
+                m = trimesh.load(str(stl_path), force="mesh", process=True)
+                if len(m.vertices) == 0 or len(m.faces) == 0:
+                    continue
+
+                # Keep occlusal crown only so full-height roots do not skew 3DTeethLand proposals
+                proj = np.asarray(m.vertices, dtype=np.float64) @ crown_axis
+                cutoff = float(proj.max() - crown_slice_ratio * (proj.max() - proj.min()))
+                fc = np.asarray(m.vertices[m.faces], dtype=np.float64).mean(axis=1)
+                keep_f = (fc @ crown_axis) >= cutoff
+                faces_kept = m.faces[keep_f]
+                if len(faces_kept) < 30:
+                    crown_m = m.copy()
+                else:
+                    uniq, inv = np.unique(faces_kept, return_inverse=True)
+                    crown_m = trimesh.Trimesh(
+                        vertices=m.vertices[uniq],
+                        faces=inv.reshape(-1, 3),
+                        process=False,
+                    )
+
+                offset = np.asarray(arch_centroids.get(key, [0.0, 0.0, 0.0]), dtype=np.float64)
+                crown_m.apply_translation(offset)
+                used_offsets[key] = offset
+                crown_meshes.append(crown_m)
+                vertex_labels.append(np.full(len(crown_m.vertices), fdi, dtype=np.int64))
+
+        if not crown_meshes:
+            continue
+
+        arch_mesh = trimesh.util.concatenate(crown_meshes)
+        all_labels = np.concatenate(vertex_labels, axis=0)
+        pred = detector.predict(arch_mesh, all_labels, arch_type=arch_type, input_in_meters=True)
+        if pred is None:
+            print(f"[TF3 Prep] WARNING: landmark prediction unavailable for {arch_type} templates.")
+            continue
+
+        for key, t_data in pred.get("per_tooth", {}).items():
+            offset = used_offsets.get(key)
+            if offset is None:
+                continue
+            local_entry: dict[str, Any] = {"fdi": int(t_data["fdi"])}
+            for cls_name, val in t_data.items():
+                if cls_name == "fdi":
+                    continue
+                if cls_name == "Cusp":
+                    local_entry["Cusp"] = [
+                        [round(float(c[i] - offset[i]), 6) for i in range(3)]
+                        for c in val
+                    ]
+                else:
+                    local_entry[cls_name] = [
+                        round(float(val[i] - offset[i]), 6) for i in range(3)
+                    ]
+            template_landmarks[key] = local_entry
+
+        prefixes = ("tooth_1", "tooth_2") if arch_type == "upper" else ("tooth_3", "tooth_4")
+        n_ann = sum(1 for k in template_landmarks if k.startswith(prefixes))
+        print(f"[TF3 Prep] Annotated {arch_type} template landmarks for {n_ann} teeth.")
+
+    if template_landmarks:
+        meta["template_landmarks"] = template_landmarks
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"[TF3 Prep] Saved template_landmarks ({len(template_landmarks)} teeth) to {meta_path}")
+    return meta
 
 
 def parse_args() -> argparse.Namespace:
@@ -749,6 +917,23 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Rebuild templates even if all 96 STLs already exist.",
     )
+    parser.add_argument(
+        "--compute-landmarks",
+        action="store_true",
+        help="Run 3DTeethLand landmarks.ckpt on assembled crown arches and save into templates_meta.json.",
+    )
+    parser.add_argument(
+        "--landmarks-ckpt",
+        type=str,
+        default=None,
+        help="Optional explicit path to 3DTeethLand landmarks.ckpt.",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cuda:0",
+        help="Torch device for template landmark annotation (default: cuda:0).",
+    )
     return parser.parse_args()
 
 
@@ -762,6 +947,12 @@ def main() -> int:
         cleanup_cache=args.cleanup_cache,
         force=args.force,
     )
+    if args.compute_landmarks:
+        annotate_template_landmarks(
+            output_dir=args.output_dir,
+            landmarks_ckpt=args.landmarks_ckpt,
+            device=args.device,
+        )
     return 0
 
 
