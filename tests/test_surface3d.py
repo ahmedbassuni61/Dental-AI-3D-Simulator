@@ -691,7 +691,7 @@ def test_tilted_template_follows_upright_landmarks(tmp_path):
     tpl_dir.mkdir(parents=True, exist_ok=True)
 
     # Build an upright tooth geometry (crown at top +Z, root at -Z)
-    crown_upright = trimesh.creation.box(extents=[0.008, 0.009, 0.007])
+    crown_upright = trimesh.creation.box(extents=[0.008, 0.009, 0.007]).subdivide().subdivide()
     crown_upright.apply_translation([0.0, 0.0, 0.0035])
     root_upright = trimesh.creation.cylinder(radius=0.0030, height=0.011, sections=24)
     root_upright.apply_translation([0.0, 0.0, -0.0055])
@@ -710,8 +710,8 @@ def test_tilted_template_follows_upright_landmarks(tmp_path):
         mc.apply_transform(T_tilt)
         mc.export(str(tpl_dir / f"tooth_37_{suf}.stl"))
 
-    # Add dummy neighbor templates for frame context
-    for nb in (35, 36):
+    # Add upright templates for frame context around the U-arch
+    for nb in (31, 41, 35, 36):
         outer_up.export(str(tpl_dir / f"tooth_{nb}_outer.stl"))
         dentin_up.export(str(tpl_dir / f"tooth_{nb}_dentin.stl"))
         pulp_up.export(str(tpl_dir / f"tooth_{nb}_pulp.stl"))
@@ -730,10 +730,12 @@ def test_tilted_template_follows_upright_landmarks(tmp_path):
     }
     (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
-    # Upright patient scan + upright geometric landmarks extracted in crown frame
+    # Upright patient scan around U-arch + upright geometric landmarks extracted in crown frame
     pat_crown = crown_upright.copy()
     pat_pos = np.array([0.024, -0.018, 0.005], dtype=np.float64)
     pat_crown.apply_translation(pat_pos)
+    pat_31 = crown_upright.copy(); pat_31.apply_translation([0.003, 0.025, 0.005])
+    pat_41 = crown_upright.copy(); pat_41.apply_translation([-0.003, 0.025, 0.005])
     pat_35 = crown_upright.copy(); pat_35.apply_translation([0.020, 0.002, 0.005])
     pat_36 = crown_upright.copy(); pat_36.apply_translation([0.022, -0.008, 0.005])
 
@@ -755,7 +757,7 @@ def test_tilted_template_follows_upright_landmarks(tmp_path):
 
     fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=256, n_fine=512)
     fused, summary = fuser.fuse_arch(
-        {"tooth_35": pat_35, "tooth_36": pat_36, "tooth_37": pat_crown},
+        {"tooth_31": pat_31, "tooth_41": pat_41, "tooth_35": pat_35, "tooth_36": pat_36, "tooth_37": pat_crown},
         arch_type="lower",
         input_in_meters=True,
         patient_landmarks=pat_lm,
