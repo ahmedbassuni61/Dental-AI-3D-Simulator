@@ -17,6 +17,7 @@ import argparse
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -410,6 +411,35 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                     info="Controls decimation of added CBCT roots, dentin & pulp. 100% = full high-res templates; lower values simplify templates for smaller Unity exports.",
                 )
 
+        # Quick-Load Clinical Examples (paired 2D occlusal photo + 3D STL + Arch Type)
+        examples_dir = REPO_ROOT / "examples" / "gradio"
+        example_rows: list[list[Any]] = []
+        upper_stl = examples_dir / "ios_upper.stl"
+        lower_stl = examples_dir / "ios_lower.stl"
+        upper_img = examples_dir / "occlusal_upper.jpg"
+        lower_img = examples_dir / "occlusal_lower.jpg"
+        if upper_stl.exists():
+            example_rows.append([
+                str(upper_img) if upper_img.exists() else None,
+                str(upper_stl),
+                "upper",
+                "EXAMPLE-UPPER-01",
+            ])
+        if lower_stl.exists():
+            example_rows.append([
+                str(lower_img) if lower_img.exists() else None,
+                str(lower_stl),
+                "lower",
+                "EXAMPLE-LOWER-01",
+            ])
+        if example_rows:
+            gr.Examples(
+                examples=example_rows,
+                inputs=[in_img, in_3d_file, in_arch_type, in_case],
+                label="⚡ Quick-Load Clinical Examples (Click a row to load 2D Photo + 3D STL + Arch Type)",
+                cache_examples=False,
+            )
+
         # Action Buttons
         with gr.Row():
             btn_unified = gr.Button("🚀 Run Unified 2D + 3D Diagnostics (Sync Caries ➔ 3D Red/Green)", variant="primary", size="lg")
@@ -498,11 +528,23 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
             res_3d = None
             caries_to_pass = None
 
-            if mesh_file is not None and mode in ("unified", "3d_only"):
+            mesh_path_str = (
+                (mesh_file.name if hasattr(mesh_file, "name") else str(mesh_file))
+                if mesh_file is not None
+                else None
+            )
+
+            if mesh_path_str is not None and mode in ("unified", "3d_only"):
                 from dinodental.surface3d import MeshSegmenter3D, build_xray_plotly_figure
                 segmenter = MeshSegmenter3D(device=device)
 
-                m_path = Path(mesh_file.name)
+                m_path = Path(mesh_path_str)
+                examples_dir_resolved = (REPO_ROOT / "examples" / "gradio").resolve()
+                out_dir_3d = (
+                    Path(tempfile.mkdtemp(prefix="dinodental_3d_"))
+                    if m_path.parent.resolve() == examples_dir_resolved
+                    else m_path.parent
+                )
                 target_faces = int(target_points * 2) if target_points else 60000
 
                 caries_to_pass = carious_fdis if (mode == "unified" and img is not None) else None
@@ -510,7 +552,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 res_3d = segmenter.segment_and_export_unity(
                     mesh_path=m_path,
                     labels_json_path=None,
-                    output_dir=m_path.parent,
+                    output_dir=out_dir_3d,
                     arch_type=arch,
                     scale_to_meters=scale_meters,
                     auto_decimate=auto_decimate,
@@ -547,7 +589,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
 
                 sec = [
                     "## 🦷 3D Intraoral Digital Twin Anatomical Segmentation",
-                    f"- **Source Mesh:** `{Path(mesh_file.name).name}`",
+                    f"- **Source Mesh:** `{Path(mesh_path_str).name}`",
                     f"- **Mesh Resolution:** `{res_3d['total_vertices']:,}` vertices | `{res_3d['total_faces']:,}` faces (Decimated: `{auto_decimate}`)",
                     f"- **Gingival Palate (`gum_00`):** `{res_3d.get('gum_faces', 0):,}` faces (🌸 Natural Pink)",
                 ]
@@ -611,7 +653,7 @@ def create_demo(device: str = "cuda:0", default_yolo_conf: float = 0.15, default
                 "case_id": (cid or "PATIENT-EXAM-01").strip(),
                 "2d_diagnostics": payload_2d,
                 "3d_digital_twin": {
-                    "source_mesh": Path(mesh_file.name).name if mesh_file else None,
+                    "source_mesh": Path(mesh_path_str).name if mesh_path_str else None,
                     "arch_type": arch,
                     "total_vertices": res_3d["total_vertices"] if res_3d else None,
                     "total_faces": res_3d["total_faces"] if res_3d else None,
@@ -729,6 +771,8 @@ def main():
     demo = create_demo(device=dev, default_yolo_conf=args.yolo_conf, default_caries_thr=args.caries_thr)
     demo.queue(max_size=16)
 
+    examples_root = REPO_ROOT / "examples"
+    allowed = [str(examples_root)] if examples_root.exists() else []
     initial_port = find_available_port(args.server_port)
     for port_attempt in range(initial_port, initial_port + 30):
         try:
@@ -737,6 +781,7 @@ def main():
                 server_name=args.server_name,
                 server_port=port_attempt,
                 share=args.share,
+                allowed_paths=allowed,
             )
             break
         except OSError as e:
