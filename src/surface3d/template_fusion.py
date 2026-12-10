@@ -1439,7 +1439,7 @@ def _smooth_fit_inside_shells(
     moved_ever = np.zeros(len(verts), dtype=np.float64)
 
     # 2. Regularized inward displacement (graph-diffused) + zero-drift Taubin fairing
-    for it in range(6):
+    for it in range(8):
         vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
         rim_z = rim_arr[vbins]
         t_c = np.clip((vz - (rim_z - 0.0020)) / 0.0020, 0.0, 1.0)
@@ -1481,18 +1481,17 @@ def _smooth_fit_inside_shells(
             push = (sd[viol] + m_req[viol])[:, None]
             # If cervical double-wall normal opposes outward radial direction, use smooth radial inward vector
             n_v = nrm[viol]
-            bad_n = (np.sum(n_v * rad_dir[viol], axis=1) < -0.2) & (np.abs(n_v @ u) < 0.7)
+            bad_n = (np.sum(n_v * rad_dir[viol], axis=1) < 0.0) & (np.abs(n_v @ u) < 0.75)
             dir_use = np.where(bad_n[:, None], rad_dir[viol], n_v)
-            disp[viol] -= dir_use * np.minimum(push, 0.0018)
+            disp[viol] -= dir_use * np.minimum(push, 0.0016)
             hit_mask |= viol
 
         if not np.any(hit_mask):
             break
 
         # Diffuse displacement coherently across mesh graph so neighboring triangles never fold
-        if it < 4:
-            for _ in range(4):
-                disp = 0.55 * disp + 0.45 * (W @ disp)
+        for _ in range(4 if it < 5 else 2):
+            disp = 0.55 * disp + 0.45 * (W @ disp)
         verts = verts + disp
         moved_ever = np.maximum(moved_ever, hit_mask.astype(np.float64))
 
@@ -1503,11 +1502,11 @@ def _smooth_fit_inside_shells(
             verts = verts + (0.36 * fair_w) * ((W @ verts) - verts)
             verts = verts + (-0.38 * fair_w) * ((W @ verts) - verts)
 
-    # 3. Light final clearance guarantee (zero protrusions, no hard nearest-vertex spike collapse)
-    for it_f in range(10):
+    # 3. Smooth final clearance guarantee (zero protrusions, no hard snaps or cervical normal folds)
+    for it_f in range(18):
         any_viol = False
+        vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
         if ceiling_margin is not None:
-            vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
             rim_z = env["h_rim"][vbins]
             z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
             cap = env["z_max"] - ceiling_margin
@@ -1523,19 +1522,28 @@ def _smooth_fit_inside_shells(
                     vz[out_hi] = np.minimum(vz[out_hi], rim_z[out_hi] - 0.0001)
                 verts = origin[None, :] + vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :] + vz[:, None] * u[None, :]
 
+        rad_all = vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :]
+        rad_dir = rad_all / np.maximum(vr, 1e-6)[:, None]
         avg_v = W @ verts
-        for shell, s_fn, cm, rm in shells:
+        for shell, s_fn, _, _ in shells:
             cp, _, tri = _nearest_surface_points(shell, verts)
-            sd = np.sum((verts - cp) * s_fn[tri], axis=1)
+            nrm = s_fn[tri]
+            sd = np.sum((verts - cp) * nrm, axis=1)
             viol = sd > -0.00003
             if not np.any(viol):
                 continue
             any_viol = True
-            if it_f < 6:
-                verts[viol] = cp[viol] - s_fn[tri[viol]] * 0.00022
+            n_v = nrm[viol]
+            bad_n = (np.sum(n_v * rad_dir[viol], axis=1) < 0.0) & (np.abs(n_v @ u) < 0.75)
+            dir_use = np.where(bad_n[:, None], rad_dir[viol], n_v)
+            if it_f < 8:
+                disp_f = np.zeros_like(verts)
+                disp_f[viol] = -dir_use * np.minimum((sd[viol] + 0.00016)[:, None], 0.0009)
+                disp_f = 0.65 * disp_f + 0.35 * (W @ disp_f)
+                verts = verts + disp_f
             else:
-                # Smoothly relax stubborn vertices toward interior neighbor average
-                verts[viol] = 0.35 * verts[viol] + 0.65 * avg_v[viol]
+                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - dir_use * np.minimum((sd[viol] + 0.00008)[:, None], 0.0004)
+            moved_ever = np.maximum(moved_ever, viol.astype(np.float64))
         if not any_viol:
             break
 
