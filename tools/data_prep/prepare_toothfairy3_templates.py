@@ -35,6 +35,9 @@ REPLACE_WITH: dict[str, str] = {
     "tooth_27": "tooth_26",
     "tooth_28": "tooth_26",
 }
+MIRROR_REPLACE: dict[str, str] = {
+    "tooth_15": "tooth_25",  # ToothFairy3F_011 tooth_15 root is FOV-truncated (14.1mm vs 18.7mm on tooth_25)
+}
 DECIMATE_TARGETS: dict[str, int] = {
     "outer": 18000,
     "dentin": 12000,
@@ -622,6 +625,9 @@ def build_templates(
                 continue
 
             coords = np.argwhere(outer_mask)
+            # Skip teeth clipped by the top/bottom CBCT FOV boundary (truncated root apex)
+            if int(coords[:, 2].min()) <= 0 or int(coords[:, 2].max()) >= (outer_mask.shape[2] - 1):
+                continue
             lo = np.maximum(coords.min(axis=0) - 2, 0)
             hi = np.minimum(coords.max(axis=0) + 3, outer_mask.shape)
 
@@ -674,14 +680,17 @@ def build_templates(
     if missing:
         raise RuntimeError(f"Failed to extract/mirror all 32 FDI teeth; missing: {missing}")
 
-    # Decimate into final output_dir with clean molar replacement
+    # Decimate into final output_dir with clean molar & mirrored-root replacements
     face_counts: dict[str, int] = {}
     tooth_sources: dict[str, str] = {}
     for fdi in TARGET_FDI:
         stem = f"tooth_{fdi}"
-        src_stem = REPLACE_WITH.get(stem, stem)
+        mirror_src = MIRROR_REPLACE.get(stem)
+        src_stem = mirror_src if mirror_src is not None else REPLACE_WITH.get(stem, stem)
         src_tag = best_found[fdi][2]
-        if src_stem != stem:
+        if mirror_src is not None:
+            src_tag = f"mirrored_{mirror_src.split('_')[1]}({best_found[int(mirror_src.split('_')[1])][2]})"
+        elif src_stem != stem:
             src_tag = f"{src_stem}({best_found[int(src_stem.split('_')[1])][2]})"
         tooth_sources[stem] = src_tag
 
@@ -689,6 +698,10 @@ def build_templates(
             src_path = raw_dir / f"{src_stem}_{suffix}.stl"
             dst_path = output_dir / f"{stem}_{suffix}.stl"
             mesh = trimesh.load(str(src_path), force="mesh", process=True)
+            if mirror_src is not None:
+                mesh.vertices[:, 0] *= -1.0
+                mesh.invert()
+                mesh.fix_normals()
             dec = _decimate_mesh(mesh, target_faces)
             if len(dec.vertices) > 10:
                 _taubin_smooth_safe(dec, lamb=0.5, nu=0.53, iterations=12 if suffix != "pulp" else 6)
