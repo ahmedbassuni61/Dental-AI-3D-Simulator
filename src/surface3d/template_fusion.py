@@ -1528,8 +1528,10 @@ def _smooth_fit_inside_shells(
                 disp_f[viol] = -nrm[viol] * np.minimum((sd[viol] + 0.00016)[:, None], 0.0009)
                 disp_f = 0.65 * disp_f + 0.35 * (W @ disp_f)
                 verts = verts + disp_f
+            elif it_f < 12:
+                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - nrm[viol] * np.minimum((sd[viol] + 0.00012)[:, None], 0.0008)
             else:
-                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - nrm[viol] * np.minimum((sd[viol] + 0.00008)[:, None], 0.0004)
+                verts[viol] = verts[viol] - nrm[viol] * (sd[viol] + 0.00012)[:, None]
             moved_ever = np.maximum(moved_ever, viol.astype(np.float64))
         if not any_viol:
             break
