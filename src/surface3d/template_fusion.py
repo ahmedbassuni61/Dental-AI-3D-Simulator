@@ -1803,6 +1803,7 @@ class ToothTemplateFuser:
         n_coarse: int = 512,
         n_fine: int = 1024,
         yaw_angles: int = 12,
+        clamp_dentin: bool = False,
     ) -> None:
         resolved = resolve_template_dir(template_dir)
         self.template_dir = resolved
@@ -1816,6 +1817,7 @@ class ToothTemplateFuser:
         self.n_coarse = n_coarse
         self.n_fine = n_fine
         self.yaw_angles = yaw_angles
+        self.clamp_dentin = bool(clamp_dentin)
 
     def fuse_arch(
         self,
@@ -2333,18 +2335,19 @@ class ToothTemplateFuser:
 
             if tpl_dentin is not None:
                 tpl_dentin.apply_transform(T_total)
-                tpl_dentin = clamp_dentin_inside_crown(
-                    tpl_dentin, ios_mesh, tooth_up, enamel_margin=self.enamel_margin_m, env=env
-                )
-                tpl_dentin = _enforce_inside_3d_shell(
-                    tpl_dentin,
-                    fused_outer,
-                    shell_fn,
-                    env,
-                    crown_margin=self.enamel_margin_m,
-                    root_margin=0.00035,
-                    enforce_ios_cap=True,
-                )
+                if self.clamp_dentin:
+                    tpl_dentin = clamp_dentin_inside_crown(
+                        tpl_dentin, ios_mesh, tooth_up, enamel_margin=self.enamel_margin_m, env=env
+                    )
+                    tpl_dentin = _enforce_inside_3d_shell(
+                        tpl_dentin,
+                        fused_outer,
+                        shell_fn,
+                        env,
+                        crown_margin=self.enamel_margin_m,
+                        root_margin=0.00035,
+                        enforce_ios_cap=True,
+                    )
 
             tpl_pulp.apply_transform(T_total)
             tpl_pulp, min_d = enforce_pulp_clearance_gpu(

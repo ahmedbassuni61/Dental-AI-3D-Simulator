@@ -393,7 +393,7 @@ def test_templates_never_protrude_above_sloped_open_crown(tmp_path):
         scan_meshes[name] = dome
         orig_crowns[name] = dome.copy()
 
-    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256, clamp_dentin=True)
     fused, summary = fuser.fuse_arch(scan_meshes, arch_type="upper", input_in_meters=True)
     assert summary["applied"] is True
 
@@ -468,7 +468,7 @@ def test_templates_never_protrude_tilted_crown_3d(tmp_path):
         scan_meshes[name] = dome
         orig_crowns[name] = dome.copy()
 
-    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256)
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=128, n_fine=256, clamp_dentin=True)
     fused, summary = fuser.fuse_arch(scan_meshes, arch_type="upper", input_in_meters=True)
     assert summary["applied"] is True
 
