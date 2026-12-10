@@ -34,11 +34,9 @@ REPLACE_WITH: dict[str, str] = {
     "tooth_18": "tooth_16",
     "tooth_27": "tooth_26",
     "tooth_28": "tooth_26",
-    "tooth_46": "tooth_47",  # ToothFairy3F_006 tooth_46 has a cavitated/missing crown splitting dentin into 2 roots
 }
 MIRROR_REPLACE: dict[str, str] = {
     "tooth_15": "tooth_25",  # ToothFairy3F_011 tooth_15 root is FOV-truncated (14.1mm vs 18.7mm on tooth_25)
-    "tooth_36": "tooth_47",  # Contralateral clean intact mandibular molar (18.6mm outer, 10.1mm root canals)
 }
 DECIMATE_TARGETS: dict[str, int] = {
     "outer": 18000,
@@ -639,8 +637,8 @@ def build_templates(
             sub_dentin = _extract_dentin_mask(sub_outer, sub_pulp, affine, zooms, arch_axis)
 
             outer_mesh = _mask_to_mesh_meters(sub_outer, lo, affine, smooth_iters=40, keep_largest_only=True, sdf_sigma=0.75)
-            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=36, keep_largest_only=True, sdf_sigma=0.65)
-            pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=24, keep_largest_only=True, sdf_sigma=0.35)
+            dentin_mesh = _mask_to_mesh_meters(sub_dentin, lo, affine, smooth_iters=36, keep_largest_only=False, sdf_sigma=0.65)
+            pulp_mesh = _mask_to_mesh_meters(sub_pulp, lo, affine, smooth_iters=24, keep_largest_only=False, sdf_sigma=0.35)
 
             if outer_mesh is None or dentin_mesh is None or pulp_mesh is None:
                 continue
