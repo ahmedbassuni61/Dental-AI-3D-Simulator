@@ -1466,10 +1466,6 @@ def _smooth_fit_inside_shells(
                 disp[out_hi] -= np.minimum(dz_out, 0.0010)[:, None] * u[None, :]
                 hit_mask |= out_hi
 
-        # Local inward radial vector to guard against conflicting normals on cervical overlap
-        rad_all = vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :]
-        rad_dir = rad_all / np.maximum(vr, 1e-6)[:, None]
-
         for shell, s_fn, cm, rm in shells:
             cp, _, tri = _nearest_surface_points(shell, verts)
             nrm = s_fn[tri]
@@ -1479,11 +1475,7 @@ def _smooth_fit_inside_shells(
             if not np.any(viol):
                 continue
             push = (sd[viol] + m_req[viol])[:, None]
-            # If cervical double-wall normal opposes outward radial direction, use smooth radial inward vector
-            n_v = nrm[viol]
-            bad_n = (np.sum(n_v * rad_dir[viol], axis=1) < 0.0) & (np.abs(n_v @ u) < 0.75)
-            dir_use = np.where(bad_n[:, None], rad_dir[viol], n_v)
-            disp[viol] -= dir_use * np.minimum(push, 0.0016)
+            disp[viol] -= nrm[viol] * np.minimum(push, 0.0016)
             hit_mask |= viol
 
         if not np.any(hit_mask):
@@ -1502,11 +1494,11 @@ def _smooth_fit_inside_shells(
             verts = verts + (0.36 * fair_w) * ((W @ verts) - verts)
             verts = verts + (-0.38 * fair_w) * ((W @ verts) - verts)
 
-    # 3. Smooth final clearance guarantee (zero protrusions, no hard snaps or cervical normal folds)
+    # 3. Smooth final clearance guarantee (zero protrusions, preserving molar furcation & root smoothness)
     for it_f in range(18):
         any_viol = False
-        vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
         if ceiling_margin is not None:
+            vx, vy, vz, _, vbins = _to_cylindrical(env, verts)
             rim_z = env["h_rim"][vbins]
             z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
             cap = env["z_max"] - ceiling_margin
@@ -1522,8 +1514,6 @@ def _smooth_fit_inside_shells(
                     vz[out_hi] = np.minimum(vz[out_hi], rim_z[out_hi] - 0.0001)
                 verts = origin[None, :] + vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :] + vz[:, None] * u[None, :]
 
-        rad_all = vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :]
-        rad_dir = rad_all / np.maximum(vr, 1e-6)[:, None]
         avg_v = W @ verts
         for shell, s_fn, _, _ in shells:
             cp, _, tri = _nearest_surface_points(shell, verts)
@@ -1533,16 +1523,13 @@ def _smooth_fit_inside_shells(
             if not np.any(viol):
                 continue
             any_viol = True
-            n_v = nrm[viol]
-            bad_n = (np.sum(n_v * rad_dir[viol], axis=1) < 0.0) & (np.abs(n_v @ u) < 0.75)
-            dir_use = np.where(bad_n[:, None], rad_dir[viol], n_v)
             if it_f < 8:
                 disp_f = np.zeros_like(verts)
-                disp_f[viol] = -dir_use * np.minimum((sd[viol] + 0.00016)[:, None], 0.0009)
+                disp_f[viol] = -nrm[viol] * np.minimum((sd[viol] + 0.00016)[:, None], 0.0009)
                 disp_f = 0.65 * disp_f + 0.35 * (W @ disp_f)
                 verts = verts + disp_f
             else:
-                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - dir_use * np.minimum((sd[viol] + 0.00008)[:, None], 0.0004)
+                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - nrm[viol] * np.minimum((sd[viol] + 0.00008)[:, None], 0.0004)
             moved_ever = np.maximum(moved_ever, viol.astype(np.float64))
         if not any_viol:
             break
