@@ -99,6 +99,7 @@ def resolve_landmarks_checkpoint(explicit_path: str | Path | None = None) -> Pat
     if env_ckpt:
         candidates.append(Path(env_ckpt))
     candidates.extend([
+        REPO_ROOT / "weights" / "teethland" / "landmarks.ckpt",
         REPO_ROOT / "models" / "3dteethland" / "landmarks.ckpt",
         REPO_ROOT / "weights" / "landmarks.ckpt",
         Path("/nfs/slurm/alexgp008/bitemark/models/final2/w/landmarks.ckpt"),
@@ -106,7 +107,13 @@ def resolve_landmarks_checkpoint(explicit_path: str | Path | None = None) -> Pat
     for cand in candidates:
         if cand.exists() and cand.is_file():
             return cand
-    return None
+    try:
+        from huggingface_hub import hf_hub_download
+
+        repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
+        return Path(hf_hub_download(repo_id=repo_id, filename="teethland/landmarks.ckpt"))
+    except Exception:
+        return None
 
 
 def _compute_vertex_normals_mm(vertices_mm: np.ndarray, faces: np.ndarray) -> np.ndarray:

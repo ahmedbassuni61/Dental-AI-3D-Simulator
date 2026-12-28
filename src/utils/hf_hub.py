@@ -24,7 +24,7 @@ class HuggingFaceSync:
     def __init__(
         self,
         run_dir: str | Path,
-        repo_id: str = "ahmedbassuni61/DinoDental",
+        repo_id: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
         run_name: Optional[str] = None,
         repo_name: str = "DinoDental",
         secret_key: str = "Hugging_face",
@@ -767,7 +767,7 @@ results[0].show()
 
 
 def download_view_weights(
-    repo_id: str = "ahmedbassuni61/DinoDental",
+    repo_id: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
     subfolder: str = "yolo26n_views",
     views: tuple[str, ...] = ("front", "upper", "lower", "right"),
     revision: str = "main",
