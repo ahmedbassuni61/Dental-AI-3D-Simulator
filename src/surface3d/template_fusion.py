@@ -41,13 +41,19 @@ def resolve_template_dir(template_dir: str | Path | None = None) -> Path | None:
         Path("/scratch/alexgp008/toothfairy3_templates"),
         Path(f"/scratch/{user_name}/toothfairy3_templates"),
         Path("/nfs/slurm/alexgp008/scratch/toothfairy3_templates"),
+        REPO_ROOT / "toothfairy3_templates",
         REPO_ROOT / "data" / "toothfairy3_templates",
         Path("/content/tf3_templates"),
     ])
     for cand in candidates:
         if cand.exists() and any(cand.glob("tooth_*_outer.stl")):
             return cand
-    return None
+    try:
+        from dinodental.utils.hf_hub import download_templates_dir
+
+        return download_templates_dir()
+    except Exception:
+        return None
 
 
 def fast_submesh(mesh: trimesh.Trimesh, face_mask: np.ndarray) -> trimesh.Trimesh | None:

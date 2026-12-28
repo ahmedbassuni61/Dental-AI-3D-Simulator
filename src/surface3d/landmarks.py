@@ -108,10 +108,9 @@ def resolve_landmarks_checkpoint(explicit_path: str | Path | None = None) -> Pat
         if cand.exists() and cand.is_file():
             return cand
     try:
-        from huggingface_hub import hf_hub_download
+        from dinodental.utils.hf_hub import download_checkpoint
 
-        repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
-        return Path(hf_hub_download(repo_id=repo_id, filename="teethland/landmarks.ckpt"))
+        return download_checkpoint("teethland/landmarks.ckpt")
     except Exception:
         return None
 

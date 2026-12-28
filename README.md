@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🦷 Dental AI 3D Simulator (DinoDental)
+# 🦷 Dental AI 3D Simulator — Evaluation & Inference Branch (`eval`)
 
-**End-to-end 2D intraoral diagnostics, caries detection, and 3-layer 3D dental digital twin simulator.**
+**Minimal, training-free 2D intraoral diagnostics and 3-layer 3D dental digital twin simulator with automatic Hugging Face model fallback.**
 
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python&logoColor=white)]()
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C?logo=pytorch&logoColor=white)]()
@@ -105,8 +105,6 @@ Evaluated on **300 held-out test images** (`N=100` Upper, `N=100` Lower, `N=100`
 
 ![Training Progression Curves](docs/assets/training_progression_curves.png)
 
-Full per-fold breakdown and reproduction commands: [`docs/13_rigorous_5fold_cross_validation_benchmark.md`](docs/13_rigorous_5fold_cross_validation_benchmark.md).
-
 </details>
 
 ---
@@ -116,13 +114,16 @@ Full per-fold breakdown and reproduction commands: [`docs/13_rigorous_5fold_cros
 ### 1. Install
 
 ```bash
-git clone https://github.com/ahmedbassuni61/Dental-AI-3D-Simulator.git
+git clone -b eval https://github.com/ahmedbassuni61/Dental-AI-3D-Simulator.git
 cd Dental-AI-3D-Simulator
-pip install -r dinov3_environment_requirements.txt
+pip install -r requirements.txt
 pip install -e .
 ```
 
-> Model checkpoints download automatically from [Hugging Face (`ahmedbassuni61/Dental-AI-3D-Simulator`)](https://huggingface.co/ahmedbassuni61/Dental-AI-3D-Simulator) on first run. See [`weights/README.md`](weights/README.md) for manual setup.
+> **Zero-config Hugging Face fallback:** If any checkpoint or 3D template is missing (or fails to load locally), `dinodental` automatically downloads it from [Hugging Face (`ahmedbassuni61/Dental-AI-3D-Simulator`)](https://huggingface.co/ahmedbassuni61/Dental-AI-3D-Simulator). To prefetch everything upfront:
+> ```bash
+> python -m dinodental.utils.hf_hub
+> ```
 
 ### 2. Launch the Gradio Simulator
 
@@ -139,7 +140,7 @@ sbatch scripts/hpc/run_gradio.slurm
 ```python
 from dinodental import DinoDentalPipeline
 
-pipeline = DinoDentalPipeline.build_with_molora(
+pipeline = DinoDentalPipeline.build_unified_molora(
     device="cuda:0",
     yolo_conf=0.15,
     caries_score_thr=0.25,
@@ -169,19 +170,20 @@ print(output.report.full_text)
 ## 📁 Project Structure
 
 ```text
-Dental-AI-3D-Simulator/
+Dental-AI-3D-Simulator/ (eval branch — no training code)
 ├── app_gradio.py                 # Gradio 2D + 3D clinical simulator UI
-├── src/                          # dinodental package source
-│   ├── models/                   # YOLO26m MoLoRA, MobileSAM/SAM 2.1, DINOv3 Caries
+├── src/                          # dinodental evaluation & inference package
+│   ├── models/                   # YOLO26m MoLoRA, MobileSAM, DINOv3 Caries
 │   ├── odontogram/               # FDI numbering, missing teeth & arch alignment
 │   ├── postprocess/              # Clinical sequence rules & boundary cleanup
 │   ├── report/                   # Markdown & JSON diagnostic report engine
 │   ├── surface3d/                # 3DTeethSAM, 3DTeethLand, 3-layer ToothFairy3 fusion & GLB/OBJ export
+│   ├── utils/hf_hub.py           # Automatic Hugging Face weight & template downloader
 │   └── pipeline.py               # End-to-end DinoDentalPipeline orchestrator
-├── tools/                        # Training, ToothFairy3 template prep, benchmarks & HF Hub sync
-├── scripts/hpc/                  # Slurm batch scripts for GPU clusters
-├── tests/                        # Unit & 3D fusion test suite
-└── docs/                         # Benchmark reports & architecture notes
+├── tools/eval/                   # Minimal evaluation utilities
+├── scripts/hpc/run_gradio.slurm  # HPC Slurm Gradio launcher
+├── tests/                        # Inference, odontogram, Gradio & 3D fusion tests
+└── weights/README.md             # Manual checkpoint download guide
 ```
 
 ---
@@ -191,5 +193,3 @@ Dental-AI-3D-Simulator/
 ```bash
 pytest tests/ -v
 ```
-
-For deeper documentation, see [`docs/`](docs/), [`src/models/README.md`](src/models/README.md), and [`tools/README.md`](tools/README.md).

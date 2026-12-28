@@ -80,12 +80,22 @@ class YoloToothDetector:
         self.apply_fdi_postprocessing = apply_fdi_postprocessing
         self._models: dict[str, YOLO] = {}
 
+        def _load_yolo(w_path: str | Path) -> YOLO:
+            try:
+                return YOLO(str(w_path))
+            except Exception as exc:
+                from dinodental.utils.hf_hub import download_checkpoint
+
+                print(f"[YoloToothDetector] Local load failed ({exc}); downloading molora/best.pt from Hugging Face Hub...")
+                hf_path = download_checkpoint("molora/best.pt", force_download=False)
+                return YOLO(str(hf_path))
+
         if isinstance(weights, (str, Path)):
             # Single unified model
-            self._models["unified"] = YOLO(str(weights))
+            self._models["unified"] = _load_yolo(weights)
         elif isinstance(weights, dict):
             for k, w in weights.items():
-                self._models[k] = YOLO(str(w))
+                self._models[k] = _load_yolo(w)
 
     @classmethod
     def from_hf_views(
@@ -164,19 +174,11 @@ class YoloToothDetector:
             try:
                 from dinodental.utils.hf_hub import download_checkpoint
 
-                # Attempt organized yolo/ folder first, fallback to molora/
-                try:
-                    resolved_path = str(download_checkpoint(
-                        repo_id=repo_id,
-                        filename="yolo/best.pt",
-                        revision=revision,
-                    ))
-                except Exception:
-                    resolved_path = str(download_checkpoint(
-                        repo_id=repo_id,
-                        filename="molora/best.pt",
-                        revision=revision,
-                    ))
+                resolved_path = str(download_checkpoint(
+                    filename="molora/best.pt",
+                    repo_id=repo_id,
+                    revision=revision,
+                ))
             except Exception:
                 front_cand = repo_root / "weights" / "yolo_views" / "front" / "best.pt"
                 resolved_path = str(front_cand) if front_cand.exists() else "yolo11n.pt"

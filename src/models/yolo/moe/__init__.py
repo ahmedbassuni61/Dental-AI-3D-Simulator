@@ -4,7 +4,6 @@ Surgically integrated from YOLO-Master for YOLO26m backbone enhancement.
 """
 
 from .experts import EfficientExpertGroup, InvertedResidualExpert
-from .loss import MoELoss
 from .molora import (
     MoLoRAConfig,
     MoLoRALinear,
@@ -26,7 +25,6 @@ __all__ = [
     "ES_MOE",
     "A2C2fMoE",
     "register_moe_modules",
-    "MoELoss",
     "MoLoRAConfig",
     "MoLoRALinear",
     "MoLoRAConv2d",

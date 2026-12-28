@@ -187,16 +187,11 @@ class TeethSAMInferenceEngine:
             if c.exists():
                 return c
 
-        # Optional Hugging Face Hub fallback if hosted under ahmedbassuni61/Dental-AI-3D-Simulator
+        # Automatic Hugging Face Hub fallback
         try:
-            from huggingface_hub import HfApi, hf_hub_download
+            from dinodental.utils.hf_hub import download_checkpoint
 
-            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
-            files = set(HfApi().list_repo_files(repo_id=repo_id))
-            for remote_name in ("teethsam_3d/best.pth", "teethsam_3d/teethsam.pth"):
-                if remote_name in files:
-                    logger.info(f"[TeethSAM] Downloading 3D checkpoint from HF Hub: {repo_id}/{remote_name}")
-                    return Path(hf_hub_download(repo_id=repo_id, filename=remote_name))
+            return download_checkpoint("teethsam_3d/best.pth")
         except Exception as exc:
             logger.debug(f"[TeethSAM] Hugging Face fallback skipped: {exc}")
 
@@ -227,14 +222,9 @@ class TeethSAMInferenceEngine:
                 return c
 
         try:
-            from huggingface_hub import HfApi, hf_hub_download
+            from dinodental.utils.hf_hub import download_checkpoint
 
-            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
-            files = set(HfApi().list_repo_files(repo_id=repo_id))
-            for remote_name in ("sam/sam2.1_hiera_large.pt", "teethsam_3d/sam2.1_hiera_large.pt"):
-                if remote_name in files:
-                    logger.info(f"[TeethSAM] Downloading SAM2 checkpoint from HF Hub: {repo_id}/{remote_name}")
-                    return Path(hf_hub_download(repo_id=repo_id, filename=remote_name))
+            return download_checkpoint("sam/sam2.1_hiera_large.pt")
         except Exception as exc:
             logger.debug(f"[TeethSAM] Hugging Face SAM2 fallback skipped: {exc}")
 

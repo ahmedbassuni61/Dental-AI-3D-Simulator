@@ -290,7 +290,14 @@ class CariesDinoV3Detector:
                 backbone_cfg["pretrained"] = pretrained_ckpt
 
             dev = self.device if torch.cuda.is_available() else "cpu"
-            self.model = init_detector(cfg, str(self.checkpoint_path), device=dev)
+            try:
+                self.model = init_detector(cfg, str(self.checkpoint_path), device=dev)
+            except Exception as load_err:
+                from dinodental.utils.hf_hub import download_checkpoint
+
+                print(f"[CariesDinoV3Detector] Local checkpoint load failed ({load_err}); retrying from Hugging Face Hub...")
+                self.checkpoint_path = download_checkpoint("dinov3b_caries/best.pt", repo_id=self.hf_repo, force_download=True)
+                self.model = init_detector(cfg, str(self.checkpoint_path), device=dev)
             self._active_classes = self._resolve_active_classes(self.model)
             self.model.dataset_meta = {"classes": tuple(self._active_classes)}
             return

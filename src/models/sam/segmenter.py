@@ -48,19 +48,25 @@ class SamToothSegmenter:
             return "cpu"
         return dev
 
-    def _resolved_weights_path(self) -> str:
+    def _resolved_weights_path(self, force_hf: bool = False) -> str:
         w_path = Path(str(self.weights))
-        if w_path.exists():
-            return str(w_path)
         repo_root = _get_repo_root()
-        for cand in (
-            repo_root / "weights" / "sam" / w_path.name,
-            repo_root / "weights" / w_path.name,
-            repo_root / w_path,
-        ):
-            if cand.exists():
-                return str(cand)
-        return str(self.weights)
+        if not force_hf:
+            if w_path.exists():
+                return str(w_path)
+            for cand in (
+                repo_root / "weights" / "sam" / w_path.name,
+                repo_root / "weights" / w_path.name,
+                repo_root / w_path,
+            ):
+                if cand.exists():
+                    return str(cand)
+        try:
+            from dinodental.utils.hf_hub import download_checkpoint
+
+            return str(download_checkpoint(f"sam/{w_path.name}", force_download=force_hf))
+        except Exception:
+            return str(self.weights)
 
     def _load(self):
         if self._is_loaded:
@@ -89,16 +95,23 @@ class SamToothSegmenter:
                 except Exception as e:
                     print(f"[!] Notice: Could not load via segment_anything_hq ({e}). Trying Ultralytics SAM...")
 
-            # 2. Try Ultralytics SAM (sam_b.pt, mobile_sam.pt, sam2.1_t.pt, custom SAM2 ckpts)
+            # 2. Try Ultralytics SAM (auto-fallback to Hugging Face Hub if local load fails)
             if self._sam is None:
                 try:
                     self._sam = load_ultralytics_sam(resolved_weights)
                     self._mode = "ultralytics"
                     print(f"[+] Loaded Ultralytics SAM ({resolved_weights}) on {self._resolved_device()}.")
                 except Exception as e:
-                    print(f"[!] Warning: Could not initialize SAM ({resolved_weights}): {e}")
-                    self._sam = None
-                    self._mode = "fallback"
+                    print(f"[!] Local SAM load issue ({e}); retrying from Hugging Face Hub...")
+                    try:
+                        hf_weights = self._resolved_weights_path(force_hf=True)
+                        self._sam = load_ultralytics_sam(hf_weights)
+                        self._mode = "ultralytics"
+                        print(f"[+] Loaded Ultralytics SAM from HF ({hf_weights}) on {self._resolved_device()}.")
+                    except Exception as e2:
+                        print(f"[!] Warning: Could not initialize SAM ({resolved_weights}): {e2}")
+                        self._sam = None
+                        self._mode = "fallback"
         else:
             self._mode = "fallback"
 
