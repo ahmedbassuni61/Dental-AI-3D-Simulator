@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python&logoColor=white)]()
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C?logo=pytorch&logoColor=white)]()
-[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Weights-DinoDental-FFD21E)](https://huggingface.co/ahmedbassuni61/DinoDental)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Weights-Dental--AI--3D--Simulator-FFD21E)](https://huggingface.co/ahmedbassuni61/Dental-AI-3D-Simulator)
 [![Mean DSC](https://img.shields.io/badge/Unified%20MoLoRA-94.62%25%20DSC-10B981)]()
 [![GitHub](https://img.shields.io/badge/GitHub-Dental--AI--3D--Simulator-181717?logo=github)](https://github.com/ahmedbassuni61/Dental-AI-3D-Simulator)
 
@@ -122,7 +122,7 @@ pip install -r dinov3_environment_requirements.txt
 pip install -e .
 ```
 
-> Model checkpoints download automatically from [Hugging Face (`ahmedbassuni61/DinoDental`)](https://huggingface.co/ahmedbassuni61/DinoDental) on first run. See [`weights/README.md`](weights/README.md) for manual setup.
+> Model checkpoints download automatically from [Hugging Face (`ahmedbassuni61/Dental-AI-3D-Simulator`)](https://huggingface.co/ahmedbassuni61/Dental-AI-3D-Simulator) on first run. See [`weights/README.md`](weights/README.md) for manual setup.
 
 ### 2. Launch the Gradio Simulator
 

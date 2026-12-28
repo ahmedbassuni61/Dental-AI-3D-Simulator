@@ -31,7 +31,7 @@ class CariesDinoV3Detector:
         checkpoint_path: str | Path | None = None,
         device: str = "cuda:0",
         score_thr: float = 0.25,
-        hf_repo: str = "ahmedbassuni61/DinoDental",
+        hf_repo: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
         env_python: str | Path | None = None,
     ):
         self.device = device

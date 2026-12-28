@@ -90,7 +90,7 @@ class YoloToothDetector:
     @classmethod
     def from_hf_views(
         cls,
-        repo_id: str = "ahmedbassuni61/DinoDental",
+        repo_id: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
         subfolder: str = "yolo26n_views",
         device: str | int = "cpu",
         conf: float = 0.25,
@@ -122,7 +122,7 @@ class YoloToothDetector:
         imgsz: int = 1024,
         apply_fdi_postprocessing: bool = True,
         search_roots: Sequence[str | Path] | None = None,
-        repo_id: str = "ahmedbassuni61/DinoDental",
+        repo_id: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
         revision: str = "main",
     ) -> YoloToothDetector:
         """Load unified 32-class MoLoRA FDI detector (Stage 2 champion checkpoint first).
@@ -194,7 +194,7 @@ class YoloToothDetector:
     def from_yolo26m_views(
         cls,
         views: tuple[str, ...] = ("front", "upper", "lower"),
-        repo_id: str = "ahmedbassuni61/DinoDental",
+        repo_id: str = "ahmedbassuni61/Dental-AI-3D-Simulator",
         subfolder: str = "yolo26m_views",
         device: str | int = "cpu",
         conf: float = 0.15,

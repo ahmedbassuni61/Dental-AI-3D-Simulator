@@ -187,11 +187,11 @@ class TeethSAMInferenceEngine:
             if c.exists():
                 return c
 
-        # Optional Hugging Face Hub fallback if hosted under ahmedbassuni61/DinoDental
+        # Optional Hugging Face Hub fallback if hosted under ahmedbassuni61/Dental-AI-3D-Simulator
         try:
             from huggingface_hub import HfApi, hf_hub_download
 
-            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/DinoDental")
+            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
             files = set(HfApi().list_repo_files(repo_id=repo_id))
             for remote_name in ("teethsam_3d/best.pth", "teethsam_3d/teethsam.pth"):
                 if remote_name in files:
@@ -229,7 +229,7 @@ class TeethSAMInferenceEngine:
         try:
             from huggingface_hub import HfApi, hf_hub_download
 
-            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/DinoDental")
+            repo_id = os.environ.get("DINODENTAL_HF_REPO", "ahmedbassuni61/Dental-AI-3D-Simulator")
             files = set(HfApi().list_repo_files(repo_id=repo_id))
             for remote_name in ("sam/sam2.1_hiera_large.pt", "teethsam_3d/sam2.1_hiera_large.pt"):
                 if remote_name in files:

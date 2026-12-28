@@ -26,24 +26,19 @@ weights/
 You do **not** need to manually download weights to run DinoDental:
 - All models automatically search this `weights/` directory first.
 - If a checkpoint is missing locally, `dinodental` automatically downloads and caches the champion weights from the official repository:
-  👉 **Hugging Face Hub:** [`ahmedbassuni61/DinoDental`](https://huggingface.co/ahmedbassuni61/DinoDental)
+  👉 **Hugging Face Hub:** [`ahmedbassuni61/Dental-AI-3D-Simulator`](https://huggingface.co/ahmedbassuni61/Dental-AI-3D-Simulator)
 
 ## Manual Download (HPC or Offline Environments)
 
 If working in an offline environment (such as an air-gapped compute node):
 ```bash
-# Download Champion Unified 32-Class MoLoRA Detector (Recommended)
-huggingface-cli download ahmedbassuni61/DinoDental molora/stage2_unfrozen/best.pt --local-dir weights/molora
+# Download all 2D + 3D weights into weights/
+huggingface-cli download ahmedbassuni61/Dental-AI-3D-Simulator \
+  molora/best.pt sam/mobile_sam.pt sam/sam2.1_hiera_large.pt \
+  dinov3b_caries/best.pt teethsam_3d/best.pth teethland/landmarks.ckpt \
+  --local-dir weights
 
-# Download MobileSAM Segmenter
-huggingface-cli download ahmedbassuni61/DinoDental sam/mobile_sam.pt --local-dir weights/sam
-
-# Download DINOv3 Caries Detector
-huggingface-cli download ahmedbassuni61/DinoDental dinov3b_caries/best.pt --local-dir weights/dinov3_caries
-
-# (Optional / Legacy) Download Disjoint YOLO view models & View Classifier
-huggingface-cli download ahmedbassuni61/DinoDental yolo26m_views/front/best.pt --local-dir weights/yolo_views/front
-huggingface-cli download ahmedbassuni61/DinoDental yolo26m_views/lower/best.pt --local-dir weights/yolo_views/lower
-huggingface-cli download ahmedbassuni61/DinoDental yolo26m_views/upper/best.pt --local-dir weights/yolo_views/upper
-huggingface-cli download ahmedbassuni61/DinoDental view.pt --local-dir weights/view_classifier
+# Download 3-layer ToothFairy3 templates (96 STLs + metadata)
+huggingface-cli download ahmedbassuni61/Dental-AI-3D-Simulator \
+  --include "toothfairy3_templates/*" --local-dir .
 ```
