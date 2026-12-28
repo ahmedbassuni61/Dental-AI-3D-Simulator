@@ -133,48 +133,86 @@ class CariesDinoV3Detector:
                     if pts:
                         return pts[0]
 
+        target_norm = target.replace("\\", "/").lstrip("./")
+
+        # Local Hugging Face Hub cache lookup (works offline or when HF_TOKEN is expired)
+        def _find_in_hf_cache() -> Path | None:
+            cand_names = [target_norm] if target_norm else []
+            for default_name in ("caries/best.pt", "dinov3b_caries/best.pt"):
+                if default_name not in cand_names:
+                    cand_names.append(default_name)
+            try:
+                from huggingface_hub import try_to_load_from_cache
+                for fn in cand_names:
+                    cached = try_to_load_from_cache(repo_id=self.hf_repo, filename=fn)
+                    if isinstance(cached, str) and Path(cached).exists():
+                        return Path(cached)
+            except Exception:
+                pass
+            hub_dir = Path(os.environ.get("HF_HUB_CACHE") or (Path.home() / ".cache" / "huggingface" / "hub"))
+            snap_root = hub_dir / f"models--{self.hf_repo.replace('/', '--')}" / "snapshots"
+            if snap_root.exists():
+                snaps = sorted((p for p in snap_root.iterdir() if p.is_dir()), key=os.path.getmtime, reverse=True)
+                for snap in snaps:
+                    for fn in cand_names:
+                        p_cand = snap / fn
+                        if p_cand.exists():
+                            return p_cand
+            return None
+
+        cached_ckpt = _find_in_hf_cache()
+        if cached_ckpt is not None:
+            print(f"[CariesDinoV3Detector] Using cached Hugging Face weights: {cached_ckpt}")
+            return cached_ckpt
+
         token = self._resolve_hf_token()
-        try:
-            from huggingface_hub import HfApi, hf_hub_download
-            api = HfApi(token=token)
-            files = api.list_repo_files(repo_id=self.hf_repo)
+        tokens_to_try: list[Any] = [token, False] if token else [False]
+        last_err: Exception | None = None
+        for tok in tokens_to_try:
+            try:
+                from huggingface_hub import HfApi, hf_hub_download
+                api = HfApi(token=tok)
+                files = api.list_repo_files(repo_id=self.hf_repo)
 
-            match = None
-            target_norm = target.replace("\\", "/").lstrip("./")
-            if target_norm:
-                if target_norm in files:
-                    match = target_norm
-                elif "/" in target_norm:
-                    suffix = f"/{target_norm}"
-                    match = next((f for f in files if f == target_norm or f.endswith(suffix)), None)
-                else:
-                    match = next((f for f in files if Path(f).name == target_norm), None)
+                match = None
+                if target_norm:
+                    if target_norm in files:
+                        match = target_norm
+                    elif "/" in target_norm:
+                        suffix = f"/{target_norm}"
+                        match = next((f for f in files if f == target_norm or f.endswith(suffix)), None)
+                    else:
+                        match = next((f for f in files if Path(f).name == target_norm), None)
 
-            if not match:
-                def get_epoch_num(fn: str) -> int:
-                    m = re.search(r"epoch_(\d+)", fn)
-                    return int(m.group(1)) if m else -1
+                if not match:
+                    def get_epoch_num(fn: str) -> int:
+                        m = re.search(r"epoch_(\d+)", fn)
+                        return int(m.group(1)) if m else -1
 
-                if "caries/best.pt" in files:
-                    match = "caries/best.pt"
-                elif "dinov3b_caries/best.pt" in files:
-                    match = "dinov3b_caries/best.pt"
-                elif "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
-                    match = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
-                else:
-                    caries_candidates = [
-                        f for f in files
-                        if ("caries" in f.lower() or "dinov3" in f.lower())
-                        and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
-                    ]
-                    match = max(caries_candidates, key=get_epoch_num) if caries_candidates else None
+                    if "caries/best.pt" in files:
+                        match = "caries/best.pt"
+                    elif "dinov3b_caries/best.pt" in files:
+                        match = "dinov3b_caries/best.pt"
+                    elif "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth" in files:
+                        match = "dinov3b_caries_zenodo/best_coco_bbox_mAP_epoch_12.pth"
+                    else:
+                        caries_candidates = [
+                            f for f in files
+                            if ("caries" in f.lower() or "dinov3" in f.lower())
+                            and ("best" in f.lower() or f.endswith(".pth") or f.endswith(".pt"))
+                        ]
+                        match = max(caries_candidates, key=get_epoch_num) if caries_candidates else None
 
-            if match:
-                print(f"[CariesDinoV3Detector] Downloading champion weights from Hugging Face: {self.hf_repo}/{match}...")
-                dl = hf_hub_download(repo_id=self.hf_repo, filename=match, token=token)
-                return Path(dl)
-        except Exception as e:
-            print(f"[!] Hugging Face checkpoint resolution notice: {e}")
+                if match:
+                    print(f"[CariesDinoV3Detector] Downloading champion weights from Hugging Face: {self.hf_repo}/{match}...")
+                    dl = hf_hub_download(repo_id=self.hf_repo, filename=match, token=tok)
+                    return Path(dl)
+            except Exception as e:
+                last_err = e
+                continue
+
+        if last_err is not None:
+            print(f"[!] Hugging Face checkpoint resolution notice: {last_err}")
 
         return Path(checkpoint_arg or "dinov3b_caries/best.pt")
 
