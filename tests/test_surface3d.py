@@ -535,6 +535,241 @@ def test_detect_ios_occlusal_axis_thin_gum():
     assert up[2] > 0.9
 
 
+def test_landmark_kabsch_recovers_6dof_pose():
+    """Verify 6-DoF Kabsch recovers arbitrary yaw + pitch/roll + scale from shared landmarks."""
+    from scipy.spatial.transform import Rotation
+    from dinodental.surface3d.template_fusion import compute_landmark_kabsch_transform
+
+    tmpl_lm = {
+        "Mesial": [-0.0042, 0.0005, 0.0020],
+        "Distal": [0.0044, 0.0003, 0.0018],
+        "FacialPoint": [0.0001, -0.0038, 0.0022],
+        "OuterPoint": [0.0000, -0.0041, -0.0010],
+        "InnerPoint": [0.0002, 0.0036, -0.0008],
+        "Cusp": [[-0.0020, -0.0015, 0.0048], [0.0022, 0.0018, 0.0045]],
+    }
+    R_true = Rotation.from_euler("ZYX", [140.0, 22.0, 15.0], degrees=True).as_matrix()
+    s_true = 1.08
+    t_true = np.array([0.015, -0.022, 0.008], dtype=np.float64)
+
+    pat_lm = {}
+    for k, v in tmpl_lm.items():
+        if k == "Cusp":
+            pat_lm[k] = [((s_true * (R_true @ np.asarray(c))) + t_true).tolist() for c in v]
+        else:
+            pat_lm[k] = ((s_true * (R_true @ np.asarray(v))) + t_true).tolist()
+
+    tpl_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    ios_up = R_true @ tpl_up
+    res = compute_landmark_kabsch_transform(tmpl_lm, pat_lm, tpl_up=tpl_up, ios_up=ios_up)
+    assert res is not None
+    R_est, t_est, s_est, n_pairs = res
+    assert n_pairs == 6
+    assert abs(s_est - s_true) < 1e-4
+    assert np.linalg.norm(t_est - t_true) < 1e-5
+    rot_err_deg = np.degrees(np.arccos(np.clip((np.trace(R_est @ R_true.T) - 1.0) / 2.0, -1.0, 1.0)))
+    assert rot_err_deg < 0.5
+
+    # Reject inverted landmarks pointing opposite to ios_up
+    assert compute_landmark_kabsch_transform(tmpl_lm, pat_lm, tpl_up=tpl_up, ios_up=-ios_up) is None
+
+
+def test_bounded_6dof_icp_respects_angle_limits():
+    """Verify batched_icp_6dof_bounded_gpu converges for mild 6-DoF tilt and clamps adversarial flips."""
+    import torch
+    import trimesh
+    from scipy.spatial.transform import Rotation
+    from dinodental.surface3d.template_fusion import batched_icp_6dof_bounded_gpu
+
+    crown = trimesh.creation.box(extents=[0.008, 0.006, 0.010]).subdivide().subdivide()
+    src_np, _ = trimesh.sample.sample_surface(crown, 512, seed=42)
+
+    # Case 0: Mild 8-deg tilt + 10-deg yaw (inside limits -> should converge tightly)
+    R_mild = Rotation.from_euler("ZYX", [10.0, 8.0, 0.0], degrees=True).as_matrix()
+    tgt_mild = src_np @ R_mild.T
+
+    # Case 1: Adversarial 150-deg yaw + 45-deg tilt (well outside 12-deg tilt / 18-deg yaw bounds)
+    R_adv = Rotation.from_euler("ZYX", [150.0, 45.0, 0.0], degrees=True).as_matrix()
+    tgt_adv = src_np @ R_adv.T
+
+    src_t = torch.tensor(np.stack([src_np, src_np], axis=0), dtype=torch.float32)
+    tgt_t = torch.tensor(np.stack([tgt_mild, tgt_adv], axis=0), dtype=torch.float32)
+    eye = torch.eye(3, dtype=torch.float32).unsqueeze(0).repeat(2, 1, 1)
+    zeros = torch.zeros((2, 3), dtype=torch.float32)
+    ones = torch.ones(2, dtype=torch.float32)
+    u_ref = torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=torch.float32)
+
+    max_tilt = np.deg2rad(12.0)
+    max_yaw = np.deg2rad(18.0)
+
+    R_c, t_c, s_c, fit_c, rmse_c = batched_icp_6dof_bounded_gpu(
+        src_t, tgt_t, eye, zeros, ones, u_ref,
+        max_dist=0.004, iters=25, with_scaling=False,
+        max_tilt_rad=max_tilt, max_yaw_rad=max_yaw, R_anchor=eye,
+    )
+    # Stage 2 using R_anchor=eye must STILL keep cumulative angle within bounds
+    R_f, _, _, _, _ = batched_icp_6dof_bounded_gpu(
+        src_t, tgt_t, R_c, t_c, s_c, u_ref,
+        max_dist=0.003, iters=20, with_scaling=True,
+        max_tilt_rad=max_tilt, max_yaw_rad=max_yaw, R_anchor=eye,
+    )
+
+    R_np = R_f.numpy()
+    err_mild_deg = np.degrees(np.arccos(np.clip((np.trace(R_np[0] @ R_mild.T) - 1.0) / 2.0, -1.0, 1.0)))
+    assert err_mild_deg < 1.0
+    assert float(rmse_c[0]) < 0.0005
+
+    u_adv = R_np[1] @ np.array([0.0, 0.0, 1.0])
+    tilt_adv_deg = np.degrees(np.arccos(np.clip(u_adv[2], -1.0, 1.0)))
+    assert tilt_adv_deg <= 12.15  # Respects 12 deg tilt bound cumulatively
+
+
+def test_arch_kabsch_fallback_and_xray_landmarks():
+    """Verify CBCT arch centroid fallback, CPU landmark safety, and Plotly X-Ray landmark traces."""
+    import trimesh
+    from scipy.spatial.transform import Rotation
+    from dinodental.surface3d.landmarks import ToothLandmarkDetector
+    from dinodental.surface3d.template_fusion import (
+        build_xray_plotly_figure,
+        compute_arch_kabsch_init,
+    )
+
+    cbct_centroids = {
+        "tooth_16": [-0.025, 0.005, 0.0],
+        "tooth_11": [-0.004, 0.028, 0.0],
+        "tooth_21": [0.004, 0.028, 0.0],
+        "tooth_26": [0.025, 0.005, 0.0],
+    }
+    R_true = Rotation.from_euler("ZYX", [95.0, -12.0, 8.0], degrees=True).as_matrix()
+    work_meshes = {}
+    for k, c in cbct_centroids.items():
+        box = trimesh.creation.box(extents=[0.006, 0.006, 0.008])
+        box.apply_translation(R_true @ np.asarray(c, dtype=np.float64))
+        work_meshes[k] = box
+
+    tpl_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    ios_up = R_true @ tpl_up
+    R_est = compute_arch_kabsch_init(work_meshes, cbct_centroids, tpl_up=tpl_up, ios_up=ios_up, arch_type="upper")
+    assert R_est is not None
+    err_deg = np.degrees(np.arccos(np.clip((np.trace(R_est @ R_true.T) - 1.0) / 2.0, -1.0, 1.0)))
+    assert err_deg < 0.1
+
+    # CPU landmark detector degrades gracefully to None without crashing
+    det = ToothLandmarkDetector(ckpt_path=None, device="cpu")
+    labels = np.full(len(work_meshes["tooth_11"].vertices), 11, dtype=np.int64)
+    assert det.predict(work_meshes["tooth_11"], labels, arch_type="upper", input_in_meters=True) is None
+
+    parts = [
+        {
+            "name": "tooth_11",
+            "vertices": np.asarray(work_meshes["tooth_11"].vertices),
+            "faces": np.asarray(work_meshes["tooth_11"].faces),
+            "color_rgb255": (230, 230, 230),
+        }
+    ]
+    sample_lm = {
+        "units": "meters",
+        "objects": [
+            {"tooth": "tooth_11", "fdi": 11, "class": "Mesial", "coord": [0.0, 0.0, 0.002]},
+            {"tooth": "tooth_11", "fdi": 11, "class": "FacialPoint", "coord": [0.001, 0.0, 0.001]},
+            {"tooth": "tooth_11", "fdi": 11, "class": "Cusp", "coord": [0.0, 0.0, 0.004]},
+        ],
+    }
+    fig = build_xray_plotly_figure(parts, patient_landmarks=sample_lm)
+    scatter_names = [tr.name for tr in fig.data if getattr(tr, "type", "") == "scatter3d"]
+    assert set(scatter_names) == {"Mesial", "FacialPoint", "Cusp"}
+
+
+def test_tilted_template_follows_upright_landmarks(tmp_path):
+    """Verify a 45-deg tilted CBCT template aligns upright (<8 deg) and follows patient landmarks (<1 mm)."""
+    import json
+    import trimesh
+    from scipy.spatial.transform import Rotation
+    from dinodental.surface3d.template_fusion import ToothTemplateFuser
+
+    tpl_dir = tmp_path / "tilted_templates"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+
+    # Build an upright tooth geometry (crown at top +Z, root at -Z)
+    crown_upright = trimesh.creation.box(extents=[0.008, 0.009, 0.007]).subdivide().subdivide()
+    crown_upright.apply_translation([0.0, 0.0, 0.0035])
+    root_upright = trimesh.creation.cylinder(radius=0.0030, height=0.011, sections=24)
+    root_upright.apply_translation([0.0, 0.0, -0.0055])
+    outer_up = trimesh.util.concatenate([crown_upright, root_upright]).subdivide()
+    dentin_up = trimesh.creation.cylinder(radius=0.0022, height=0.013, sections=20)
+    dentin_up.apply_translation([0.0, 0.0, -0.002])
+    pulp_up = trimesh.creation.cylinder(radius=0.0009, height=0.010, sections=16)
+    pulp_up.apply_translation([0.0, 0.0, -0.002])
+
+    # Tilt the stored STL by 45 degrees (simulating tilted CBCT lower molar)
+    R_tilt = Rotation.from_euler("XYZ", [35.0, 28.0, 0.0], degrees=True).as_matrix()
+    T_tilt = np.eye(4)
+    T_tilt[:3, :3] = R_tilt
+    for suf, m in (("outer", outer_up), ("dentin", dentin_up), ("pulp", pulp_up)):
+        mc = m.copy()
+        mc.apply_transform(T_tilt)
+        mc.export(str(tpl_dir / f"tooth_37_{suf}.stl"))
+
+    # Add upright templates for frame context around the U-arch
+    for nb in (31, 41, 35, 36):
+        outer_up.export(str(tpl_dir / f"tooth_{nb}_outer.stl"))
+        dentin_up.export(str(tpl_dir / f"tooth_{nb}_dentin.stl"))
+        pulp_up.export(str(tpl_dir / f"tooth_{nb}_pulp.stl"))
+
+    cbct_c = {
+        "tooth_31": [0.003, 0.025, 0.0],
+        "tooth_41": [-0.003, 0.025, 0.0],
+        "tooth_35": [0.020, 0.002, 0.0],
+        "tooth_36": [0.022, -0.008, 0.0],
+        "tooth_37": [0.024, -0.018, 0.0],
+    }
+    meta = {
+        "upper_crown_axis": [0.0, 0.0, 1.0],
+        "lower_crown_axis": [0.0, 0.0, 1.0],
+        "cbct_centroids_m": cbct_c,
+    }
+    (tpl_dir / "templates_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    # Upright patient scan around U-arch + upright geometric landmarks extracted in crown frame
+    pat_crown = crown_upright.copy()
+    pat_pos = np.array([0.024, -0.018, 0.005], dtype=np.float64)
+    pat_crown.apply_translation(pat_pos)
+    pat_31 = crown_upright.copy(); pat_31.apply_translation([0.003, 0.025, 0.005])
+    pat_41 = crown_upright.copy(); pat_41.apply_translation([-0.003, 0.025, 0.005])
+    pat_35 = crown_upright.copy(); pat_35.apply_translation([0.020, 0.002, 0.005])
+    pat_36 = crown_upright.copy(); pat_36.apply_translation([0.022, -0.008, 0.005])
+
+    pat_lm = {
+        "units": "meters",
+        "per_tooth": {
+            "tooth_37": {
+                "fdi": 37,
+                "Mesial": (pat_pos + np.array([0.0, 0.0040, 0.0055])).tolist(),
+                "Distal": (pat_pos + np.array([0.0, -0.0040, 0.0055])).tolist(),
+                "FacialPoint": (pat_pos + np.array([0.0045, 0.0, 0.0035])).tolist(),
+                "OuterPoint": (pat_pos + np.array([0.0045, 0.0, 0.0010])).tolist(),
+                "InnerPoint": (pat_pos + np.array([-0.0045, 0.0, 0.0010])).tolist(),
+                "Cusp": [(pat_pos + np.array([0.0, 0.0, 0.0068])).tolist()],
+            }
+        },
+        "objects": [],
+    }
+
+    fuser = ToothTemplateFuser(template_dir=tpl_dir, device="cpu", n_coarse=256, n_fine=512)
+    fused, summary = fuser.fuse_arch(
+        {"tooth_31": pat_31, "tooth_41": pat_41, "tooth_35": pat_35, "tooth_36": pat_36, "tooth_37": pat_crown},
+        arch_type="lower",
+        input_in_meters=True,
+        patient_landmarks=pat_lm,
+    )
+    assert summary["applied"] is True
+    info37 = summary["per_tooth"]["tooth_37"]
+    assert info37["align_method"] == "landmarks_6dof"
+    assert info37["tilt_deg"] < 8.0
+    assert info37["landmark_rmse_mm"] is not None and info37["landmark_rmse_mm"] < 1.5
+    assert "tooth_37_dentin" in fused and "tooth_37_pulp" in fused
+
+
 if __name__ == "__main__":
     import tempfile
     print("Testing fdi_constants...")

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 import torch
 import trimesh
 
@@ -58,11 +59,23 @@ def fast_submesh(mesh: trimesh.Trimesh, face_mask: np.ndarray) -> trimesh.Trimes
     return trimesh.Trimesh(vertices=mesh.vertices[uniq], faces=inv.reshape(-1, 3), process=False)
 
 
+def _safe_centroid(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Return finite geometric centroid even for open/zero-volume meshes where `mesh.centroid` can NaN."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(verts) == 0:
+        return np.zeros(3, dtype=np.float64)
+    if mesh.is_watertight and abs(float(mesh.volume)) > 1e-12:
+        c = np.asarray(mesh.centroid, dtype=np.float64)
+        if np.all(np.isfinite(c)):
+            return c
+    return verts.mean(axis=0)
+
+
 def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
     fn = np.asarray(mesh.face_normals, dtype=np.float64).copy()
     if len(fn) == 0:
         return fn
-    check = float(np.mean(np.sum((mesh.triangles_center - mesh.centroid) * fn, axis=1)))
+    check = float(np.mean(np.sum((mesh.triangles_center - _safe_centroid(mesh)) * fn, axis=1)))
     if check < 0.0:
         fn = -fn
 
@@ -212,11 +225,23 @@ def detect_ios_occlusal_axis(scan_meshes: dict[str, trimesh.Trimesh]) -> np.ndar
         centroids = np.array([m.centroid for m in tooth_meshes], dtype=np.float64)
         teeth_mid = centroids.mean(axis=0)
         centered = centroids - teeth_mid
-        _, _, vh = np.linalg.svd(centered, full_matrices=False)
-        up = vh[-1]
-        up = up / max(float(np.linalg.norm(up)), 1e-12)
+        _, sv, vh = np.linalg.svd(centered, full_matrices=False)
+        line_axis = vh[0] / max(float(np.linalg.norm(vh[0])), 1e-12)
 
         gum = scan_meshes.get("gum_00")
+        # Guard degenerate rank-1 (nearly collinear) tooth arrangements (e.g. anterior-only segments)
+        if len(sv) >= 2 and float(sv[1]) >= 0.08 * max(float(sv[0]), 1e-12):
+            up = vh[-1]
+        elif gum is not None and len(gum.vertices) > 0:
+            raw_dir = teeth_mid - np.asarray(gum.centroid, dtype=np.float64)
+            raw_dir = raw_dir - np.dot(raw_dir, line_axis) * line_axis
+            up = raw_dir if float(np.linalg.norm(raw_dir)) > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            raw_dir = np.mean([_outward_face_normals(m).mean(axis=0) for m in tooth_meshes if len(m.faces) > 0], axis=0)
+            raw_dir = raw_dir - np.dot(raw_dir, line_axis) * line_axis
+            up = raw_dir if float(np.linalg.norm(raw_dir)) > 1e-6 else vh[-1]
+        up = up / max(float(np.linalg.norm(up)), 1e-12)
+
         if gum is not None and len(gum.vertices) > 0:
             from scipy.spatial import cKDTree
 
@@ -333,6 +358,565 @@ def rotation_between_vectors(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     s = float(np.linalg.norm(v))
     vx = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]], dtype=np.float64)
     return np.eye(3, dtype=np.float64) + vx + (vx @ vx) * ((1.0 - dot) / (s * s))
+
+
+def _kabsch_3d(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    with_scaling: bool = False,
+    scale_bounds: tuple[float, float] = (0.75, 1.30),
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Compute proper (det=+1) Kabsch/Umeyama transform mapping `src_pts -> dst_pts`."""
+    if len(src_pts) < 3 or len(dst_pts) != len(src_pts):
+        return None
+    mu_s = src_pts.mean(axis=0)
+    mu_d = dst_pts.mean(axis=0)
+    sc = src_pts - mu_s
+    dc = dst_pts - mu_d
+    s_var = float(np.sum(sc * sc))
+    if s_var < 1e-10:
+        return None
+    sv = np.linalg.svd(sc, compute_uv=False)
+    if len(sv) < 2 or float(sv[1]) < 1e-5:
+        return None
+
+    H = dc.T @ sc
+    U, _, Vt = np.linalg.svd(H)
+    d = 1.0 if float(np.linalg.det(U @ Vt)) >= 0.0 else -1.0
+    R = U @ np.diag([1.0, 1.0, d]) @ Vt
+
+    if with_scaling:
+        sc_rot = sc @ R.T
+        s_raw = float(np.sum(sc_rot * dc) / max(s_var, 1e-12))
+        s = float(np.clip(s_raw, scale_bounds[0], scale_bounds[1]))
+    else:
+        s = 1.0
+
+    t = mu_d - s * (R @ mu_s)
+    return R, t, s
+
+
+def _compute_template_anatomical_frame(
+    tpl_outer: trimesh.Trimesh,
+    tooth_name: str,
+    cbct_centroids_m: dict[str, list[float]] | None,
+    arch_crown_axis: np.ndarray,
+    crown_slice_ratio: float = 0.45,
+) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any] | None]:
+    """Extract a template's true crown-to-root axis `u_tpl`, orthonormal frame `F_tpl`, and crown landmarks."""
+    u_arch = np.asarray(arch_crown_axis, dtype=np.float64)
+    u_arch = u_arch / max(float(np.linalg.norm(u_arch)), 1e-12)
+    v = np.asarray(tpl_outer.vertices, dtype=np.float64)
+    if len(v) < 20:
+        return u_arch, None, None
+
+    u_tpl = u_arch.copy()
+    for _ in range(6):
+        h = v @ u_tpl
+        if float(h.max() - h.min()) < 1e-4:
+            break
+        top = v[h >= np.percentile(h, 72)].mean(axis=0)
+        bot = v[h <= np.percentile(h, 28)].mean(axis=0)
+        diff = top - bot
+        nrm = float(np.linalg.norm(diff))
+        if nrm > 1e-4:
+            u_cand = diff / nrm
+            if float(np.dot(u_cand, u_arch)) > 0.2:
+                u_tpl = u_cand
+
+    if not cbct_centroids_m or tooth_name not in cbct_centroids_m:
+        return u_tpl, None, None
+
+    try:
+        fdi = int(tooth_name.split("_")[1])
+    except (IndexError, ValueError):
+        return u_tpl, None, None
+    q, t = fdi // 10, fdi % 10
+    jaw_prefixes = ("tooth_1", "tooth_2") if fdi < 30 else ("tooth_3", "tooth_4")
+    jaw_pts = [
+        np.asarray(val, dtype=np.float64)
+        for k, val in cbct_centroids_m.items()
+        if k.startswith(jaw_prefixes)
+    ]
+    if len(jaw_pts) < 3:
+        return u_tpl, None, None
+    arch_center = np.mean(np.stack(jaw_pts, axis=0), axis=0)
+    c_me = np.asarray(cbct_centroids_m[tooth_name], dtype=np.float64)
+
+    c_prev = cbct_centroids_m.get(f"tooth_{q}{t - 1}")
+    c_next = cbct_centroids_m.get(f"tooth_{q}{t + 1}")
+    if c_prev is not None and c_next is not None:
+        md_raw = np.asarray(c_next, dtype=np.float64) - np.asarray(c_prev, dtype=np.float64)
+    elif c_next is not None:
+        md_raw = np.asarray(c_next, dtype=np.float64) - c_me
+    elif c_prev is not None:
+        md_raw = c_me - np.asarray(c_prev, dtype=np.float64)
+    else:
+        return u_tpl, None, None
+
+    md = md_raw - np.dot(md_raw, u_tpl) * u_tpl
+    md_nrm = float(np.linalg.norm(md))
+    if md_nrm < 1e-6:
+        return u_tpl, None, None
+    md_tpl = md / md_nrm
+
+    bl = np.cross(u_tpl, md_tpl)
+    if float(np.dot(bl, c_me - arch_center)) < 0.0:
+        bl = -bl
+    bl_nrm = float(np.linalg.norm(bl))
+    if bl_nrm < 1e-6:
+        return u_tpl, None, None
+    bl_tpl = bl / bl_nrm
+    F_tpl = np.column_stack([md_tpl, bl_tpl, u_tpl])
+
+    # Extract clean geometric crown landmarks on the true crown slice along u_tpl
+    h = v @ u_tpl
+    h_max = float(h.max())
+    h_min = float(h.min())
+    crown = v[h >= (h_max - float(crown_slice_ratio) * (h_max - h_min))]
+    if len(crown) < 30:
+        crown = v
+
+    ch = crown @ u_tpl
+    ch0, ch1 = float(ch.min()), float(ch.max())
+    ch_n = (ch - ch0) / max(ch1 - ch0, 1e-8)
+    cmd = crown @ md_tpl
+    cbl = crown @ bl_tpl
+
+    def _pick(band_mask: np.ndarray, score: np.ndarray) -> list[float]:
+        pts_sub = crown[band_mask] if np.any(band_mask) else crown
+        sc_sub = score[band_mask] if np.any(band_mask) else score
+        k = max(1, min(15, len(pts_sub) // 20))
+        top_idx = np.argpartition(sc_sub, -k)[-k:]
+        return [float(x) for x in pts_sub[top_idx].mean(axis=0)]
+
+    occ_mask = ch_n >= 0.88
+    occ_pts = crown[occ_mask] if np.any(occ_mask) else crown[np.argmax(ch_n)][None, :]
+    L_tpl: dict[str, Any] = {
+        "fdi": fdi,
+        "Mesial": _pick((ch_n >= 0.55) & (ch_n <= 0.88), -cmd),
+        "Distal": _pick((ch_n >= 0.55) & (ch_n <= 0.88), cmd),
+        "FacialPoint": _pick((ch_n >= 0.35) & (ch_n <= 0.65), cbl),
+        "OuterPoint": _pick((ch_n >= 0.05) & (ch_n <= 0.25), cbl),
+        "InnerPoint": _pick((ch_n >= 0.05) & (ch_n <= 0.25), -cbl),
+        "Cusp": [[float(x) for x in occ_pts.mean(axis=0)]],
+    }
+    return u_tpl, F_tpl, L_tpl
+
+
+def _clamp_axis_tilt(u_cand: np.ndarray, u_ref: np.ndarray, max_tilt_deg: float) -> np.ndarray:
+    """Clamp unit vector `u_cand` to lie within `max_tilt_deg` of `u_ref`, preserving azimuth."""
+    u = np.asarray(u_cand, dtype=np.float64)
+    r = np.asarray(u_ref, dtype=np.float64)
+    u = u / max(float(np.linalg.norm(u)), 1e-12)
+    r = r / max(float(np.linalg.norm(r)), 1e-12)
+    min_cos = float(np.cos(np.deg2rad(max_tilt_deg)))
+    dot = float(np.dot(u, r))
+    if dot >= min_cos:
+        return u
+    perp = u - dot * r
+    p_nrm = float(np.linalg.norm(perp))
+    if p_nrm < 1e-8:
+        return r
+    return min_cos * r + float(np.sin(np.deg2rad(max_tilt_deg))) * (perp / p_nrm)
+
+
+def _build_patient_landmark_frame(
+    pat_lm: dict[str, Any],
+    ios_mesh: trimesh.Trimesh,
+    ios_up: np.ndarray,
+    arch_center: np.ndarray | None,
+    det_target: float = 1.0,
+    max_tilt_deg: float = 28.0,
+) -> np.ndarray | None:
+    """Build patient tooth orthonormal frame `[md_pat, bl_pat, u_pat]` from detected landmarks."""
+    u_ref = np.asarray(ios_up, dtype=np.float64)
+    u_ref = u_ref / max(float(np.linalg.norm(u_ref)), 1e-12)
+    crown_c = np.asarray(ios_mesh.vertices.mean(axis=0), dtype=np.float64) if len(ios_mesh.vertices) > 0 else np.zeros(3)
+    outward_hint = (crown_c - arch_center) if arch_center is not None else np.zeros(3)
+
+    md_raw = None
+    if "Mesial" in pat_lm and "Distal" in pat_lm:
+        md_raw = np.asarray(pat_lm["Distal"], dtype=np.float64) - np.asarray(pat_lm["Mesial"], dtype=np.float64)
+        if float(np.linalg.norm(md_raw)) < 1e-4:
+            md_raw = None
+
+    bl_raw = None
+    if "OuterPoint" in pat_lm and "InnerPoint" in pat_lm:
+        bl_raw = np.asarray(pat_lm["OuterPoint"], dtype=np.float64) - np.asarray(pat_lm["InnerPoint"], dtype=np.float64)
+    elif "FacialPoint" in pat_lm and "InnerPoint" in pat_lm:
+        bl_raw = np.asarray(pat_lm["FacialPoint"], dtype=np.float64) - np.asarray(pat_lm["InnerPoint"], dtype=np.float64)
+    elif "FacialPoint" in pat_lm:
+        bl_raw = np.asarray(pat_lm["FacialPoint"], dtype=np.float64) - crown_c
+    elif "OuterPoint" in pat_lm:
+        bl_raw = np.asarray(pat_lm["OuterPoint"], dtype=np.float64) - crown_c
+    if bl_raw is not None:
+        bn = float(np.linalg.norm(bl_raw))
+        if bn < 1e-4:
+            bl_raw = None
+        elif float(np.linalg.norm(outward_hint)) > 1e-4:
+            oh = outward_hint / float(np.linalg.norm(outward_hint))
+            if float(np.dot(bl_raw / bn, oh)) < -0.30:
+                bl_raw = -bl_raw
+
+    if md_raw is None and bl_raw is None:
+        return None
+
+    # Crown axis from cervical->occlusal landmarks + plane normal
+    d_cusps = pat_lm.get("Cusp")
+    if isinstance(d_cusps, list) and len(d_cusps) > 0:
+        p_occ = np.mean(np.asarray(d_cusps, dtype=np.float64), axis=0)
+    elif "Mesial" in pat_lm and "Distal" in pat_lm:
+        p_occ = 0.5 * (np.asarray(pat_lm["Mesial"], dtype=np.float64) + np.asarray(pat_lm["Distal"], dtype=np.float64))
+    else:
+        p_occ = None
+
+    if "OuterPoint" in pat_lm and "InnerPoint" in pat_lm:
+        p_cerv = 0.5 * (np.asarray(pat_lm["OuterPoint"], dtype=np.float64) + np.asarray(pat_lm["InnerPoint"], dtype=np.float64))
+    elif "FacialPoint" in pat_lm and "InnerPoint" in pat_lm:
+        p_cerv = 0.5 * (np.asarray(pat_lm["FacialPoint"], dtype=np.float64) + np.asarray(pat_lm["InnerPoint"], dtype=np.float64))
+    else:
+        p_cerv = None
+
+    u_cerv_occ = None
+    if p_occ is not None and p_cerv is not None:
+        diff = p_occ - p_cerv
+        dn = float(np.linalg.norm(diff))
+        if dn > 1e-4 and float(np.dot(diff / dn, u_ref)) > 0.50:
+            u_cerv_occ = diff / dn
+
+    u_plane = None
+    if md_raw is not None and bl_raw is not None:
+        cp = np.cross(md_raw, bl_raw)
+        cn = float(np.linalg.norm(cp))
+        if cn > 1e-7:
+            cp /= cn
+            if float(np.dot(cp, u_ref)) < 0.0:
+                cp = -cp
+            u_plane = cp
+
+    if u_cerv_occ is not None and float(np.dot(u_cerv_occ, u_ref)) > 0.75:
+        u_pat = 0.65 * u_cerv_occ + 0.35 * (u_plane if u_plane is not None else u_cerv_occ)
+    elif u_plane is not None and float(np.dot(u_plane, u_ref)) > 0.50:
+        u_pat = u_plane
+    elif u_cerv_occ is not None:
+        u_pat = u_cerv_occ
+    else:
+        u_pat = u_ref
+    u_pat = _clamp_axis_tilt(u_pat, u_ref, max_tilt_deg=max_tilt_deg)
+
+    bl_pat = None
+    if bl_raw is not None:
+        bl_o = bl_raw - np.dot(bl_raw, u_pat) * u_pat
+        if float(np.linalg.norm(bl_o)) > 1e-5:
+            bl_pat = bl_o / float(np.linalg.norm(bl_o))
+
+    md_pat = None
+    if md_raw is not None:
+        md_o = md_raw - np.dot(md_raw, u_pat) * u_pat
+        if float(np.linalg.norm(md_o)) > 1e-5:
+            md_pat = md_o / float(np.linalg.norm(md_o))
+
+    if bl_pat is None and md_pat is None:
+        return None
+    if bl_pat is None:
+        bl_o = np.cross(u_pat, md_pat)
+        bn = float(np.linalg.norm(bl_o))
+        if bn < 1e-6:
+            return None
+        bl_pat = bl_o / bn
+        if float(np.linalg.norm(outward_hint)) > 1e-4 and float(np.dot(bl_pat, outward_hint)) < 0.0:
+            bl_pat = -bl_pat
+
+    # Enforce det(bl x u is +md): det([+md_cand, bl_pat, u_pat]) == +1
+    md_cand = np.cross(bl_pat, u_pat)
+    mn = float(np.linalg.norm(md_cand))
+    if mn < 1e-6:
+        return None
+    md_cand /= mn
+    md_final = md_cand if det_target >= 0.0 else -md_cand
+    return np.column_stack([md_final, bl_pat, u_pat])
+
+
+def compute_landmark_kabsch_transform(
+    tmpl_lm: dict[str, Any],
+    pat_lm: dict[str, Any],
+    tpl_up: np.ndarray | None = None,
+    ios_up: np.ndarray | None = None,
+    R_arch: np.ndarray | None = None,
+    max_tilt_deg: float = 30.0,
+    max_arch_dev_deg: float = 55.0,
+    F_tpl: np.ndarray | None = None,
+    F_pat: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, float, int] | None:
+    """Compute 6-DoF similarity transform `(R, t, s, n_pairs)` aligning template landmarks to patient landmarks."""
+    src_list: list[np.ndarray] = []
+    dst_list: list[np.ndarray] = []
+
+    for cls_name in ("Mesial", "Distal", "FacialPoint", "OuterPoint", "InnerPoint"):
+        sv = tmpl_lm.get(cls_name)
+        dv = pat_lm.get(cls_name)
+        if sv is not None and dv is not None:
+            src_list.append(np.asarray(sv, dtype=np.float64))
+            dst_list.append(np.asarray(dv, dtype=np.float64))
+
+    s_cusps = tmpl_lm.get("Cusp")
+    d_cusps = pat_lm.get("Cusp")
+    if isinstance(s_cusps, list) and isinstance(d_cusps, list) and len(s_cusps) > 0 and len(d_cusps) > 0:
+        src_list.append(np.mean(np.asarray(s_cusps, dtype=np.float64), axis=0))
+        dst_list.append(np.mean(np.asarray(d_cusps, dtype=np.float64), axis=0))
+
+    if len(src_list) < 2:
+        return None
+
+    src_arr = np.stack(src_list, axis=0)
+    dst_arr = np.stack(dst_list, axis=0)
+
+    def _pose_ok(R_cand: np.ndarray, tilt_lim: float, arch_lim: float) -> bool:
+        if tpl_up is not None and ios_up is not None:
+            u_tpl = np.asarray(tpl_up, dtype=np.float64)
+            u_ios = np.asarray(ios_up, dtype=np.float64)
+            u_tpl = u_tpl / max(float(np.linalg.norm(u_tpl)), 1e-12)
+            u_ios = u_ios / max(float(np.linalg.norm(u_ios)), 1e-12)
+            if float(np.dot(R_cand @ u_tpl, u_ios)) < float(np.cos(np.deg2rad(tilt_lim))):
+                return False
+        if R_arch is not None:
+            arch_dev_deg = float(np.degrees(np.arccos(np.clip((np.trace(R_cand @ R_arch.T) - 1.0) / 2.0, -1.0, 1.0))))
+            if arch_dev_deg > float(arch_lim):
+                return False
+        return True
+
+    if len(src_list) >= 3:
+        res = _kabsch_3d(src_arr, dst_arr, with_scaling=True, scale_bounds=(0.75, 1.30))
+        if res is not None:
+            R, t, s = res
+            if _pose_ok(R, max_tilt_deg, max_arch_dev_deg):
+                return R, t, s, len(src_list)
+
+    # Landmark-frame fallback: follow detected landmark orientation even when points are nearly coplanar
+    if F_tpl is not None and F_pat is not None:
+        R_frame = F_pat @ F_tpl.T
+        if abs(float(np.linalg.det(R_frame)) - 1.0) < 1e-3 and _pose_ok(R_frame, max(max_tilt_deg, 32.0), max(max_arch_dev_deg, 60.0)):
+            mu_s = src_arr.mean(axis=0)
+            mu_d = dst_arr.mean(axis=0)
+            sc = src_arr - mu_s
+            dc = dst_arr - mu_d
+            s_var = float(np.sum(sc * sc))
+            s_f = float(np.clip(np.sum((sc @ R_frame.T) * dc) / max(s_var, 1e-12), 0.78, 1.25))
+            t_f = mu_d - s_f * (R_frame @ mu_s)
+            return R_frame, t_f, s_f, len(src_list)
+
+    return None
+
+
+def compute_arch_kabsch_init(
+    work_meshes: dict[str, trimesh.Trimesh],
+    cbct_centroids_m: dict[str, list[float]] | None,
+    tpl_up: np.ndarray,
+    ios_up: np.ndarray,
+    arch_type: str = "upper",
+) -> np.ndarray | None:
+    """Compute rigid arch-level Kabsch rotation from shared tooth centroids (fallback when landmarks are absent)."""
+    if not cbct_centroids_m:
+        return None
+
+    quad_prefixes = ("tooth_1", "tooth_2") if arch_type.strip().lower() == "upper" else ("tooth_3", "tooth_4")
+    src_c: list[np.ndarray] = []
+    dst_c: list[np.ndarray] = []
+    for name, mesh in sorted(work_meshes.items()):
+        if not name.startswith(quad_prefixes) or name not in cbct_centroids_m:
+            continue
+        if len(mesh.vertices) == 0:
+            continue
+        src_c.append(np.asarray(cbct_centroids_m[name], dtype=np.float64))
+        dst_c.append(np.asarray(mesh.centroid, dtype=np.float64))
+
+    if len(src_c) < 3:
+        return None
+
+    res = _kabsch_3d(np.stack(src_c, axis=0), np.stack(dst_c, axis=0), with_scaling=False)
+    if res is None:
+        return None
+    R_arch, _, _ = res
+    if float(np.dot(R_arch @ tpl_up, ios_up)) < 0.50:
+        return None
+    return R_arch
+
+
+def _rodrigues_between_batched(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Batched 3x3 minimal rotation matrices rotating unit vectors `a` -> `b`."""
+    B = a.shape[0]
+    device, dtype = a.device, a.dtype
+    eye3 = torch.eye(3, device=device, dtype=dtype).unsqueeze(0).expand(B, -1, -1)
+    v = torch.linalg.cross(a, b, dim=-1)
+    c = (a * b).sum(dim=-1).clamp(-0.9999, 1.0)
+    vx = torch.zeros((B, 3, 3), device=device, dtype=dtype)
+    vx[:, 0, 1] = -v[:, 2]
+    vx[:, 0, 2] = v[:, 1]
+    vx[:, 1, 0] = v[:, 2]
+    vx[:, 1, 2] = -v[:, 0]
+    vx[:, 2, 0] = -v[:, 1]
+    vx[:, 2, 1] = v[:, 0]
+    factor = 1.0 / (1.0 + c).clamp(min=1e-6)
+    return eye3 + vx + torch.bmm(vx, vx) * factor[:, None, None]
+
+
+def _clamp_relative_rotation_swing_twist(
+    R_cand: torch.Tensor,
+    R_init: torch.Tensor,
+    u_ref: torch.Tensor,
+    max_tilt_rad: float,
+    max_yaw_rad: float,
+) -> torch.Tensor:
+    """Clamp `R_cand @ R_init.T` swing (tilt from `u_ref`) & twist (yaw around `u_ref`)."""
+    B = R_cand.shape[0]
+    device, dtype = R_cand.device, R_cand.dtype
+    u = u_ref / u_ref.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    R_rel = torch.bmm(R_cand, R_init.transpose(1, 2))
+
+    # Swing: geodesic rotation of u -> u_new, clamped to max_tilt_rad
+    u_new = torch.bmm(R_rel, u.unsqueeze(-1)).squeeze(-1)
+    u_new = u_new / u_new.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    dot = (u * u_new).sum(dim=-1).clamp(-1.0, 1.0)
+    tilt = torch.acos(dot)
+    perp = u_new - dot[:, None] * u
+    perp_dir = perp / perp.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    max_t = torch.tensor(float(max_tilt_rad), device=device, dtype=dtype)
+    u_clamped = torch.where(
+        (tilt > max_t)[:, None],
+        torch.cos(max_t) * u + torch.sin(max_t) * perp_dir,
+        u_new,
+    )
+
+    R_swing_full = _rodrigues_between_batched(u, u_new)
+    R_swing_clamped = _rodrigues_between_batched(u, u_clamped)
+
+    # Twist: pure axial rotation around u
+    R_twist = torch.bmm(R_swing_full.transpose(1, 2), R_rel)
+    skew_vec = torch.stack(
+        [
+            R_twist[:, 2, 1] - R_twist[:, 1, 2],
+            R_twist[:, 0, 2] - R_twist[:, 2, 0],
+            R_twist[:, 1, 0] - R_twist[:, 0, 1],
+        ],
+        dim=-1,
+    )
+    sin_yaw = 0.5 * (skew_vec * u).sum(dim=-1)
+    cos_yaw = 0.5 * (R_twist[:, 0, 0] + R_twist[:, 1, 1] + R_twist[:, 2, 2] - 1.0)
+    yaw = torch.atan2(sin_yaw, cos_yaw).clamp(-float(max_yaw_rad), float(max_yaw_rad))
+
+    Ku = torch.zeros((B, 3, 3), device=device, dtype=dtype)
+    Ku[:, 0, 1] = -u[:, 2]
+    Ku[:, 0, 2] = u[:, 1]
+    Ku[:, 1, 0] = u[:, 2]
+    Ku[:, 1, 2] = -u[:, 0]
+    Ku[:, 2, 0] = -u[:, 1]
+    Ku[:, 2, 1] = u[:, 0]
+    eye3 = torch.eye(3, device=device, dtype=dtype).unsqueeze(0).expand(B, -1, -1)
+    R_twist_clamped = (
+        eye3
+        + torch.sin(yaw)[:, None, None] * Ku
+        + (1.0 - torch.cos(yaw))[:, None, None] * torch.bmm(Ku, Ku)
+    )
+
+    R_rel_clamped = torch.bmm(R_swing_clamped, R_twist_clamped)
+    return torch.bmm(R_rel_clamped, R_init)
+
+
+@torch.no_grad()
+def batched_icp_6dof_bounded_gpu(
+    src: torch.Tensor,
+    tgt: torch.Tensor,
+    R_init: torch.Tensor,
+    t_init: torch.Tensor,
+    s_init: torch.Tensor,
+    tooth_up_init: torch.Tensor,
+    max_dist: float,
+    iters: int,
+    with_scaling: bool = False,
+    max_tilt_rad: float = float(np.deg2rad(12.0)),
+    max_yaw_rad: float = float(np.deg2rad(18.0)),
+    R_anchor: torch.Tensor | None = None,
+    src_lm: torch.Tensor | None = None,
+    tgt_lm: torch.Tensor | None = None,
+    lm_mask: torch.Tensor | None = None,
+    lm_weight: float = 60.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Batched 6-DoF SVD-ICP bounded in tilt & yaw relative to `R_anchor` with optional landmark anchoring."""
+    B = src.shape[0]
+    device, dtype = src.device, src.dtype
+    eye3 = torch.eye(3, device=device, dtype=dtype).unsqueeze(0).expand(B, -1, -1)
+    R_ref = R_init if R_anchor is None else R_anchor
+    has_lm = src_lm is not None and tgt_lm is not None and lm_mask is not None
+
+    R_cum = R_init.clone()
+    t_cum = t_init.clone()
+    s_cum = s_init.clone()
+    cur = s_cum[:, None, None] * torch.bmm(src, R_cum.transpose(1, 2)) + t_cum[:, None, :]
+
+    for _ in range(iters):
+        dists, nn_idx = torch.cdist(cur, tgt).min(dim=-1)
+        matched = torch.gather(tgt, 1, nn_idx.unsqueeze(-1).expand(-1, -1, 3))
+
+        w_surf = (dists < max_dist).to(dtype).unsqueeze(-1)
+        surf_cnt = w_surf.sum(dim=1).squeeze(-1)
+
+        if has_lm:
+            cur_lm = s_cum[:, None, None] * torch.bmm(src_lm, R_cum.transpose(1, 2)) + t_cum[:, None, :]
+            w_lm = (lm_mask * float(lm_weight)).to(dtype).unsqueeze(-1)
+            all_cur = torch.cat([cur, cur_lm], dim=1)
+            all_tgt = torch.cat([matched, tgt_lm], dim=1)
+            all_w = torch.cat([w_surf, w_lm], dim=1)
+            lm_cnt = lm_mask.sum(dim=1)
+        else:
+            all_cur, all_tgt, all_w = cur, matched, w_surf
+            lm_cnt = torch.zeros(B, device=device, dtype=dtype)
+
+        valid = (surf_cnt + lm_cnt) >= 12
+        w_sum = all_w.sum(dim=1, keepdim=True).clamp(min=1.0)
+
+        mu_s = (all_cur * all_w).sum(dim=1, keepdim=True) / w_sum
+        mu_t = (all_tgt * all_w).sum(dim=1, keepdim=True) / w_sum
+        sc = all_cur - mu_s
+        tc = all_tgt - mu_t
+
+        H = torch.bmm(tc.transpose(1, 2), all_w * sc)
+        U, _, Vh = torch.linalg.svd(H)
+        det = torch.linalg.det(torch.bmm(U, Vh))
+        D = eye3.clone()
+        D[:, 2, 2] = torch.where(det < 0, -torch.ones_like(det), torch.ones_like(det))
+        R_step_raw = torch.bmm(torch.bmm(U, D), Vh)
+
+        R_cand = torch.bmm(R_step_raw, R_cum)
+        R_bounded = _clamp_relative_rotation_swing_twist(
+            R_cand, R_ref, tooth_up_init, max_tilt_rad=max_tilt_rad, max_yaw_rad=max_yaw_rad
+        )
+        R_step = torch.bmm(R_bounded, R_cum.transpose(1, 2))
+
+        if with_scaling:
+            sc_rot = torch.bmm(sc, R_step.transpose(1, 2))
+            num = (all_w * sc_rot * tc).sum(dim=(1, 2))
+            den = (all_w * sc * sc).sum(dim=(1, 2)).clamp(min=1e-12)
+            step_s = (num / den).clamp(0.95, 1.05)
+        else:
+            step_s = torch.ones(B, device=device, dtype=dtype)
+
+        t_step = mu_t.squeeze(1) - step_s[:, None] * torch.bmm(mu_s, R_step.transpose(1, 2)).squeeze(1)
+
+        R_step = torch.where(valid[:, None, None], R_step, eye3)
+        t_step = torch.where(valid[:, None], t_step, torch.zeros_like(t_step))
+        step_s = torch.where(valid, step_s, torch.ones_like(step_s))
+
+        cur = step_s[:, None, None] * torch.bmm(cur, R_step.transpose(1, 2)) + t_step[:, None, :]
+        R_cum = torch.where(valid[:, None, None], R_bounded, R_cum)
+        s_cum = s_cum * step_s
+        t_cum = step_s[:, None] * torch.bmm(R_step, t_cum.unsqueeze(-1)).squeeze(-1) + t_step
+
+    dists, _ = torch.cdist(cur, tgt).min(dim=-1)
+    inliers = dists < max_dist
+    fitness = inliers.to(dtype).mean(dim=-1)
+    rmse = torch.sqrt(((dists * inliers.to(dtype)) ** 2).sum(dim=-1) / inliers.sum(dim=-1).clamp(min=1))
+    return R_cum, t_cum, s_cum, fitness, rmse
 
 
 @torch.no_grad()
@@ -670,112 +1254,6 @@ def _query_exact_ios_ceiling(env: dict[str, Any], qx: np.ndarray, qy: np.ndarray
     return z_top, inside
 
 
-def _query_local_crown_radius(env: dict[str, Any], q_bins: np.ndarray, q_z: np.ndarray) -> np.ndarray:
-    out = np.empty(len(q_bins), dtype=np.float64)
-    n_bins = env["n_bins"]
-    for idx in range(len(q_bins)):
-        b = int(q_bins[idx])
-        zv = float(q_z[idx]) - 0.0002
-        in_bin = (env["bins"] == b) & (env["z"] >= zv)
-        if np.any(in_bin):
-            out[idx] = float(np.percentile(env["r"][in_bin], 90))
-        else:
-            adj = (
-                ((env["bins"] == b) | (env["bins"] == (b - 1) % n_bins) | (env["bins"] == (b + 1) % n_bins))
-                & (env["z"] >= zv)
-            )
-            if np.any(adj):
-                out[idx] = float(np.percentile(env["r"][adj], 90))
-            else:
-                out[idx] = 0.0002
-    return out
-
-
-def _enforce_below_ios_surface(
-    mesh: trimesh.Trimesh,
-    env: dict[str, Any],
-    margin_z: float,
-    margin_r: float,
-    max_z_cap: float | None = None,
-    root_mode: bool = False,
-) -> trimesh.Trimesh:
-    """Strictly clamp every vertex of `mesh` under the real IOS crown surface & within its silhouette."""
-    if len(mesh.vertices) == 0:
-        return mesh
-
-    vx, vy, vz, vr, vbins = _to_cylindrical(env, mesh.vertices)
-    rim_z = env["h_rim"][vbins]
-
-    abs_cap = env["z_max"] - margin_z
-    if max_z_cap is not None:
-        abs_cap = min(abs_cap, float(max_z_cap))
-    vz = np.minimum(vz, abs_cap)
-    if root_mode:
-        vz = np.minimum(vz, rim_z)
-
-    z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
-    if np.any(inside):
-        vz[inside] = np.minimum(vz[inside], z_top[inside] - margin_z)
-
-    above_out = np.nonzero((~inside) & (vz > (rim_z - 0.0005)))[0]
-    if len(above_out) > 0:
-        is_interior_hole = vr[above_out] < (env["r_max"][vbins[above_out]] * 0.85)
-        hole_idx = above_out[is_interior_hole]
-        if len(hole_idx) > 0:
-            k = min(6, len(env["top_z"]))
-            _, knn = env["top_xy_tree"].query(np.column_stack([vx[hole_idx], vy[hole_idx]]), k=k)
-            if k == 1:
-                hole_ceil = env["top_z"][knn] - margin_z
-            else:
-                hole_ceil = np.min(env["top_z"][knn], axis=1) - margin_z
-            vz[hole_idx] = np.minimum(vz[hole_idx], hole_ceil)
-
-        out_idx = above_out[~is_interior_hole]
-        if len(out_idx) > 0:
-            r_mult = max(1.0 - margin_r / 0.012, 0.88)
-            lo_s = np.full(len(out_idx), 0.25, dtype=np.float64)
-            hi_s = np.full(len(out_idx), 1.00, dtype=np.float64)
-            found = np.zeros(len(out_idx), dtype=bool)
-            best_s = np.full(len(out_idx), 0.25, dtype=np.float64)
-            best_zt = np.full(len(out_idx), env["cervical_z"], dtype=np.float64)
-            for _ in range(7):
-                mid_s = 0.5 * (lo_s + hi_s)
-                zt_m, in_m = _query_exact_ios_ceiling(env, vx[out_idx] * mid_s, vy[out_idx] * mid_s)
-                found |= in_m
-                best_s = np.where(in_m, mid_s, best_s)
-                best_zt = np.where(in_m, zt_m, best_zt)
-                lo_s = np.where(in_m, mid_s, lo_s)
-                hi_s = np.where(in_m, hi_s, mid_s)
-
-            if np.any(found):
-                s_use = best_s[found] * r_mult
-                hit = out_idx[found]
-                vx[hit] *= s_use
-                vy[hit] *= s_use
-                vz[hit] = np.minimum(vz[hit], best_zt[found] - margin_z)
-            still = out_idx[~found]
-            if len(still) > 0:
-                vz[still] = np.minimum(vz[still], np.minimum(rim_z[still], env["cervical_z"]) - margin_z)
-
-    # Final verification pass after radial inward pulls
-    z_top_f, inside_f = _query_exact_ios_ceiling(env, vx, vy)
-    if np.any(inside_f):
-        vz[inside_f] = np.minimum(vz[inside_f], z_top_f[inside_f] - margin_z)
-    vz = np.minimum(vz, abs_cap)
-    if root_mode:
-        vz = np.minimum(vz, rim_z)
-
-    out = mesh.copy()
-    out.vertices = (
-        env["origin"][None, :]
-        + vx[:, None] * env["e1"][None, :]
-        + vy[:, None] * env["e2"][None, :]
-        + vz[:, None] * env["u"][None, :]
-    )
-    out.fix_normals()
-    return out
-
-
 def _is_valid_ios_crown(mesh: trimesh.Trimesh, ios_up: np.ndarray) -> bool:
     """Return True only when `mesh` represents a real crown (not stray edentulous gum noise)."""
     if len(mesh.faces) < 30 or len(mesh.vertices) < 18:
@@ -893,245 +1371,192 @@ def build_lower_root_fast(
     return m
 
 
-def _enforce_inside_3d_shell(
+def _vertex_avg_matrix(n_verts: int, faces: np.ndarray):
+    """Build row-normalized sparse vertex-neighbor averaging matrix `(V, V)`."""
+    from scipy import sparse
+
+    e01 = faces[:, [0, 1]]
+    e12 = faces[:, [1, 2]]
+    e20 = faces[:, [2, 0]]
+    edges = np.vstack([e01, e12, e20, e01[:, ::-1], e12[:, ::-1], e20[:, ::-1]])
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    adj = sparse.coo_matrix(
+        (np.ones(len(edges), dtype=np.float64), (edges[:, 0], edges[:, 1])),
+        shape=(n_verts, n_verts),
+    ).tocsr()
+    adj.data[:] = 1.0
+    deg = np.asarray(adj.sum(axis=1)).ravel()
+    iso = np.nonzero(deg == 0)[0]
+    if len(iso) > 0:
+        adj = adj + sparse.coo_matrix((np.ones(len(iso)), (iso, iso)), shape=(n_verts, n_verts)).tocsr()
+        deg[iso] = 1.0
+    return sparse.diags(1.0 / deg) @ adj
+
+
+def _smooth_fit_inside_shells(
     mesh: trimesh.Trimesh,
-    shell: trimesh.Trimesh,
-    shell_fn: np.ndarray,
+    shells: list[tuple[trimesh.Trimesh, np.ndarray, float, float]],
     env: dict[str, Any],
-    crown_margin: float,
-    root_margin: float,
-    enforce_ios_cap: bool = True,
+    ceiling_margin: float | None = None,
 ) -> trimesh.Trimesh:
-    """Push any vertex protruding outside `shell` (IOS crown + root, or dentin) strictly inward in 3D."""
-    if len(mesh.vertices) == 0 or len(shell.faces) == 0:
-        return mesh
-
-    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
-    rim_cut_arr = env.get("h_rim_cut", env["h_rim"])
-
-    def _blended_margins(vz_arr: np.ndarray, bins_arr: np.ndarray) -> np.ndarray:
-        t = np.clip((vz_arr - (rim_cut_arr[bins_arr] - 0.0020)) / 0.0020, 0.0, 1.0)
-        return float(root_margin) * (1.0 - t) + float(crown_margin) * t
-
-    for _ in range(2):
-        _, _, vz, _, vbins = _to_cylindrical(env, verts)
-        margins = _blended_margins(vz, vbins)
-        closest, _, tri_ids = _nearest_surface_points(shell, verts)
-        normals = shell_fn[tri_ids]
-        sd = np.sum((verts - closest) * normals, axis=1)
-        viol = sd > -margins
-        if not np.any(viol):
-            break
-        verts[viol] = closest[viol] - normals[viol] * (margins[viol] + 0.00008)[:, None]
-
+    """Fit inner layer (dentin or pulp) smoothly inside `shells` via pre-scaling, diffused displacement & Taubin fairing."""
     out = mesh.copy()
-    out.vertices = verts
-    if enforce_ios_cap:
-        out = _enforce_below_ios_surface(
-            out,
-            env,
-            margin_z=crown_margin,
-            margin_r=crown_margin,
-            root_mode=False,
-        )
+    verts = np.asarray(out.vertices, dtype=np.float64).copy()
+    faces = np.asarray(out.faces, dtype=np.int64)
+    if len(verts) == 0 or len(faces) == 0 or not shells:
+        return out
 
-    verts_f = np.asarray(out.vertices, dtype=np.float64).copy()
-    for _ in range(2):
-        _, _, vz_f, _, vbins_f = _to_cylindrical(env, verts_f)
-        margins_f = _blended_margins(vz_f, vbins_f)
-        closest_f, _, tri_ids_f = _nearest_surface_points(shell, verts_f)
-        normals_f = shell_fn[tri_ids_f]
-        sd_f = np.sum((verts_f - closest_f) * normals_f, axis=1)
-        viol_f = sd_f > -(margins_f * 0.85)
-        if not np.any(viol_f):
-            break
-        verts_f[viol_f] = closest_f[viol_f] - normals_f[viol_f] * margins_f[viol_f][:, None]
+    W = _vertex_avg_matrix(len(verts), faces)
+    rim_arr = env.get("h_rim_cut", env["h_rim"])
+    u = env["u"]
+    e1, e2, origin = env["e1"], env["e2"], env["origin"]
 
-    # Local core-pullback safety loop for any remaining vertices inside a thin fold
-    shell_vx, shell_vy, shell_vz, _, _ = _to_cylindrical(env, shell.vertices)
-    shell_z_min = float(shell_vz.min())
-    shell_center = np.asarray(shell.centroid, dtype=np.float64)
-    for it in range(14):
-        _, _, vz_c, _, vbins_c = _to_cylindrical(env, verts_f)
-        closest_c, _, tri_ids_c = _nearest_surface_points(shell, verts_f)
-        normals_c = shell_fn[tri_ids_c]
-        sd_c = np.sum((verts_f - closest_c) * normals_c, axis=1)
-        bad_c = np.nonzero(sd_c > -0.00002)[0]
-        if len(bad_c) == 0:
-            break
-        for i in bad_c:
-            if it >= 8:
-                verts_f[i] = verts_f[i] * 0.65 + shell_center * 0.35
+    # 1. Smooth crown-zone pre-scaling so oversized crowns (e.g. tooth_18) fit before local adjustment
+    if ceiling_margin is not None:
+        vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
+        rim_z = rim_arr[vbins]
+        t_c = np.clip((vz - (rim_z - 0.0025)) / 0.0030, 0.0, 1.0)
+        w_c = t_c * t_c * (3.0 - 2.0 * t_c)
+
+        pivot_z = float(env["cervical_z"]) - 0.0015
+        cur_top = float(vz.max())
+        tgt_top = float(env["z_max"]) - ceiling_margin - 0.0001
+        if cur_top > tgt_top and (cur_top - pivot_z) > 0.001:
+            sz = float(np.clip((tgt_top - pivot_z) / (cur_top - pivot_z), 0.50, 1.0))
+            above_p = vz > pivot_z
+            vz[above_p] = pivot_z + (vz[above_p] - pivot_z) * sz
+
+        hi = (w_c > 0.45) & (vr > 1e-4)
+        if np.any(hi):
+            r_lim = np.maximum(env["r_max"][vbins[hi]] - ceiling_margin, 0.0004)
+            sr = float(np.clip(np.percentile(r_lim / vr[hi], 5), 0.62, 1.0))
+            if sr < 0.995:
+                s_xy = 1.0 - w_c * (1.0 - sr)
+                vx *= s_xy
+                vy *= s_xy
+        verts = origin[None, :] + vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :] + vz[:, None] * u[None, :]
+
+    moved_ever = np.zeros(len(verts), dtype=np.float64)
+
+    # 2. Regularized inward displacement (graph-diffused) + zero-drift Taubin fairing
+    for it in range(8):
+        vx, vy, vz, vr, vbins = _to_cylindrical(env, verts)
+        rim_z = rim_arr[vbins]
+        t_c = np.clip((vz - (rim_z - 0.0020)) / 0.0020, 0.0, 1.0)
+        w_c = t_c * t_c * (3.0 - 2.0 * t_c)
+
+        disp = np.zeros_like(verts)
+        hit_mask = np.zeros(len(verts), dtype=bool)
+
+        if ceiling_margin is not None:
+            z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+            ceil_z = np.where(inside, np.minimum(z_top, env["z_max"]) - ceiling_margin, env["z_max"] - ceiling_margin)
+            over_z = inside & (vz > ceil_z)
+            if np.any(over_z):
+                disp[over_z] -= (vz[over_z] - ceil_z[over_z])[:, None] * u[None, :]
+                hit_mask |= over_z
+
+            out_hi = (~inside) & (vz > (rim_z - 0.0004))
+            if np.any(out_hi):
+                rad_vec = vx[out_hi, None] * e1[None, :] + vy[out_hi, None] * e2[None, :]
+                rad_n = np.maximum(vr[out_hi], 1e-6)[:, None]
+                pull_r = np.maximum(vr[out_hi] - np.maximum(env["r_rim_smooth"][vbins[out_hi]] - ceiling_margin, 0.0003), 0.0004)
+                disp[out_hi] -= (rad_vec / rad_n) * np.minimum(pull_r, 0.0012)[:, None]
+                dz_out = np.maximum(vz[out_hi] - (rim_z[out_hi] - ceiling_margin * 0.5), 0.0)
+                disp[out_hi] -= np.minimum(dz_out, 0.0010)[:, None] * u[None, :]
+                hit_mask |= out_hi
+
+        for shell, s_fn, cm, rm in shells:
+            cp, _, tri = _nearest_surface_points(shell, verts)
+            nrm = s_fn[tri]
+            sd = np.sum((verts - cp) * nrm, axis=1)
+            m_req = rm * (1.0 - w_c) + cm * w_c
+            viol = sd > -m_req
+            if not np.any(viol):
                 continue
-            z_i = vz_c[i]
-            slice_mask = np.abs(shell_vz - z_i) <= 0.0015
-            if np.any(slice_mask):
-                cx = float(np.mean(shell_vx[slice_mask]))
-                cy = float(np.mean(shell_vy[slice_mask]))
-            else:
-                cx, cy = 0.0, 0.0
-            if z_i > rim_cut_arr[vbins_c[i]]:
-                dz_pull = 0.00020
-            elif z_i < (shell_z_min + 0.0004):
-                dz_pull = -0.00020
-            else:
-                dz_pull = 0.0
-            core_3d = env["origin"] + cx * env["e1"] + cy * env["e2"] + (z_i - dz_pull) * env["u"]
-            verts_f[i] = verts_f[i] * 0.70 + core_3d * 0.30
+            push = (sd[viol] + m_req[viol])[:, None]
+            disp[viol] -= nrm[viol] * np.minimum(push, 0.0016)
+            hit_mask |= viol
 
-    out.vertices = verts_f
+        if not np.any(hit_mask):
+            break
+
+        # Diffuse displacement coherently across mesh graph so neighboring triangles never fold
+        for _ in range(4 if it < 5 else 2):
+            disp = 0.55 * disp + 0.45 * (W @ disp)
+        verts = verts + disp
+        moved_ever = np.maximum(moved_ever, hit_mask.astype(np.float64))
+
+        # Local zero-drift Taubin fairing strictly on moved vertices + 2-ring halo
+        fair_w = np.clip(W @ (W @ moved_ever), 0.0, 1.0)
+        fair_w = np.maximum(fair_w, moved_ever)[:, None]
+        for _ in range(3):
+            verts = verts + (0.36 * fair_w) * ((W @ verts) - verts)
+            verts = verts + (-0.38 * fair_w) * ((W @ verts) - verts)
+
+    # 3. Smooth final clearance guarantee (zero protrusions, preserving molar furcation & root smoothness)
+    for it_f in range(18):
+        any_viol = False
+        if ceiling_margin is not None:
+            vx, vy, vz, _, vbins = _to_cylindrical(env, verts)
+            rim_z = env["h_rim"][vbins]
+            z_top, inside = _query_exact_ios_ceiling(env, vx, vy)
+            cap = env["z_max"] - ceiling_margin
+            over = (inside & (vz > (z_top - ceiling_margin))) | (vz > cap)
+            out_hi = (~inside) & (vz > rim_z)
+            if np.any(over) or np.any(out_hi):
+                any_viol = True
+                if np.any(over):
+                    vz[over] = np.minimum(vz[over], np.where(inside[over], z_top[over] - ceiling_margin, cap))
+                if np.any(out_hi):
+                    vx[out_hi] *= 0.92
+                    vy[out_hi] *= 0.92
+                    vz[out_hi] = np.minimum(vz[out_hi], rim_z[out_hi] - 0.0001)
+                verts = origin[None, :] + vx[:, None] * e1[None, :] + vy[:, None] * e2[None, :] + vz[:, None] * u[None, :]
+
+        avg_v = W @ verts
+        for shell, s_fn, _, _ in shells:
+            cp, _, tri = _nearest_surface_points(shell, verts)
+            nrm = s_fn[tri]
+            sd = np.sum((verts - cp) * nrm, axis=1)
+            viol = sd > -0.00003
+            if not np.any(viol):
+                continue
+            any_viol = True
+            if it_f < 8:
+                disp_f = np.zeros_like(verts)
+                disp_f[viol] = -nrm[viol] * np.minimum((sd[viol] + 0.00016)[:, None], 0.0009)
+                disp_f = 0.65 * disp_f + 0.35 * (W @ disp_f)
+                verts = verts + disp_f
+            elif it_f < 12:
+                verts[viol] = 0.45 * verts[viol] + 0.55 * avg_v[viol] - nrm[viol] * np.minimum((sd[viol] + 0.00012)[:, None], 0.0008)
+            else:
+                verts[viol] = verts[viol] - nrm[viol] * (sd[viol] + 0.00012)[:, None]
+            moved_ever = np.maximum(moved_ever, viol.astype(np.float64))
+        if not any_viol:
+            break
+
+    # Final constrained Taubin polish: accept only moves that keep vertices strictly inside
+    if np.any(moved_ever > 0):
+        fw = np.maximum(moved_ever, np.clip(W @ moved_ever, 0.0, 1.0))[:, None]
+        cand = verts.copy()
+        for _ in range(2):
+            cand = cand + (0.30 * fw) * ((W @ cand) - cand)
+            cand = cand + (-0.31 * fw) * ((W @ cand) - cand)
+        ok = np.ones(len(verts), dtype=bool)
+        if ceiling_margin is not None:
+            cvx, cvy, cvz, _, cvb = _to_cylindrical(env, cand)
+            cz_top, cin = _query_exact_ios_ceiling(env, cvx, cvy)
+            ok &= (~cin | (cvz <= cz_top - ceiling_margin + 1e-6)) & (cvz <= env["z_max"] - ceiling_margin + 1e-6)
+            ok &= cin | (cvz <= env["h_rim"][cvb] + 1e-6)
+        for shell, s_fn, _, _ in shells:
+            cp, _, tri = _nearest_surface_points(shell, cand)
+            ok &= np.sum((cand - cp) * s_fn[tri], axis=1) <= -0.00003
+        verts[ok] = cand[ok]
+
+    out.vertices = verts
     out.fix_normals()
     return out
-
-
-def clamp_dentin_inside_crown(
-    dentin: trimesh.Trimesh,
-    ios_crown: trimesh.Trimesh,
-    ios_up: np.ndarray,
-    enamel_margin: float = 0.0007,
-    env: dict[str, Any] | None = None,
-) -> trimesh.Trimesh:
-    """Clamp aligned dentin strictly inside the real IOS crown radially and below the occlusal ceiling."""
-    m = dentin.copy()
-    if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
-        return m
-
-    if env is None:
-        env = _build_crown_envelope(ios_crown, ios_up)
-    vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
-    rim_z = env["h_rim"][vbins]
-
-    above = vz > (rim_z - 0.0010)
-    if np.any(above):
-        w = np.clip((vz[above] - (rim_z[above] - 0.0015)) / 0.0015, 0.0, 1.0)
-        r_local = _query_local_crown_radius(env, vbins[above], vz[above])
-        r_lim = np.maximum(r_local - enamel_margin, 0.0004)
-        vr_a = vr[above]
-        shrink = (vr_a > r_lim) & (vr_a > 1e-8)
-        if np.any(shrink):
-            new_r = vr_a[shrink] * (1.0 - w[shrink]) + r_lim[shrink] * w[shrink]
-            scale = new_r / vr_a[shrink]
-            vx_a = vx[above].copy()
-            vy_a = vy[above].copy()
-            vx_a[shrink] *= scale
-            vy_a[shrink] *= scale
-            vx[above] = vx_a
-            vy[above] = vy_a
-
-    m.vertices = (
-        env["origin"][None, :]
-        + vx[:, None] * env["e1"][None, :]
-        + vy[:, None] * env["e2"][None, :]
-        + vz[:, None] * env["u"][None, :]
-    )
-    m = _enforce_below_ios_surface(
-        m,
-        env,
-        margin_z=enamel_margin,
-        margin_r=enamel_margin,
-        root_mode=False,
-    )
-    return m
-
-
-@torch.no_grad()
-def enforce_pulp_clearance_gpu(
-    pulp: trimesh.Trimesh,
-    ios_crown: trimesh.Trimesh,
-    ios_pts_gpu: torch.Tensor,
-    ios_up: np.ndarray,
-    min_margin: float,
-    device: torch.device,
-    dentin: trimesh.Trimesh | None = None,
-    env: dict[str, Any] | None = None,
-) -> tuple[trimesh.Trimesh, float]:
-    """Keep pulp chamber & canals safely inside both the IOS crown and dentin."""
-    m = pulp.copy()
-    if len(m.vertices) == 0 or len(ios_crown.vertices) == 0:
-        return m, float("nan")
-
-    if env is None:
-        env = _build_crown_envelope(ios_crown, ios_up)
-    pulp_margin_r = max(min_margin + 0.0004, 0.0010)
-    pulp_margin_z = max(min_margin + 0.0005, 0.0011)
-
-    vx, vy, vz, vr, vbins = _to_cylindrical(env, m.vertices)
-    rim_z = env["h_rim"][vbins]
-    above = vz > (rim_z - 0.0010)
-    if np.any(above):
-        r_local = _query_local_crown_radius(env, vbins[above], vz[above])
-        r_lim = np.maximum(r_local - pulp_margin_r, 0.0002)
-        vr_a = vr[above]
-        shrink = (vr_a > r_lim) & (vr_a > 1e-8)
-        if np.any(shrink):
-            scale = r_lim[shrink] / vr_a[shrink]
-            vx_a = vx[above].copy()
-            vy_a = vy[above].copy()
-            vx_a[shrink] *= scale
-            vy_a[shrink] *= scale
-            vx[above] = vx_a
-            vy[above] = vy_a
-
-        m.vertices = (
-            env["origin"][None, :]
-            + vx[:, None] * env["e1"][None, :]
-            + vy[:, None] * env["e2"][None, :]
-            + vz[:, None] * env["u"][None, :]
-        )
-
-    m = _enforce_below_ios_surface(
-        m,
-        env,
-        margin_z=pulp_margin_z,
-        margin_r=pulp_margin_r,
-        root_mode=False,
-    )
-
-    ios_h = ios_crown.vertices @ ios_up
-    cervical_h = float(np.percentile(ios_h, 10))
-    in_crown = (m.vertices @ ios_up) >= cervical_h
-    if not np.any(in_crown):
-        return m, float("nan")
-
-    p_gpu = torch.tensor(m.vertices[in_crown], device=device, dtype=torch.float32)
-    min_d = float(torch.cdist(p_gpu, ios_pts_gpu).min().item())
-    steps = 0
-    while min_d < min_margin and steps < 4:
-        c = m.centroid.copy()
-        m.vertices = (m.vertices - c) * 0.94 + c
-        p_gpu = torch.tensor(m.vertices[in_crown], device=device, dtype=torch.float32)
-        min_d = float(torch.cdist(p_gpu, ios_pts_gpu).min().item())
-        steps += 1
-
-    if dentin is not None and len(dentin.vertices) > 0 and len(dentin.faces) > 0:
-        d_top = float((dentin.vertices @ env["u"]).max()) - 0.0003
-        m_proj = m.vertices @ env["u"]
-        if float(m_proj.max()) > d_top:
-            m.vertices = m.vertices - np.maximum(m_proj - d_top, 0.0)[:, None] * env["u"][None, :]
-
-        dn = _outward_face_normals(dentin)
-        for _ in range(3):
-            closest_d, _, tri_ids = _nearest_surface_points(dentin, m.vertices)
-            signed_d = np.sum((m.vertices - closest_d) * dn[tri_ids], axis=1)
-            if float(signed_d.max()) <= -0.00015:
-                break
-            c = m.centroid.copy()
-            m.vertices = (m.vertices - c) * 0.94 + c
-
-    m = _enforce_below_ios_surface(
-        m,
-        env,
-        margin_z=pulp_margin_z,
-        margin_r=pulp_margin_r,
-        root_mode=False,
-    )
-    if dentin is not None and len(dentin.vertices) > 0:
-        d_top_final = float((dentin.vertices @ env["u"]).max()) - 0.0002
-        m_proj_final = m.vertices @ env["u"]
-        if float(m_proj_final.max()) > d_top_final:
-            m.vertices = m.vertices - np.maximum(m_proj_final - d_top_final, 0.0)[:, None] * env["u"][None, :]
-
-    return m, min_d
 
 
 def _decimate_template_mesh(
@@ -1225,6 +1650,7 @@ class ToothTemplateFuser:
         scan_meshes: dict[str, trimesh.Trimesh],
         arch_type: str = "upper",
         input_in_meters: bool | None = None,
+        patient_landmarks: dict[str, Any] | None = None,
     ) -> tuple[dict[str, trimesh.Trimesh], dict[str, Any]]:
         """Fuse segmented tooth meshes in `scan_meshes` with aligned ToothFairy3 layers."""
         t0 = time.perf_counter()
@@ -1261,20 +1687,63 @@ class ToothTemplateFuser:
                 mc.vertices = mc.vertices * 0.001
             work_meshes[k] = mc
 
+        meta: dict[str, Any] = {}
+        meta_path = self.template_dir / "templates_meta.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.warning(f"[TemplateFusion] Failed reading templates_meta.json: {exc}")
+
+        tmpl_landmarks: dict[str, dict[str, Any]] = meta.get("template_landmarks", {})
+        cbct_centroids_m: dict[str, list[float]] = meta.get("cbct_centroids_m", {})
+
+        # Normalize patient landmarks to meters matching work_meshes
+        pat_lm_per_tooth_m: dict[str, dict[str, Any]] = {}
+        if patient_landmarks and isinstance(patient_landmarks.get("per_tooth"), dict):
+            lm_units = str(patient_landmarks.get("units", "meters" if in_meters else "mm")).lower()
+            lm_scale = 1.0 if lm_units == "meters" else 0.001
+            for k, entry in patient_landmarks["per_tooth"].items():
+                conv: dict[str, Any] = {"fdi": entry.get("fdi")}
+                for cls_name in ("Mesial", "Distal", "FacialPoint", "OuterPoint", "InnerPoint"):
+                    if cls_name in entry:
+                        conv[cls_name] = [float(v) * lm_scale for v in entry[cls_name]]
+                if "Cusp" in entry:
+                    conv["Cusp"] = [[float(v) * lm_scale for v in c] for c in entry["Cusp"]]
+                pat_lm_per_tooth_m[k] = conv
+
+        tooth_centers = [
+            np.asarray(work_meshes[k].vertices.mean(axis=0), dtype=np.float64)
+            for k in tooth_keys
+            if len(work_meshes[k].vertices) > 0
+        ]
+        arch_center = np.mean(np.stack(tooth_centers, axis=0), axis=0) if tooth_centers else None
+
         ios_up = detect_ios_occlusal_axis(work_meshes)
         tpl_up = detect_template_crown_axis(self.template_dir, arch_type=arch_type)
         R_up = rotation_between_vectors(tpl_up, ios_up)
+        R_arch = compute_arch_kabsch_init(
+            work_meshes, cbct_centroids_m, tpl_up=tpl_up, ios_up=ios_up, arch_type=arch_type
+        )
 
         names: list[str] = []
         ios_list: list[trimesh.Trimesh] = []
         tpl_outer_list: list[trimesh.Trimesh] = []
         tpl_dentin_list: list[trimesh.Trimesh | None] = []
         tpl_pulp_list: list[trimesh.Trimesh] = []
+        u_tpl_list: list[np.ndarray] = []
         T_pre_list: list[np.ndarray] = []
+        R_init_units: list[np.ndarray] = []
         init_scales: list[float] = []
         pivots: list[np.ndarray] = []
         src_fine_np: list[np.ndarray] = []
         tgt_fine_np: list[np.ndarray] = []
+        align_methods: list[str] = []
+        matched_lm_counts: list[int] = []
+        src_lm_init_rows: list[np.ndarray] = []
+        tgt_lm_rows: list[np.ndarray] = []
+        lm_mask_rows: list[np.ndarray] = []
+        raw_lm_pairs_list: list[tuple[np.ndarray, np.ndarray] | None] = []
 
         for name in sorted(tooth_keys):
             ios_mesh = work_meshes[name]
@@ -1297,27 +1766,106 @@ class ToothTemplateFuser:
                     tpl_dentin = _decimate_template_mesh(tpl_dentin, self.decimation_ratio, min_faces=600)
                 tpl_pulp = _decimate_template_mesh(tpl_pulp, self.decimation_ratio, min_faces=300)
 
-            proj = tpl_outer.vertices @ tpl_up
+            u_tpl_i, F_tpl_i, L_tpl_geom = _compute_template_anatomical_frame(
+                tpl_outer,
+                tooth_name=name,
+                cbct_centroids_m=cbct_centroids_m,
+                arch_crown_axis=tpl_up,
+                crown_slice_ratio=self.crown_slice_ratio,
+            )
+            proj = tpl_outer.vertices @ u_tpl_i
             cutoff = float(proj.max() - self.crown_slice_ratio * (proj.max() - proj.min()))
             fc = tpl_outer.vertices[tpl_outer.faces].mean(axis=1)
-            tpl_crown = fast_submesh(tpl_outer, (fc @ tpl_up) >= cutoff) or tpl_outer
+            tpl_crown = fast_submesh(tpl_outer, (fc @ u_tpl_i) >= cutoff) or tpl_outer
 
-            init_s = float(np.clip(
-                np.linalg.norm(ios_mesh.extents) / max(float(np.linalg.norm(tpl_crown.extents)), 1e-8),
-                0.80,
-                1.25,
-            ))
-            pts_rot = (tpl_crown.vertices @ R_up.T) * init_s
-            delta = ios_mesh.vertices.mean(axis=0) - pts_rot.mean(axis=0)
-            delta_h = delta - np.dot(delta, ios_up) * ios_up
-            t_pre = delta_h + (
-                float(np.percentile(ios_mesh.vertices @ ios_up, 98))
-                - float(np.percentile(pts_rot @ ios_up, 98))
-            ) * ios_up
+            tmpl_lm_used = L_tpl_geom if L_tpl_geom is not None else tmpl_landmarks.get(name)
+            R_upright_i = rotation_between_vectors(u_tpl_i, tpl_up)
+            R_arch_i = (R_arch @ R_upright_i) if R_arch is not None else None
+            R_up_i = rotation_between_vectors(u_tpl_i, ios_up)
 
-            T_pre = np.eye(4, dtype=np.float64)
-            T_pre[:3, :3] = R_up * init_s
-            T_pre[:3, 3] = t_pre
+            pat_lm_i = pat_lm_per_tooth_m.get(name)
+            lm_res = None
+            if tmpl_lm_used is not None and pat_lm_i is not None:
+                det_tgt = float(np.linalg.det(F_tpl_i)) if F_tpl_i is not None else 1.0
+                F_pat_i = _build_patient_landmark_frame(
+                    pat_lm_i,
+                    ios_mesh=ios_mesh,
+                    ios_up=ios_up,
+                    arch_center=arch_center,
+                    det_target=det_tgt,
+                )
+                lm_res = compute_landmark_kabsch_transform(
+                    tmpl_lm_used,
+                    pat_lm_i,
+                    tpl_up=u_tpl_i,
+                    ios_up=ios_up,
+                    R_arch=R_arch_i,
+                    F_tpl=F_tpl_i,
+                    F_pat=F_pat_i,
+                )
+
+            if lm_res is not None:
+                R_init, t_lm, init_s, n_lm_pairs = lm_res
+                T_pre = np.eye(4, dtype=np.float64)
+                T_pre[:3, :3] = R_init * init_s
+                T_pre[:3, 3] = t_lm
+                align_method = "landmarks_6dof"
+            else:
+                n_lm_pairs = 0
+                if R_arch_i is not None:
+                    R_init = R_arch_i
+                    align_method = "arch_kabsch_6dof"
+                else:
+                    R_init = R_up_i
+                    align_method = "yaw_search_fallback"
+                init_s = float(np.clip(
+                    np.linalg.norm(ios_mesh.extents) / max(float(np.linalg.norm(tpl_crown.extents)), 1e-8),
+                    0.80,
+                    1.25,
+                ))
+                pts_rot = (tpl_crown.vertices @ R_init.T) * init_s
+                delta = ios_mesh.vertices.mean(axis=0) - pts_rot.mean(axis=0)
+                delta_h = delta - np.dot(delta, ios_up) * ios_up
+                t_pre = delta_h + (
+                    float(np.percentile(ios_mesh.vertices @ ios_up, 98))
+                    - float(np.percentile(pts_rot @ ios_up, 98))
+                ) * ios_up
+                T_pre = np.eye(4, dtype=np.float64)
+                T_pre[:3, :3] = R_init * init_s
+                T_pre[:3, 3] = t_pre
+
+            src_lm_row = np.zeros((6, 3), dtype=np.float64)
+            tgt_lm_row = np.zeros((6, 3), dtype=np.float64)
+            mask_lm_row = np.zeros(6, dtype=np.float64)
+            raw_pairs: tuple[np.ndarray, np.ndarray] | None = None
+            if tmpl_lm_used is not None and pat_lm_i is not None:
+                raw_s: list[np.ndarray] = []
+                raw_d: list[np.ndarray] = []
+                slot = 0
+                for cls_name in ("Mesial", "Distal", "FacialPoint", "OuterPoint", "InnerPoint"):
+                    sv = tmpl_lm_used.get(cls_name)
+                    dv = pat_lm_i.get(cls_name)
+                    if sv is not None and dv is not None:
+                        sv_a = np.asarray(sv, dtype=np.float64)
+                        dv_a = np.asarray(dv, dtype=np.float64)
+                        raw_s.append(sv_a)
+                        raw_d.append(dv_a)
+                        src_lm_row[slot] = (sv_a @ T_pre[:3, :3].T) + T_pre[:3, 3]
+                        tgt_lm_row[slot] = dv_a
+                        mask_lm_row[slot] = 1.0
+                        slot += 1
+                sc_l = tmpl_lm_used.get("Cusp")
+                dc_l = pat_lm_i.get("Cusp")
+                if isinstance(sc_l, list) and isinstance(dc_l, list) and len(sc_l) > 0 and len(dc_l) > 0:
+                    sv_a = np.mean(np.asarray(sc_l, dtype=np.float64), axis=0)
+                    dv_a = np.mean(np.asarray(dc_l, dtype=np.float64), axis=0)
+                    raw_s.append(sv_a)
+                    raw_d.append(dv_a)
+                    src_lm_row[slot] = (sv_a @ T_pre[:3, :3].T) + T_pre[:3, 3]
+                    tgt_lm_row[slot] = dv_a
+                    mask_lm_row[slot] = 1.0
+                if raw_s:
+                    raw_pairs = (np.stack(raw_s, axis=0), np.stack(raw_d, axis=0))
 
             s_pts, _ = trimesh.sample.sample_surface(tpl_crown, self.n_fine)
             s_pts = (s_pts @ T_pre[:3, :3].T) + T_pre[:3, 3]
@@ -1328,11 +1876,19 @@ class ToothTemplateFuser:
             tpl_outer_list.append(tpl_outer)
             tpl_dentin_list.append(tpl_dentin)
             tpl_pulp_list.append(tpl_pulp)
+            u_tpl_list.append(u_tpl_i)
             T_pre_list.append(T_pre)
+            R_init_units.append(R_init)
             init_scales.append(init_s)
             pivots.append(np.asarray(ios_mesh.centroid, dtype=np.float64))
             src_fine_np.append(s_pts)
             tgt_fine_np.append(t_pts)
+            align_methods.append(align_method)
+            matched_lm_counts.append(n_lm_pairs)
+            src_lm_init_rows.append(src_lm_row)
+            tgt_lm_rows.append(tgt_lm_row)
+            lm_mask_rows.append(mask_lm_row)
+            raw_lm_pairs_list.append(raw_pairs)
 
         if not names:
             return dict(scan_meshes), {
@@ -1344,55 +1900,161 @@ class ToothTemplateFuser:
             }
 
         T_count = len(names)
-        K = self.yaw_angles
         src_fine = torch.tensor(np.stack(src_fine_np), device=self.device, dtype=torch.float32)
         tgt_fine = torch.tensor(np.stack(tgt_fine_np), device=self.device, dtype=torch.float32)
+        src_lm_t = torch.tensor(np.stack(src_lm_init_rows), device=self.device, dtype=torch.float32)
+        tgt_lm_t = torch.tensor(np.stack(tgt_lm_rows), device=self.device, dtype=torch.float32)
+        lm_mask_t = torch.tensor(np.stack(lm_mask_rows), device=self.device, dtype=torch.float32)
         pivots_t = torch.tensor(np.stack(pivots), device=self.device, dtype=torch.float32)
         ios_up_t = torch.tensor(ios_up, device=self.device, dtype=torch.float32)
 
-        angles = torch.linspace(0, 2 * np.pi * (1 - 1 / K), K, device=self.device)
-        ux, uy, uz = ios_up_t[0], ios_up_t[1], ios_up_t[2]
-        K_skew = torch.tensor([[0, -uz, uy], [uz, 0, -ux], [-uy, ux, 0]], device=self.device, dtype=torch.float32)
-        eye = torch.eye(3, device=self.device, dtype=torch.float32)
-        R_yaws = (
-            eye[None]
-            + torch.sin(angles)[:, None, None] * K_skew[None]
-            + (1 - torch.cos(angles))[:, None, None] * (K_skew @ K_skew)[None]
-        )
+        R_rig_all = torch.eye(3, device=self.device, dtype=torch.float32).unsqueeze(0).repeat(T_count, 1, 1)
+        t_rig_all = torch.zeros((T_count, 3), device=self.device, dtype=torch.float32)
+        s_rig_all = torch.ones(T_count, device=self.device, dtype=torch.float32)
+        fit_rig_all = torch.zeros(T_count, device=self.device, dtype=torch.float32)
+        rmse_rig_all = torch.zeros(T_count, device=self.device, dtype=torch.float32)
 
-        R_init_c = R_yaws.unsqueeze(0).expand(T_count, -1, -1, -1).reshape(T_count * K, 3, 3)
-        piv_exp = pivots_t.unsqueeze(1).expand(-1, K, -1).reshape(T_count * K, 3)
-        t_init_c = piv_exp - torch.bmm(R_init_c, piv_exp.unsqueeze(-1)).squeeze(-1)
-        s_init_c = torch.ones(T_count * K, device=self.device, dtype=torch.float32)
+        R_scl_all = R_rig_all.clone()
+        t_scl_all = t_rig_all.clone()
+        s_scl_all = s_rig_all.clone()
+        fit_scl_all = fit_rig_all.clone()
+        rmse_scl_all = rmse_rig_all.clone()
 
-        n_c = min(self.n_coarse, self.n_fine)
-        src_c = src_fine[:, :n_c, :].unsqueeze(1).expand(-1, K, -1, -1).reshape(T_count * K, n_c, 3)
-        tgt_c = tgt_fine[:, :n_c, :].unsqueeze(1).expand(-1, K, -1, -1).reshape(T_count * K, n_c, 3)
+        def _run_bounded_group(
+            group_indices: list[int],
+            max_tilt_deg: float,
+            max_yaw_deg: float,
+            use_lm_anchor: bool,
+        ) -> None:
+            if not group_indices:
+                return
+            idx_t = torch.tensor(group_indices, device=self.device, dtype=torch.long)
+            Bg = len(group_indices)
+            eye_g = torch.eye(3, device=self.device, dtype=torch.float32).unsqueeze(0).repeat(Bg, 1, 1)
+            zeros_g = torch.zeros((Bg, 3), device=self.device, dtype=torch.float32)
+            ones_g = torch.ones(Bg, device=self.device, dtype=torch.float32)
+            tooth_ups_np = np.stack([R_init_units[i] @ u_tpl_list[i] for i in group_indices], axis=0)
+            tooth_ups_t = torch.tensor(tooth_ups_np, device=self.device, dtype=torch.float32)
+            n_c = min(self.n_coarse, self.n_fine)
+            kw = (
+                {"src_lm": src_lm_t[idx_t], "tgt_lm": tgt_lm_t[idx_t], "lm_mask": lm_mask_t[idx_t], "lm_weight": 60.0}
+                if use_lm_anchor
+                else {}
+            )
+            R_cg, t_cg, s_cg, _, _ = batched_icp_6dof_bounded_gpu(
+                src_fine[idx_t, :n_c, :],
+                tgt_fine[idx_t, :n_c, :],
+                eye_g,
+                zeros_g,
+                ones_g,
+                tooth_ups_t,
+                max_dist=0.0032,
+                iters=20,
+                with_scaling=False,
+                max_tilt_rad=float(np.deg2rad(max_tilt_deg)),
+                max_yaw_rad=float(np.deg2rad(max_yaw_deg)),
+                R_anchor=eye_g,
+                **kw,
+            )
+            R_rg, t_rg, s_rg, fit_rg, rmse_rg = batched_icp_6dof_bounded_gpu(
+                src_fine[idx_t],
+                tgt_fine[idx_t],
+                R_cg,
+                t_cg,
+                s_cg,
+                tooth_ups_t,
+                max_dist=0.0020,
+                iters=25,
+                with_scaling=False,
+                max_tilt_rad=float(np.deg2rad(max_tilt_deg)),
+                max_yaw_rad=float(np.deg2rad(max_yaw_deg)),
+                R_anchor=eye_g,
+                **kw,
+            )
+            R_sg, t_sg, s_sg, fit_sg, rmse_sg = batched_icp_6dof_bounded_gpu(
+                src_fine[idx_t],
+                tgt_fine[idx_t],
+                R_rg,
+                t_rg,
+                s_rg,
+                tooth_ups_t,
+                max_dist=0.0018,
+                iters=25,
+                with_scaling=True,
+                max_tilt_rad=float(np.deg2rad(max_tilt_deg)),
+                max_yaw_rad=float(np.deg2rad(max_yaw_deg)),
+                R_anchor=eye_g,
+                **kw,
+            )
+            R_rig_all[idx_t], t_rig_all[idx_t], s_rig_all[idx_t] = R_rg, t_rg, s_rg
+            fit_rig_all[idx_t], rmse_rig_all[idx_t] = fit_rg, rmse_rg
+            R_scl_all[idx_t], t_scl_all[idx_t], s_scl_all[idx_t] = R_sg, t_sg, s_sg
+            fit_scl_all[idx_t], rmse_scl_all[idx_t] = fit_sg, rmse_sg
 
-        R_c, t_c, s_c, fit_c, rmse_c = batched_icp_gpu(
-            src_c, tgt_c, R_init_c, t_init_c, s_init_c, ios_up_t,
-            max_dist=0.0032, iters=22, with_scaling=False,
-        )
-        score_c = fit_c - 180.0 * rmse_c
-        best_k = score_c.view(T_count, K).argmax(dim=1)
-        best_idx = torch.arange(T_count, device=self.device) * K + best_k
+        # Group 1A: Landmark-guided 6-DoF alignment (tightly locked & landmark-anchored)
+        idx_lm = [i for i, m in enumerate(align_methods) if m == "landmarks_6dof"]
+        _run_bounded_group(idx_lm, max_tilt_deg=6.0, max_yaw_deg=8.0, use_lm_anchor=True)
 
-        R_rig, t_rig, s_rig, fit_rig, rmse_rig = batched_icp_gpu(
-            src_fine, tgt_fine, R_c[best_idx], t_c[best_idx], s_c[best_idx], ios_up_t,
-            max_dist=0.0020, iters=25, with_scaling=False,
-        )
-        R_scl, t_scl, s_scl, fit_scl, rmse_scl = batched_icp_gpu(
-            src_fine, tgt_fine, R_rig, t_rig, s_rig, ios_up_t,
-            max_dist=0.0018, iters=25, with_scaling=True,
-        )
+        # Group 1B: Arch-Kabsch fallback teeth -> bounded 6-DoF ICP
+        idx_arch = [i for i, m in enumerate(align_methods) if m == "arch_kabsch_6dof"]
+        _run_bounded_group(idx_arch, max_tilt_deg=15.0, max_yaw_deg=25.0, use_lm_anchor=False)
+
+        # Group 2: Legacy yaw-search fallback only if <3 teeth matched CBCT centroids or landmarks
+        idx_yaw = [i for i, m in enumerate(align_methods) if m == "yaw_search_fallback"]
+        if idx_yaw:
+            idx_t = torch.tensor(idx_yaw, device=self.device, dtype=torch.long)
+            By = len(idx_yaw)
+            K = self.yaw_angles
+            angles = torch.linspace(0, 2 * np.pi * (1 - 1 / K), K, device=self.device)
+            ux, uy, uz = ios_up_t[0], ios_up_t[1], ios_up_t[2]
+            K_skew = torch.tensor([[0, -uz, uy], [uz, 0, -ux], [-uy, ux, 0]], device=self.device, dtype=torch.float32)
+            eye = torch.eye(3, device=self.device, dtype=torch.float32)
+            R_yaws = (
+                eye[None]
+                + torch.sin(angles)[:, None, None] * K_skew[None]
+                + (1 - torch.cos(angles))[:, None, None] * (K_skew @ K_skew)[None]
+            )
+
+            R_init_c = R_yaws.unsqueeze(0).expand(By, -1, -1, -1).reshape(By * K, 3, 3)
+            piv_exp = pivots_t[idx_t].unsqueeze(1).expand(-1, K, -1).reshape(By * K, 3)
+            t_init_c = piv_exp - torch.bmm(R_init_c, piv_exp.unsqueeze(-1)).squeeze(-1)
+            s_init_c = torch.ones(By * K, device=self.device, dtype=torch.float32)
+
+            n_c = min(self.n_coarse, self.n_fine)
+            src_y = src_fine[idx_t]
+            tgt_y = tgt_fine[idx_t]
+            src_c = src_y[:, :n_c, :].unsqueeze(1).expand(-1, K, -1, -1).reshape(By * K, n_c, 3)
+            tgt_c = tgt_y[:, :n_c, :].unsqueeze(1).expand(-1, K, -1, -1).reshape(By * K, n_c, 3)
+
+            R_c, t_c, s_c, fit_c, rmse_c = batched_icp_gpu(
+                src_c, tgt_c, R_init_c, t_init_c, s_init_c, ios_up_t,
+                max_dist=0.0032, iters=22, with_scaling=False,
+            )
+            score_c = fit_c - 180.0 * rmse_c
+            best_k = score_c.view(By, K).argmax(dim=1)
+            best_idx = torch.arange(By, device=self.device) * K + best_k
+
+            R_ry, t_ry, s_ry, fit_ry, rmse_ry = batched_icp_gpu(
+                src_y, tgt_y, R_c[best_idx], t_c[best_idx], s_c[best_idx], ios_up_t,
+                max_dist=0.0020, iters=25, with_scaling=False,
+            )
+            R_sy, t_sy, s_sy, fit_sy, rmse_sy = batched_icp_gpu(
+                src_y, tgt_y, R_ry, t_ry, s_ry, ios_up_t,
+                max_dist=0.0018, iters=25, with_scaling=True,
+            )
+
+            R_rig_all[idx_t], t_rig_all[idx_t], s_rig_all[idx_t] = R_ry, t_ry, s_ry
+            fit_rig_all[idx_t], rmse_rig_all[idx_t] = fit_ry, rmse_ry
+            R_scl_all[idx_t], t_scl_all[idx_t], s_scl_all[idx_t] = R_sy, t_sy, s_sy
+            fit_scl_all[idx_t], rmse_scl_all[idx_t] = fit_sy, rmse_sy
 
         if self.device.type == "cuda":
             torch.cuda.synchronize()
 
-        R_rig_np, t_rig_np = R_rig.cpu().numpy(), t_rig.cpu().numpy()
-        R_scl_np, t_scl_np, s_scl_np = R_scl.cpu().numpy(), t_scl.cpu().numpy(), s_scl.cpu().numpy()
-        fit_rig_np, rmse_rig_np = fit_rig.cpu().numpy(), rmse_rig.cpu().numpy()
-        fit_scl_np, rmse_scl_np = fit_scl.cpu().numpy(), rmse_scl.cpu().numpy()
+        R_rig_np, t_rig_np = R_rig_all.cpu().numpy(), t_rig_all.cpu().numpy()
+        R_scl_np, t_scl_np, s_scl_np = R_scl_all.cpu().numpy(), t_scl_all.cpu().numpy(), s_scl_all.cpu().numpy()
+        fit_rig_np, rmse_rig_np = fit_rig_all.cpu().numpy(), rmse_rig_all.cpu().numpy()
+        fit_scl_np, rmse_scl_np = fit_scl_all.cpu().numpy(), rmse_scl_all.cpu().numpy()
 
         output_meshes: dict[str, trimesh.Trimesh] = {
             k: v for k, v in work_meshes.items() if k not in names
@@ -1427,6 +2089,10 @@ class ToothTemplateFuser:
                 output_meshes[name] = ios_mesh
                 per_tooth[name] = {
                     "mode": "skipped_low_fit",
+                    "align_method": align_methods[idx],
+                    "matched_landmarks": int(matched_lm_counts[idx]),
+                    "landmark_rmse_mm": None,
+                    "tilt_deg": 0.0,
                     "scale": round(total_scale, 3),
                     "fitness": round(fit, 4),
                     "rmse_mm": round(rmse * 1000.0, 3),
@@ -1441,21 +2107,35 @@ class ToothTemplateFuser:
             tpl_dentin = tpl_dentin_list[idx].copy() if tpl_dentin_list[idx] is not None else None
             tpl_pulp = tpl_pulp_list[idx].copy()
 
+            tooth_up = T_total[:3, :3] @ u_tpl_list[idx]
+            tu_norm = float(np.linalg.norm(tooth_up))
+            if tu_norm > 1e-12:
+                tooth_up = tooth_up / tu_norm
+            tilt_deg = round(float(np.degrees(np.arccos(np.clip(float(np.dot(tooth_up, ios_up)), -1.0, 1.0)))), 1)
+            if float(np.dot(tooth_up, ios_up)) < 0.70:
+                tooth_up = ios_up
+
             tpl_outer.apply_transform(T_total)
-            ios_top = float(np.percentile(ios_mesh.vertices @ ios_up, 99))
-            tpl_top = float(np.percentile(tpl_outer.vertices @ ios_up, 99))
+            ios_top = float(np.percentile(ios_mesh.vertices @ tooth_up, 99))
+            tpl_top = float(np.percentile(tpl_outer.vertices @ tooth_up, 99))
             if tpl_top > ios_top:
-                v_shift = (tpl_top - ios_top) * ios_up
+                v_shift = (tpl_top - ios_top) * tooth_up
                 T_total[:3, 3] = T_total[:3, 3] - v_shift
                 tpl_outer.vertices = tpl_outer.vertices - v_shift[None, :]
 
-            env = _build_crown_envelope(ios_mesh, ios_up)
+            lm_rmse_mm: float | None = None
+            raw_pairs = raw_lm_pairs_list[idx]
+            if raw_pairs is not None:
+                pred_lm = (raw_pairs[0] @ T_total[:3, :3].T) + T_total[:3, 3]
+                lm_rmse_mm = round(float(np.sqrt(np.mean(np.sum((pred_lm - raw_pairs[1]) ** 2, axis=1))) * 1000.0), 3)
+
+            env = _build_crown_envelope(ios_mesh, tooth_up)
 
             if self.root_style == "replace_crown":
                 fused_outer = tpl_outer
                 shell_fn = _outward_face_normals(fused_outer)
             elif self.root_style == "root_only":
-                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, style="root_only", env=env)
+                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, tooth_up, style="root_only", env=env)
                 if ext_root is not None:
                     fused_outer = trimesh.util.concatenate([ios_mesh, ext_root])
                     shell_fn = np.vstack([_outward_face_normals(ios_mesh), _outward_face_normals(ext_root)])
@@ -1463,12 +2143,12 @@ class ToothTemplateFuser:
                     fused_outer = ios_mesh.copy()
                     shell_fn = _outward_face_normals(fused_outer)
             else:
-                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, ios_up, self.root_style, env=env)
+                ext_root = build_lower_root_fast(tpl_outer, ios_mesh, tooth_up, self.root_style, env=env)
                 fc = ext_root.vertices[ext_root.faces].mean(axis=1)
                 closest, d_to_ios, tri_ids = _nearest_surface_points(ios_mesh, fc)
                 fn = _outward_face_normals(ios_mesh)
-                ios_h = ios_mesh.vertices @ ios_up
-                fc_h = fc @ ios_up
+                ios_h = ios_mesh.vertices @ tooth_up
+                fc_h = fc @ tooth_up
                 gumline_h = float(np.percentile(ios_h, 8))
                 crown_top_h = float(np.percentile(ios_h, 98)) - 0.0002
                 signed_d = np.sum((fc - closest) * fn[tri_ids], axis=1)
@@ -1481,50 +2161,32 @@ class ToothTemplateFuser:
 
             if tpl_dentin is not None:
                 tpl_dentin.apply_transform(T_total)
-                tpl_dentin = clamp_dentin_inside_crown(
-                    tpl_dentin, ios_mesh, ios_up, enamel_margin=self.enamel_margin_m, env=env
-                )
-                tpl_dentin = _enforce_inside_3d_shell(
+                tpl_dentin = _smooth_fit_inside_shells(
                     tpl_dentin,
-                    fused_outer,
-                    shell_fn,
+                    [(fused_outer, shell_fn, self.enamel_margin_m, 0.00035)],
                     env,
-                    crown_margin=self.enamel_margin_m,
-                    root_margin=0.00035,
-                    enforce_ios_cap=True,
+                    ceiling_margin=self.enamel_margin_m,
                 )
 
             tpl_pulp.apply_transform(T_total)
-            tpl_pulp, min_d = enforce_pulp_clearance_gpu(
-                tpl_pulp,
-                ios_mesh,
-                tgt_fine[idx],
-                ios_up,
-                min_margin=self.min_wall_margin_m,
-                device=self.device,
-                dentin=tpl_dentin,
-                env=env,
-            )
-            tpl_pulp = _enforce_inside_3d_shell(
-                tpl_pulp,
-                fused_outer,
-                shell_fn,
-                env,
-                crown_margin=max(self.min_wall_margin_m + 0.0004, 0.0010),
-                root_margin=0.00050,
-                enforce_ios_cap=True,
-            )
+            pulp_margin = max(self.min_wall_margin_m + 0.0004, 0.0010)
+            pulp_shells: list[tuple[trimesh.Trimesh, np.ndarray, float, float]] = [
+                (fused_outer, shell_fn, pulp_margin, 0.00050)
+            ]
             if tpl_dentin is not None and len(tpl_dentin.faces) > 0:
-                dentin_fn = _outward_face_normals(tpl_dentin)
-                tpl_pulp = _enforce_inside_3d_shell(
-                    tpl_pulp,
-                    tpl_dentin,
-                    dentin_fn,
-                    env,
-                    crown_margin=0.00020,
-                    root_margin=0.00020,
-                    enforce_ios_cap=False,
-                )
+                pulp_shells.append((tpl_dentin, _outward_face_normals(tpl_dentin), 0.00020, 0.00020))
+            tpl_pulp = _smooth_fit_inside_shells(
+                tpl_pulp,
+                pulp_shells,
+                env,
+                ceiling_margin=max(self.min_wall_margin_m + 0.0005, 0.0011),
+            )
+            in_crown_p = (tpl_pulp.vertices @ tooth_up) >= float(np.percentile(ios_mesh.vertices @ tooth_up, 10))
+            if np.any(in_crown_p):
+                p_gpu = torch.tensor(tpl_pulp.vertices[in_crown_p], device=self.device, dtype=torch.float32)
+                min_d = float(torch.cdist(p_gpu, tgt_fine[idx]).min().item())
+            else:
+                min_d = float("nan")
 
             output_meshes[name] = fused_outer
             if tpl_dentin is not None:
@@ -1533,6 +2195,10 @@ class ToothTemplateFuser:
 
             per_tooth[name] = {
                 "mode": mode_tag,
+                "align_method": align_methods[idx],
+                "matched_landmarks": int(matched_lm_counts[idx]),
+                "landmark_rmse_mm": lm_rmse_mm,
+                "tilt_deg": tilt_deg,
                 "scale": round(total_scale, 3),
                 "fitness": round(fit, 4),
                 "rmse_mm": round(rmse * 1000.0, 3),
@@ -1548,12 +2214,18 @@ class ToothTemplateFuser:
 
         elapsed_s = time.perf_counter() - t0
         matched = [k for k in names if per_tooth[k]["mode"] != "skipped_low_fit"]
+        align_counts: dict[str, int] = {}
+        for k in names:
+            am = per_tooth[k].get("align_method", "unknown")
+            align_counts[am] = align_counts.get(am, 0) + 1
         summary = {
             "applied": bool(matched),
             "device": str(self.device),
             "template_dir": str(self.template_dir),
             "arch_type": arch_type,
             "template_detail_pct": int(round(self.decimation_ratio * 100)),
+            "landmarks_used": bool(pat_lm_per_tooth_m),
+            "align_method_counts": align_counts,
             "matched_teeth": matched,
             "elapsed_seconds": round(elapsed_s, 3),
             "per_tooth": per_tooth,
@@ -1565,12 +2237,15 @@ def build_xray_plotly_figure(
     parts: list[dict[str, Any]],
     caries_teeth: set[int] | list[int] | None = None,
     title: str | None = None,
+    patient_landmarks: dict[str, Any] | None = None,
 ) -> Any:
-    """Create an interactive translucent Plotly 3D figure showing gingiva, enamel+roots, dentin, and pulp."""
+    """Create an interactive translucent Plotly 3D figure showing gingiva, enamel+roots, dentin, pulp, and landmarks."""
     import plotly.graph_objects as go
 
+    from dinodental.surface3d.landmarks import LANDMARK_COLORS_HEX
+
     caries_set = {int(x) for x in caries_teeth} if caries_teeth is not None else None
-    traces: list[go.Mesh3d] = []
+    traces: list[Any] = []
     shown_groups: set[str] = set()
 
     for part in parts:
@@ -1620,6 +2295,48 @@ def build_xray_plotly_figure(
                 hoverinfo="name",
             )
         )
+
+    if patient_landmarks and isinstance(patient_landmarks.get("objects"), list):
+        by_class: dict[str, list[dict[str, Any]]] = {}
+        for obj in patient_landmarks["objects"]:
+            cls_name = str(obj.get("class", ""))
+            if cls_name:
+                by_class.setdefault(cls_name, []).append(obj)
+
+        # Match marker scale if parts are in mm instead of meters
+        max_part_span = max(
+            (float(np.ptp(np.asarray(p["vertices"]), axis=0).max()) for p in parts if len(p.get("vertices", [])) > 0),
+            default=0.1,
+        )
+        lm_units = str(patient_landmarks.get("units", "meters")).lower()
+        coord_scale = 1.0
+        if lm_units == "meters" and max_part_span > 1.0:
+            coord_scale = 1000.0
+        elif lm_units != "meters" and max_part_span <= 0.5:
+            coord_scale = 0.001
+
+        for idx_c, (cls_name, objs) in enumerate(by_class.items()):
+            coords = np.asarray([o["coord"] for o in objs], dtype=np.float64) * coord_scale
+            labels = [f"{o.get('tooth', '')} — {cls_name}" for o in objs]
+            traces.append(
+                go.Scatter3d(
+                    x=coords[:, 0],
+                    y=coords[:, 1],
+                    z=coords[:, 2],
+                    mode="markers",
+                    name=cls_name,
+                    text=labels,
+                    hoverinfo="text",
+                    legendgroup="Landmarks",
+                    legendgrouptitle_text="3D Landmarks" if idx_c == 0 else None,
+                    showlegend=True,
+                    marker=dict(
+                        size=5,
+                        color=LANDMARK_COLORS_HEX.get(cls_name, "#FFFFFF"),
+                        line=dict(width=1, color="#0B0F17"),
+                    ),
+                )
+            )
 
     fig = go.Figure(data=traces)
     fig.update_layout(

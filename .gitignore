@@ -39,3 +39,6 @@ sftp_*.txt
 tools/*.png
 
 .gradio/
+
+# Local & HPC clinical Gradio examples (keep patient scans/photos out of git)
+examples/gradio/
